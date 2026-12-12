@@ -393,7 +393,7 @@ class WearableRobot:
 
     def request(self, command, request_id=None):
         """Queue for the worker. An enable's outcome is reported in status['enable_request']."""
-        if command not in ("enable_arm", "enable_claw"):
+        if command not in ("enable_arm", "enable_claw", "release_for_teaching"):
             raise ValueError("Unknown robot command")
         with self.lock:
             generation = self.generation
@@ -616,6 +616,20 @@ class WearableRobot:
                 )
                 continue
             try:
+                if command == "release_for_teaching":
+                    if self.enabled or self.claw.enabled or self.aligning:
+                        raise ValueError("Stop following before hand teaching.")
+                    # No wearable reference or commanded positions in hand mode.
+                    arm.validate_motion()
+                    arm.validate_gripper()
+                    with self.lock:
+                        cancelled = self.closed.is_set() or generation != self.generation
+                    if cancelled or self.clock() - requested_at > 0.5:
+                        raise ValueError("Motor release cancelled.")
+                    torque = arm.release_for_teaching()
+                    self.note("Hand teaching. All six motors are relaxed.")
+                    self.enable_reply(request_id, True, "Motor release verified.")
+                    continue
                 packet = self.checked_packet(generation)
                 if command == "enable_arm":
                     if self.enabled:

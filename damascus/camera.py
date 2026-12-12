@@ -177,6 +177,8 @@ class Frame:
     issues: dict | None = None
     stable: bool = False
     projection: dict | None = None
+    tracking: str = "missing"
+    estimate: np.ndarray | None = None
 
 
 class Camera:
@@ -186,6 +188,7 @@ class Camera:
         self.frame = None
         self.close_event = threading.Event()
         self.picks = (None, None)
+        self.gripper = None
         self.thread = threading.Thread(target=self.run, name="Orbbec", daemon=True)
 
     def configure(self, workspace):
@@ -326,10 +329,12 @@ class Camera:
                     targets = Targets(picks)
                     last_reach = -10.0
                     visible_since = None
+                sample = self.gripper
+                grip = sample[1:] if sample and abs(last - sample[0]) <= 0.075 else None
                 mask, cloud, labels = targets.segment(
-                    bgr, depth, k, transform, workspace.z
+                    bgr, depth, k, transform, workspace.z, gripper=grip
                 )
-                if cloud is None:
+                if cloud is None or targets.tracking != "visible":
                     reach = None
                     visible_since = None
                 elif visible_since is None:
@@ -374,6 +379,8 @@ class Camera:
                     base_projection(transform, k, bgr.shape[1], bgr.shape[0])
                     if transform is not None
                     else None,
+                    targets.tracking,
+                    targets.estimate,
                 )
                 self.error = ""
         finally:

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+from .occlusion import BlockMemory, measured
 
 NAMES = ("Block", "Tray")
 COLORS = (
@@ -70,16 +71,7 @@ def appearance(hsv, gray, pick, default):
 
 
 def metric_points(rows, cols, depth, k, transform, surface, limit):
-    z = depth[rows, cols]
-    pts = np.stack(
-        ((cols - k[0, 2]) * z / k[0, 0], (rows - k[1, 2]) * z / k[1, 1], z), axis=-1
-    )
-    pts = pts @ transform[:3, :3].T + transform[:3, 3]
-    good = (
-        (pts[:, 2] > surface + 0.004)
-        & (pts[:, 2] < max(0.42, surface + 0.42))
-        & (np.linalg.norm(pts[:, :2], axis=1) < 0.5)
-    )
+    pts, good = measured(rows, cols, depth, k, transform, surface)
     if good.sum() < 50:
         return (
             None,
@@ -108,6 +100,9 @@ class Targets:
         self.block_area = 0
         self.block_z = None
         self.template = None
+        self.memory = BlockMemory()
+        self.tracking = "missing"
+        self.estimate = None
         self.shift = (0, 0)
         self.issues = {}
 
@@ -132,7 +127,10 @@ class Targets:
         if self.template.std() < 4:
             return None
         height, width = self.template.shape
-        u, v = x0 + self.shift[0], y0 + self.shift[1]
+        u, v = (
+            np.clip(x0 + self.shift[0], 0, gray.shape[1] - width),
+            np.clip(y0 + self.shift[1], 0, gray.shape[0] - height),
+        )
         radius = max(24, min(60, max(w, h)))
         left, top = max(0, u - radius), max(0, v - radius)
         roi = np.s_[top : v + height + radius, left : u + width + radius]
@@ -289,27 +287,57 @@ class Targets:
             return (rows, cols, points), ""
         return None, reason
 
-    def segment(self, image, depth, k, transform, surface, hues=(13, 93)):
+    def segment(self, image, depth, k, transform, surface, hues=(13, 93), gripper=None):
         hsv = cv2.split(cv2.cvtColor(image, cv2.COLOR_BGR2HSV))
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if any(self.picks) else None
         valid = (depth > 0.09) & (depth < 1.7)
         overlay = cv2.convertScaleAbs(image, alpha=0.30)
         self.issues = {}
+        self.estimate = None
+        self.tracking = "missing"
+        if transform is None:
+            self.memory = BlockMemory()
+        motion = self.memory.inspect(image, depth, k, transform, surface, gripper)
+        if motion is not None:
+            self.shift = tuple(np.rint(np.array(self.shift) + motion).astype(int))
+            if self.block_center is not None:
+                self.block_center = self.block_center + motion
+            self.block_z = float(
+                np.median((self.memory.points - transform[:3, 3]) @ transform[:3, 2])
+            )
         found = {}
         # Establish tray support first. Policy input order stays block, tray.
         for i in (1, 0):
             name = NAMES[i]
             pick = self.picks[i]
-            if pick and pick.polygon:
+            if i == 0 and self.memory.obstructed:
+                region = self.memory.partial
+                if region is not None:
+                    self.tracking = "partial"
+                else:
+                    why = "Block obscured. Uncover it to resume tracking."
+                    if self.memory.covered:
+                        self.tracking = "covered"
+                        self.memory.draw_hidden(overlay)
+            elif pick and pick.polygon:
                 region, why = self.outlined(
                     i, gray, depth, valid, k, transform, surface, overlay
                 )
             else:
                 mask = appearance(hsv, gray, pick, int(hues[i]))
                 region, why = self.locate(i, mask, depth, valid, k, transform, surface)
+            if i == 0 and transform is not None:
+                if region is not None and self.tracking != "partial":
+                    self.memory.remember(region, image, depth, k, transform, surface)
+                    self.tracking = "visible"
+                elif region is None and self.memory.partial is not None:
+                    # A matching surface can remain visible even when the
+                    # silhouette has merged with a neighboring dark object.
+                    region = self.memory.partial
+                    self.tracking = "partial"
             if region is None:
                 self.issues[name] = why
-                if pick and not pick.polygon:
+                if pick and not pick.polygon and (i or self.tracking != "covered"):
                     cv2.drawMarker(
                         overlay, (pick.x, pick.y), COLORS[i], cv2.MARKER_CROSS, 18, 2
                     )
@@ -329,7 +357,7 @@ class Targets:
                 )
             cv2.putText(
                 overlay,
-                name,
+                "Block (partial)" if i == 0 and self.tracking == "partial" else name,
                 (x, max(22, y - 7)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.65,
@@ -340,9 +368,22 @@ class Targets:
             labels.append(name)
             if points is not None:
                 clouds.append(points)
+        # Projected geometry is never a detection. Only the session's
+        # bounded teaching buffer may consider it after visual confirmation.
+        if (
+            self.tracking == "covered"
+            and gripper is not None
+            and 1 in found
+            and found[1][2] is not None
+        ):
+            self.estimate = paired_cloud([self.memory.points, found[1][2]])
         cloud = None
         if len(clouds) == 2:
-            cloud = np.concatenate(
-                [p[np.linspace(0, len(p) - 1, 1024, dtype=int)] for p in clouds]
-            ).astype("f")
+            cloud = paired_cloud(clouds)
         return overlay, cloud, labels
+
+
+def paired_cloud(clouds):
+    return np.concatenate(
+        [p[np.linspace(0, len(p) - 1, 1024, dtype=int)] for p in clouds]
+    ).astype("f")

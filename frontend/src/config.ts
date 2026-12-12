@@ -72,6 +72,10 @@ export type Preview = {
   }[]
 }
 export type Snapshot = {
+  method: 'paul' | 'hand'
+  tracking: 'visible' | 'partial' | 'covered' | 'missing' | ''
+  covered: number
+  bridged: number
   workspace: Workspace
   projection: Projection | null
   floor: number
@@ -133,6 +137,12 @@ export function objectPixel(
 }
 export function targetHint(s: Snapshot) {
   if (!s.registered) return 'Waiting for table alignment.'
+  if (s.tracking === 'covered')
+    return s.covered > 0
+      ? 'Block covered · uncover within 2 s to check the estimated position.'
+      : 'Block covered. Reveal the block to check its position.'
+  if (s.tracking === 'partial' && s.labels.includes('Tray'))
+    return 'Block partly visible · using the exposed depth pixels.'
   if (s.stableTargets && s.reach?.includes(false)) {
     const which = ['Block', 'Tray'].filter((_, i) => !s.reach?.[i]).join(' & ')
     return which + ' · vertical pose out of reach. Check base alignment.'

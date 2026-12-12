@@ -49,7 +49,8 @@ export default function Survey({ s, kind, close, apply }: Props) {
           return v + px(p) * py(next) - px(next) * py(p)
         }, 0),
       ) / 2
-  const valid = loaded && !shifted && (base ? !!preview : n >= 3 && area >= 60)
+  const valid =
+    s.camera && loaded && !shifted && (base ? !!preview : n >= 3 && area >= 60)
   const instructions = shifted
     ? 'Camera or marker moved. Clear these points and start again.'
     : base && !s.projection
@@ -73,9 +74,10 @@ export default function Survey({ s, kind, close, apply }: Props) {
                 : n === 1
                   ? 'Click one end of a straight rail edge. Use only a rail that runs side to side across the base.'
                   : 'Click far along that same edge at the same height. Avoid the brackets.'
-  const add = (e: PointerEvent<HTMLImageElement>, drag: boolean) => {
+  const add = (e: PointerEvent<HTMLDivElement>, drag: boolean) => {
     if (
       !loaded ||
+      !s.camera ||
       shifted ||
       (base && !s.projection) ||
       !e.isPrimary ||
@@ -87,8 +89,8 @@ export default function Survey({ s, kind, close, apply }: Props) {
       img.getBoundingClientRect(),
       e.clientX,
       e.clientY,
-      img.naturalWidth,
-      img.naturalHeight,
+      1280,
+      720,
     )
     if (!p) return
     if (!n) setReference(s.projection)
@@ -173,24 +175,26 @@ export default function Survey({ s, kind, close, apply }: Props) {
               : Math.min(n + 1, limit) + ' / ' + limit
             : n + (n === 1 ? ' point' : ' points')}
         </b>
-        {instructions}
+        <span>{instructions}</span>
       </div>
-      <div className="traceImage">
+      <div
+        className="traceImage"
+        onPointerDown={(e) => add(e, false)}
+        onPointerMove={(e) => {
+          if (
+            !base &&
+            e.buttons & 1 &&
+            e.currentTarget.hasPointerCapture(e.pointerId)
+          )
+            add(e, true)
+        }}
+      >
         <LiveFeed
           key={refresh}
           mode="rgb"
           alt="Live Orbbec RGB for calibration"
           draggable={false}
           onLive={ready}
-          onPointerDown={(e) => add(e, false)}
-          onPointerMove={(e) => {
-            if (
-              !base &&
-              e.buttons & 1 &&
-              e.currentTarget.hasPointerCapture(e.pointerId)
-            )
-              add(e, true)
-          }}
         />
         <svg viewBox="0 0 1280 720" aria-hidden="true">
           {base && n === 3 && (

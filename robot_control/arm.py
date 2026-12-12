@@ -93,6 +93,16 @@ class Arm:
     def validate_gripper(self):
         return self._validate_joints(("gripper",))["gripper"]
 
+    def release_for_teaching(self):
+        """Only on explicit operator request, with the arm supported at rest."""
+        names = list(JOINTS)
+        self.bus.sync_write("Torque_Enable", dict.fromkeys(names, 0), normalize=False, num_retry=0)
+        torque = self.bus.sync_read("Torque_Enable", names, normalize=False, num_retry=0)
+        if set(torque) != set(names) or any(torque.values()):
+            raise ValueError("Could not verify that all six motors are relaxed")
+        self.commanded = self.gripper_commanded = False
+        return torque
+
     def move_gripper(self, value):
         if not math.isfinite(value):
             raise ValueError("Non-finite gripper target")

@@ -72,6 +72,7 @@ def app_for(simulate=False):
             "app": "damascus",
             "mode": "simulation" if s.sim else "hardware",
             "phase": s.phase,
+            "method": "hand" if s.hand else "paul",
             "policy": s.policy.ready,
             "camera": bool(s.rig and s.rig.frame),
             "registered": bool(s.rig and s.rig.frame and s.rig.frame.calibrated),
@@ -80,6 +81,9 @@ def app_for(simulate=False):
             "labels": frame.labels if frame else [],
             "targetIssues": frame.issues if frame else {},
             "stableTargets": bool(frame and frame.stable),
+            "tracking": frame.tracking if frame else "",
+            "covered": len(s.covered),
+            "bridged": s.bridged,
             "manualTargets": bool(frame and any(frame.picks)),
             "reach": frame.reach if frame else None,
             "height": s.workspace.height,
@@ -165,6 +169,8 @@ def app_for(simulate=False):
                     s.command("stop")
                 elif msg.get("revision") == s.revision and action in (
                     "mode",
+                    "method",
+                    "hand_begin",
                     "workspace",
                     "voice",
                     "confirm",
@@ -185,6 +191,7 @@ def app_for(simulate=False):
                             in (
                                 "text",
                                 "target",
+                                "supported",
                                 "outline",
                                 "yaw",
                                 "x",

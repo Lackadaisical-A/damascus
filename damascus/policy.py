@@ -41,6 +41,7 @@ class Observation:
     cloud: np.ndarray
     opened: bool
     stamp: float
+    estimated: bool = False
 
     def __post_init__(self):
         if (

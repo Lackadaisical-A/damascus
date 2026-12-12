@@ -10,12 +10,13 @@ from bno085_reader.joystick_calibration import load_calibration
 from robot_control.gestures import ClickGestures
 from robot_control.haptics import HapticFeedback
 from robot_control.wearable import WearableRobot, Arm, BODY
+from robot_control.joints import JOINTS
 from wearable_test.configuration import load_model, save_model
 from wearable_test.io import WearableHub, fresh_frame
 from wearable_test.model import stable_average, quaternion_angle
 
 from .camera import Camera
-from .policy import BASE, HOME, Observation
+from .policy import BASE, HOME, Observation, tool
 
 CACHE = BASE / ".runtime"
 MOUNTS = CACHE / "wearable.local.json"
@@ -63,6 +64,7 @@ class Rig:
         self.capture = None
         self.ticket = None
         self.reset_detected = False
+        self.hand = False
 
     def start(self):
         self.camera.thread.start()
@@ -89,7 +91,8 @@ class Rig:
         self.reset_detected = self.epoch is not None and epoch != self.epoch
         if self.reset_detected:
             self.model.invalidate_reference()
-            self.stop()
+            if not self.hand:
+                self.stop()
         self.epoch = epoch
         joy = snap["wroom"]["joystick"]
         click = None
@@ -118,7 +121,10 @@ class Rig:
         self.robot.submit_reference(
             self.model,
             snap,
-            self.fresh and self.model.calibrated and self.capture is None,
+            not self.hand
+            and self.fresh
+            and self.model.calibrated
+            and self.capture is None,
             "Wearable not ready",
             self.revision,
             {},
@@ -143,13 +149,20 @@ class Rig:
                     50
                 ]
             if not self.history or self.history[-1][0] != s["sample_time"]:
+                self.camera.gripper = (
+                    s["sample_time"],
+                    tool(self.pose),
+                    pct < 36 if self.hand else s["grasp"]["holding"],
+                )
                 self.history.append(
                     (
                         s["sample_time"],
                         self.pose,
-                        pct >= 36 and not s["grasp"]["holding"],
+                        pct >= 36 and (self.hand or not s["grasp"]["holding"]),
                     )
                 )
+        else:
+            self.camera.gripper = None
         return click
 
     @property
@@ -165,7 +178,7 @@ class Rig:
         gaps = []
         if not self.online:
             gaps.append(f"SO-101 on {self.ports[0]}")
-        if not self.fresh:
+        if not self.hand and not self.fresh:
             gaps.append(f"wearable on {self.ports[1]} and {self.ports[2]}")
         if self.frame is None:
             gaps.append("Gemini 2 camera")
@@ -216,7 +229,8 @@ class Rig:
 
     def align(self):
         if (
-            self.missing()
+            self.hand
+            or self.missing()
             or not self.centered
             or not self.preview
             or not self.model.calibrated
@@ -226,6 +240,31 @@ class Rig:
             )
         self.ticket = uuid.uuid4().hex
         self.robot.request("enable_arm", self.ticket)
+
+    def release_for_teaching(self):
+        if (
+            not self.hand
+            or self.missing()
+            or self.state["enabled"]
+            or self.state["claw_enabled"]
+        ):
+            raise ValueError("Stop following and check setup before hand teaching.")
+        self.ticket = uuid.uuid4().hex
+        self.robot.request("release_for_teaching", self.ticket)
+
+    def relaxed(self):
+        reply = self.state.get("enable_request")
+        if not self.ticket or not reply or reply["id"] != self.ticket:
+            return False
+        if not reply["ok"]:
+            raise ValueError(reply["detail"])
+        if (
+            self.state["enabled"]
+            or self.state["claw_enabled"]
+            or any(self.state["torque"].get(joint) != 0 for joint in JOINTS)
+        ):
+            raise ValueError("Motor release is unverified. Support the arm and stop.")
+        return True
 
     def aligned(self):
         answer = self.state["enable_request"]
@@ -237,20 +276,26 @@ class Rig:
             raise ValueError(self.reason)
         return not self.state["aligning"]
 
-    def observe(self):
-        if not self.history or self.frame is None or self.frame.cloud is None:
+    def observe(self, allow_covered=False):
+        if not self.history or self.frame is None or not self.frame.calibrated:
             return None
         f = self.frame
+        cloud = f.cloud
+        if cloud is None and allow_covered and f.tracking == "covered":
+            cloud = f.estimate
+        if cloud is None:
+            return None
         stamp, pose, opened = min(self.history, key=lambda x: abs(x[0] - f.stamp))
         if abs(stamp - f.stamp) > 0.075:
             return None
-        return Observation(pose, f.cloud, opened, f.stamp)
+        return Observation(pose, cloud, opened, f.stamp, estimated=f.cloud is None)
 
     def stop(self):
         self.capture = None
         self.ticket = None
         self.robot.pause("Operator hold")
         self.history.clear()
+        self.camera.gripper = None
 
     def close(self):
         self.stop()

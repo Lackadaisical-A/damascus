@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
+import numpy as np
 
 from . import voice, simulation as sim
 from .workspace import Workspace
@@ -13,8 +14,6 @@ def table_points(cloud, simulated):
     """Two sets of 256 XYZ points, millimetres in the robot base frame."""
     if cloud is None:
         return None
-    import numpy as np
-
     split = 800 if simulated else 1024
     return [
         np.rint(part[np.linspace(0, len(part) - 1, 256, dtype=int)] * 1000)
@@ -25,9 +24,10 @@ def table_points(cloud, simulated):
     ]
 
 
-MOTION = {"capture", "return", "countdown", "aligning", "teaching"}
+MOTION = {"capture", "return", "countdown", "aligning", "relaxing", "teaching"}
 IDLE = {"idle", "stopped", "error", "preview"}
 MAX_SAMPLES = 1200
+MAX_COVER_SECONDS = 2.0
 
 
 class Session:
@@ -43,6 +43,8 @@ class Session:
         self.phase, self.entered, self.revision = "idle", self.now, 0
         self.message = "Double-press the joystick or ask me to help train PAUL."
         self.samples = []
+        self.covered = []
+        self.bridged = 0
         self.prediction = self.job = self.voice_job = None
         self.voice_cancel = threading.Event()
         self.voice_state, self.transcript, self.level = "", "", 0.0
@@ -55,11 +57,13 @@ class Session:
         self.cached_key = bool(voice.key())
         self.last_sample = 0
         self.live_query = False
+        self.hand = False
 
     def reset_take(self):
         self.hold()
         self.cancel_input()
         self.samples.clear()
+        self.bridged = 0
         self.job = self.prediction = None
         self.elapsed = 0
         self.capture_stage = self.transcript = ""
@@ -79,6 +83,7 @@ class Session:
             self.notice = "Stop the current session before switching modes."
             return
         self.reset_take()
+        self.hand = False
         if target == "hardware":
             from .rig import Rig
 
@@ -142,10 +147,15 @@ class Session:
 
     def hold(self):
         self.authorized = False
+        self.covered.clear()
         if self.rig:
             self.rig.stop()
 
     def stop(self, reason="Stopped. The arm is on hold.", error=False):
+        if self.hand and self.phase in {"relaxing", "teaching"}:
+            reason = (
+                reason if error else "Recording stopped."
+            ) + " Support the arm. Motor torque is not restored."
         self.hold()
         self.cancel_input()
         self.job = None
@@ -154,15 +164,20 @@ class Session:
     def prepare(self, redo=False):
         if self.phase not in IDLE | {"ready", "preparing"}:
             raise ValueError("Stop the current demonstration first.")
+        if self.hand and redo:
+            raise ValueError("Choose PAUL to recalibrate the wearable.")
         self.hold()
         self.prediction = None
         self.samples.clear()
+        self.bridged = 0
         self.capture_stage = ""
         self.elapsed = 0
         self.use_mounts = not redo and bool(self.rig and self.rig.model.mounts)
         self.set(
             "preparing",
-            "Checking the arm, wearable and camera.",
+            "Checking the arm and camera. Keep the arm supported."
+            if self.hand
+            else "Checking the arm, wearable and camera.",
             "Let’s get your demonstration ready.",
         )
         if self.rig:
@@ -208,8 +223,45 @@ class Session:
         self.job = self.pool.submit(self.policy.infer, list(self.samples), current)
 
     def finish(self):
+        if self.covered:
+            self.stop(
+                "Block still covered. The unverified end of the take was discarded.",
+                True,
+            )
+            return
         self.hold()
         self.start_prediction()
+
+    def record(self, obs, now):
+        """Keep covered observations provisional until the block reappears."""
+        recent = self.covered or self.samples
+        if obs is None or (recent and obs.stamp <= recent[-1].stamp):
+            return
+        if recent and obs.stamp - recent[-1].stamp > 0.5:
+            raise ValueError("Missing synchronized measurements. Check camera and arm.")
+        if self.covered or obs.estimated:
+            if not self.samples:
+                return
+            if obs.stamp - self.samples[-1].stamp > MAX_COVER_SECONDS:
+                raise ValueError(
+                    "Block hidden for over two seconds. Uncover it and retry."
+                )
+
+            def center(sample):
+                return np.median(sample.cloud[:1024], axis=0)
+
+            if np.linalg.norm(center(obs) - center(recent[-1])) > 0.045:
+                raise ValueError(
+                    "The block moved outside its expected location. Recheck the mask."
+                )
+        if obs.estimated:
+            self.covered.append(obs)
+        else:
+            self.bridged += len(self.covered)
+            self.samples.extend(self.covered)
+            self.covered.clear()
+            self.samples.append(obs)
+        self.last_sample, self.last_good = now, now
 
     def voice_request(self, text=""):
         if self.voice_state:
@@ -277,6 +329,29 @@ class Session:
             if action == "mode":
                 self.switch_mode(args.get("target"))
                 return
+            if action == "method":
+                if (
+                    not self.rig
+                    or self.voice_state
+                    or self.phase not in IDLE | {"preparing", "ready"}
+                ):
+                    self.notice = (
+                        "Stop the current demonstration to change the teaching method."
+                    )
+                    return
+                target = args.get("target")
+                if target not in ("paul", "hand") or self.hand == (target == "hand"):
+                    return
+                self.hold()
+                self.hand = self.rig.hand = target == "hand"
+                self.set(
+                    "idle",
+                    "Hand teaching selected. Setup only reads the arm."
+                    if self.hand
+                    else "PAUL selected. Start setup to use the wearable.",
+                    "",
+                )
+                return
             if action == "workspace":
                 self.calibrate_table(
                     args.get("height"),
@@ -321,13 +396,40 @@ class Session:
                     self.revision += 1
                 return
             if action == "click":
+                if self.hand and self.phase != "teaching":
+                    return
                 action = {"ready": "confirm", "teaching": "finish"}.get(self.phase)
                 if not action:
                     return
+            if action == "hand_begin" and (
+                self.voice_state or self.now - self.last_heartbeat > 1.5
+            ):
+                self.notice = "Wait for an active console and finish voice input first."
+                return
             self.cancel_input()
             if action in ("prepare", "remount"):
                 self.prepare(action == "remount")
-            elif action == "confirm" and self.phase == "ready":
+            elif (
+                action == "hand_begin"
+                and self.hand
+                and self.phase == "ready"
+                and self.rig
+            ):
+                if (
+                    args.get("supported") is not True
+                    or not self.policy.ready
+                    or self.rig.missing()
+                ):
+                    self.notice = "Support the arm at rest and check setup before releasing the motors."
+                    return
+                self.rig.release_for_teaching()
+                self.authorized = True
+                self.set(
+                    "relaxing",
+                    "Keep supporting the arm while PAUL checks all six motors.",
+                    "",
+                )
+            elif action == "confirm" and not self.hand and self.phase == "ready":
                 if not self.policy.ready or (self.rig and self.rig.missing()):
                     raise ValueError("Recheck your devices before calibration.")
                 self.authorized = True
@@ -360,7 +462,7 @@ class Session:
             return
         if self.rig:
             action = self.rig.poll()
-            if self.rig.reset_detected and self.phase in MOTION:
+            if not self.hand and self.rig.reset_detected and self.phase in MOTION:
                 self.stop("Wearable restarted. Recenter before following.", True)
                 return
             if action:
@@ -381,7 +483,7 @@ class Session:
                 self.stop("Instant Policy went offline. Restart the console.", True)
                 return
             if self.rig:
-                if not self.rig.online or not self.rig.fresh:
+                if not self.rig.online or (not self.hand and not self.rig.fresh):
                     raise ValueError("Arm or wearable disconnected. Motion stopped.")
                 if not self.rig.frame or not self.rig.frame.calibrated:
                     raise ValueError(
@@ -396,6 +498,13 @@ class Session:
                 if age > 60:
                     raise ValueError(self.message)
             elif age >= 1.5:
+                if self.hand:
+                    self.set(
+                        "ready",
+                        "Rest and support the arm and gripper. Releasing all six motors lets the arm fall if unsupported.",
+                        "",
+                    )
+                    return
                 action = "recenter" if self.use_mounts else "calibrate"
                 self.set(
                     "ready",
@@ -435,6 +544,19 @@ class Session:
                 if self.rig:
                     self.rig.align()
                 self.set("aligning", "Aligning the arm. Hold still.")
+        elif self.phase == "relaxing":
+            if age > 2:
+                raise ValueError("Motor release could not be verified.")
+            if self.rig.relaxed():
+                if self.rig.missing():
+                    raise ValueError("Check the objects before hand teaching.")
+                self.set(
+                    "teaching",
+                    "Motors relaxed. Support the arm and guide the joints and gripper by hand.",
+                    "",
+                )
+                self.last_sample = now - 0.11
+                self.last_good = now
         elif self.phase == "aligning":
             if age > 35:
                 raise ValueError("Alignment timed out.")
@@ -447,19 +569,17 @@ class Session:
                 self.last_good = now
         elif self.phase == "teaching":
             self.elapsed = round(age, 2)
-            if self.rig and not self.rig.aligned():
+            if self.hand and not self.rig.relaxed():
+                raise ValueError("Motor release could not be verified.")
+            if self.rig and not self.hand and not self.rig.aligned():
                 raise ValueError("Following stopped. Recheck calibration.")
             if now - self.last_sample >= 0.097:
                 obs = (
                     sim.observe(age, self.workspace.height)
                     if self.sim
-                    else self.rig.observe()
+                    else self.rig.observe(allow_covered=True)
                 )
-                if obs is not None and (
-                    not self.samples or obs.stamp > self.samples[-1].stamp
-                ):
-                    self.samples.append(obs)
-                    self.last_sample, self.last_good = now, now
+                self.record(obs, now)
                 if now - self.last_good > 0.5:
                     raise ValueError(
                         "Object tracking interrupted. Check the mask and try again."
@@ -501,11 +621,15 @@ class Session:
             viewAngle=f.angle if f else None,
             reach=f.reach if f else None,
             targetIssues=(f.issues or {}) if f else {},
+            tracking=f.tracking if f else "",
+            covered=len(self.covered),
+            bridged=self.bridged,
             manualTargets=bool(f and any(f.picks)),
             stableTargets=self.sim or bool(f and f.stable),
             changeable=self.phase in IDLE | {"preparing", "ready"}
             and not self.voice_state
             and not self.releasing,
+            method="hand" if self.hand else "paul",
             points=table_points(cloud, self.sim),
             phase=self.phase,
             revision=self.revision,

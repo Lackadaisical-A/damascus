@@ -14,6 +14,7 @@ import {
   Crosshair,
   Lasso,
   Glasses,
+  Hand,
   LoaderCircle,
   Maximize2,
   Mic,
@@ -59,6 +60,7 @@ const stageOf: Record<string, number> = {
   return: 1,
   countdown: 1,
   aligning: 1,
+  relaxing: 1,
   teaching: 2,
   processing: 3,
   preview: 3,
@@ -72,6 +74,7 @@ const phaseName: Record<string, string> = {
   return: 'Return to pose A',
   countdown: 'Starting soon',
   aligning: 'Aligning',
+  relaxing: 'Checking motor release',
   teaching: 'Teaching',
   processing: 'Predicting',
   preview: 'Preview ready',
@@ -164,14 +167,23 @@ function App() {
   const phase = s?.phase || 'idle'
   const index = stageOf[phase] ?? 0
   const waiting = !online || !s
-  const main = actions[phase]
+  const hand = !simulation && s?.method === 'hand'
+  const release = hand && phase === 'ready'
+  const [supportedRevision, support] = useState<number | null>(null)
+  const supported = release && supportedRevision === s?.revision
+  const main = release
+    ? ['hand_begin', 'Release motors & teach']
+    : actions[phase]
   const isVoice = !!s?.voice
   const canRetryArm =
     !simulation && phase === 'preparing' && !s?.arm && !isVoice
   const pred = s?.prediction
   const [showPath, trace] = useState(true)
   const canChange = !!s?.changeable && online
-  const canDraw = canChange && !simulation && s?.camera
+  useEffect(() => {
+    support(null)
+  }, [phase, s?.method, online, isVoice])
+  const canDraw = canChange && !simulation
   useEffect(() => {
     if (!canDraw) setDrawing(null)
   }, [canDraw])
@@ -393,7 +405,7 @@ function App() {
                 className={i < index ? 'passed' : i === index ? 'current' : ''}
               >
                 <b>{i < index ? <Check /> : i + 1}</b>
-                {name}
+                {hand && i === 1 ? 'Release' : name}
               </div>
             ))}
           </div>
@@ -675,6 +687,30 @@ function App() {
           <section className="panel training" inert={!!dialog || expanded}>
             <div className="trainHeading">
               <span className="kicker">SESSION</span>
+              {s && !simulation && (
+                <div
+                  className="tabs teachMethod"
+                  role="group"
+                  aria-label="Teaching method"
+                >
+                  <button
+                    aria-pressed={!hand}
+                    disabled={!canChange}
+                    title="Follow PAUL’s wearable"
+                    onClick={() => send('method', { target: 'paul' })}
+                  >
+                    <Radio /> PAUL
+                  </button>
+                  <button
+                    aria-pressed={hand}
+                    disabled={!canChange}
+                    title="Guide the relaxed SO-101 and gripper"
+                    onClick={() => send('method', { target: 'hand' })}
+                  >
+                    <Hand /> By hand
+                  </button>
+                </div>
+              )}
               <button
                 className="icon"
                 onClick={() => open('help')}
@@ -687,9 +723,13 @@ function App() {
             <h3>
               {waiting
                 ? 'Connecting'
-                : !simulation && phase === 'idle'
-                  ? 'Hardware setup'
-                  : phaseName[phase]}
+                : release
+                  ? 'Support the arm'
+                  : hand && phase === 'teaching'
+                    ? 'Recording by hand'
+                    : !simulation && phase === 'idle'
+                      ? 'Hardware setup'
+                      : phaseName[phase]}
               {s?.remaining ? <span> · {Math.ceil(s.remaining)}s</span> : null}
             </h3>
             <p>
@@ -700,11 +740,13 @@ function App() {
                     ? 'Guide PAUL with the wearable and preview what it learns.'
                     : !s.registered
                       ? 'Open Calibrate workspace to use a phone or printed marker.'
-                      : !s.wearable
-                        ? 'Connect the PAUL boards on ' +
-                          s.ports.slice(1).join(' and ') +
-                          '.'
-                        : 'Start setup to connect the arm and check both objects.'
+                      : hand
+                        ? 'Setup reads the joints and gripper. You’ll confirm motor release separately.'
+                        : !s.wearable
+                          ? 'Connect the PAUL boards on ' +
+                            s.ports.slice(1).join(' and ') +
+                            '.'
+                          : 'Start setup to connect the arm and check both objects.'
                   : phase === 'preview'
                     ? risky
                       ? String(risky) +
@@ -716,15 +758,51 @@ function App() {
                     : phase === 'teaching'
                       ? String(s.samples) +
                         ' observations · ' +
-                        clock(s.elapsed)
+                        clock(s.elapsed) +
+                        (hand
+                          ? ' · Motors relaxed. Keep supporting the arm.'
+                          : '')
                       : s.message}
             </p>
+            {release && (
+              <label className="supportCheck">
+                <input
+                  type="checkbox"
+                  checked={supported}
+                  disabled={!canChange}
+                  onChange={(e) =>
+                    support(e.target.checked ? s.revision : null)
+                  }
+                />
+                The arm is resting and supported.
+              </label>
+            )}
+            {!!s?.bridged && (
+              <small className="bridgeInfo">
+                {s.bridged} estimated frames included after the block
+                reappeared.
+              </small>
+            )}
+            {!!s?.covered && (
+              <small className="bridgeInfo">
+                Block hidden · waiting to verify its position
+              </small>
+            )}
             <div className="row">
               <button
-                disabled={waiting || (!main && !canRetryArm)}
+                disabled={
+                  waiting ||
+                  (release && (!supported || !canChange)) ||
+                  !!s?.covered ||
+                  (!main && !canRetryArm)
+                }
                 className="primary"
                 onClick={() =>
-                  canRetryArm ? send('prepare') : main && send(main[0])
+                  canRetryArm
+                    ? send('prepare')
+                    : release
+                      ? send('hand_begin', { supported })
+                      : main && send(main[0])
                 }
               >
                 {canRetryArm
@@ -941,7 +1019,8 @@ function App() {
                         <ChevronRight />
                       </button>
                     ))}
-                    {s?.mounted &&
+                    {!hand &&
+                      s?.mounted &&
                       [
                         'idle',
                         'preparing',
@@ -988,17 +1067,29 @@ function App() {
                   Check both highlights, the pivot and +X in Mask. Clear the
                   arm’s workspace before confirming calibration.
                 </p>
-                <p>
-                  Click once when prompted. Extend your arm straight ahead, palm
-                  down. For a new mounting, lower it when prompted and return to
-                  the first pose. After the countdown the arm aligns and
-                  follows.
-                </p>
-                <p>
-                  Move the block with the wearable. Use joystick Y to open and
-                  close the gripper. Click once to finish. The preview shows
-                  only the next predicted movement.
-                </p>
+                {hand ? (
+                  <p>
+                    By hand uses the measured SO-101 joints and gripper. Rest
+                    and support the arm before releasing torque. Guide it only
+                    after the page confirms all motors are relaxed. Finish
+                    teaching ends recording. Keep supporting the arm until it is
+                    resting. Stop does not turn torque back on.
+                  </p>
+                ) : (
+                  <>
+                    <p>
+                      Click once when prompted. Extend your arm straight ahead,
+                      palm down. For a new mounting, lower it when prompted and
+                      return to the first pose. After the countdown the arm
+                      aligns and follows.
+                    </p>
+                    <p>
+                      Move the block with the wearable. Use joystick Y to open
+                      and close the gripper. Click once to finish. The preview
+                      shows only the next predicted movement.
+                    </p>
+                  </>
+                )}
                 <p className="warn">
                   <AlertCircle /> Hold the joystick for 0.7 seconds, press Esc
                   or click Stop to pause. Keep hardware power cutoff within
