@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest'
 import {
   IPHONE_12_PRO,
+  markerSource,
+  markerWorkspace,
   markerRight,
   modeShortcut,
   objectPixel,
@@ -95,6 +97,47 @@ it('samples the right image pixel and ignores letterbox clicks', () => {
 
 it('scales the iPhone target from the displayed black border', () => {
   expect(IPHONE_12_PRO).toEqual({ marker_mm: '48.45', screen_mm: '7.4' })
+})
+
+it('switches between measured paper and phone while sharing the mount and rail', () => {
+  const phone = {
+    marker_mm: 49,
+    screen_mm: 8,
+    forward: 12,
+    right: -30,
+    yaw: 25,
+    travel: 10,
+    height: 184.15,
+  }
+  const paper = markerWorkspace({ workspace: phone }, 'paper')
+  expect(paper).toEqual({
+    ...phone,
+    source: 'paper',
+    marker_mm: 80,
+    screen_mm: 0,
+  })
+  expect(markerSource(paper)).toBe('paper')
+  const measured = {
+    ...paper,
+    marker_mm: 75,
+    forward: 88,
+    yaw: 90,
+    height: 183,
+    travel: 50,
+  }
+  const back = markerWorkspace(
+    { workspace: measured, alternateWorkspace: phone },
+    'phone',
+  )
+  expect(back).toEqual({ ...phone, source: 'phone', height: 183, travel: 50 })
+  expect(markerSource(back)).toBe('phone')
+  expect(
+    markerWorkspace({ workspace: back, alternateWorkspace: measured }, 'paper'),
+  ).toEqual(measured)
+  expect(markerWorkspace({ workspace: paper }, 'phone')).toMatchObject({
+    marker_mm: 48.45,
+    screen_mm: 7.4,
+  })
 })
 
 it('keeps the marker fixed when the carriage parks right or left of home', () => {

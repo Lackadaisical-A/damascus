@@ -12,6 +12,7 @@ from damascus import workspace
 from damascus.camera import (
     DETECT,
     DICT,
+    check_table,
     register,
     segment,
     base_projection,
@@ -77,6 +78,37 @@ def test_phone_geometry_roundtrip_and_validation(monkeypatch, tmp_path):
     ]:
         with pytest.raises(ValueError):
             Workspace(marker_mm=width, screen_mm=height)
+
+
+def test_paper_size_is_explicit_and_phone_height_cannot_be_lost():
+    assert Workspace(marker_mm=75, source="paper").screen_mm == 0
+    for source, rise in [("phone", 0), ("paper", 7.4), ("other", 0)]:
+        with pytest.raises(ValueError):
+            Workspace(marker_mm=75, screen_mm=rise, source=source)
+
+
+def test_scaled_print_gives_size_hint_without_accepting_wrong_settings():
+    k = np.array([[640.0, 0, 320], [0, 640.0, 240], [0, 0, 1.0]])
+    image = np.full((480, 640, 3), 255, np.uint8)
+    image[210:271, 290:351] = cv2.aruco.generateImageMarker(DICT, 0, 61)[:, :, None]
+    depth = np.full(image.shape[:2], 0.8, dtype="f")
+    paper = Workspace(marker_mm=75, source="paper")
+    phone = Workspace(marker_mm=48.45, screen_mm=7.4)
+    with pytest.raises(ValueError, match=r"Marker seen.*about 75 mm.*80 mm"):
+        check_table(image, k, depth, Workspace())
+    with pytest.raises(ValueError, match=r"Marker seen.*48.45 mm"):
+        check_table(image, k, depth, phone)
+    pose, rms = check_table(image, k, depth, paper)
+    assert rms < 0.1
+    assert pose[2, 3] == pytest.approx(0.8 + paper.z, abs=0.001)
+    # Glass alone cannot produce a width hint or validate the desk.
+    depth[:] = 0
+    depth[210:271, 290:351] = 0.8
+    with pytest.raises(ValueError, match="Clear the table"):
+        check_table(image, k, depth, phone)
+    image[210:271, 90:151] = image[210:271, 290:351]
+    with pytest.raises(ValueError, match="Multiple markers"):
+        check_table(image, k, depth, paper)
 
 
 @pytest.mark.parametrize("tilt", [0.0, 0.55, 1.0])

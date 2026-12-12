@@ -132,6 +132,47 @@ def test_raised_simulation_reaches_targets_at_actual_height():
     assert observe(0, DROP).cloud[:, 2].min() == pytest.approx(floor, abs=0.0001)
 
 
+def test_saved_marker_profiles_survive_reload_without_moving_arm(monkeypatch, tmp_path):
+    monkeypatch.setattr(workspace, "FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(voice, "key", lambda: None)
+    workspace.FILE.write_text(
+        '{"height":184.15,"forward":61,"right":344,"marker_mm":48.45,"screen_mm":7.4,"yaw":176}'
+    )
+    phone = Workspace.load()
+    device = Mock(camera=Camera(), frame=None, model=SimpleNamespace(mounts=None))
+    s = Session(device, Mock(ready=True), Mock(enabled=False))
+    try:
+        assert s.alternate is None and phone.source == "phone"
+        s.command(
+            "workspace",
+            height=DROP,
+            forward=27,
+            right=-92,
+            marker_mm=75,
+            screen_mm=0,
+            source="paper",
+            yaw=17,
+        )
+        assert s.workspace.source == "paper"
+        assert s.view()["alternateWorkspace"]["marker_mm"] == 48.45
+        s.command("workspace", **{**s.view()["workspace"], "forward": 83})
+        assert s.workspace.forward == 83 and s.alternate == phone
+        assert Workspace.load_pair() == (s.workspace, phone)
+        paper = s.workspace
+    finally:
+        s.close()
+    restored = Session(device, Mock(ready=True), Mock(enabled=False))
+    try:
+        restored.command("workspace", **restored.view()["alternateWorkspace"])
+        assert Workspace.load_pair() == (phone, paper)
+        assert restored.workspace == phone
+        assert device.camera.request[1] == phone
+        device.connect.assert_not_called()
+        device.align.assert_not_called()
+    finally:
+        restored.close()
+
+
 def test_mode_switch_invalidates_take_without_arming(monkeypatch, tmp_path):
     monkeypatch.setattr(workspace, "FILE", tmp_path / "settings.json")
     monkeypatch.setattr(voice, "key", lambda: None)

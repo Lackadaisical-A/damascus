@@ -7,7 +7,7 @@ import time
 import cv2
 import numpy as np
 from .workspace import PIVOT_X, PIVOT_Z, Workspace
-from .plane import Tracker, refine_plane
+from .plane import Tracker, desk_width_hint, refine_plane
 from .targets import Pick, Targets
 
 DICT = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
@@ -69,43 +69,81 @@ def phone_border(gray, corners):
     return refined if np.linalg.norm(refined - corners, axis=1).max() < 1.5 else corners
 
 
-def register(bgr, k, depth, workspace=None):
-    """Estimate ID 0 pose. Only refine_plane can accept it for tracking."""
-    workspace = workspace or Workspace.from_env()
+def locate_marker(bgr, k, depth, workspace):
+    """Distinguish a missing marker from a bad scale."""
     detector = PHONE_DETECT if workspace.screen_mm else DETECT
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     corners, ids, _ = detector.detectMarkers(gray)
-    if ids is None or np.count_nonzero(ids == 0) != 1:
-        return None
+    # Oblique paper targets can be as small in pixels as a phone.
+    if not workspace.screen_mm and (ids is None or 0 not in ids):
+        corners, ids, _ = PHONE_DETECT.detectMarkers(gray)
+    if ids is None or 0 not in ids:
+        raise ValueError("Show all four corners of marker 0 and its white border.")
+    if np.count_nonzero(ids == 0) != 1:
+        raise ValueError(
+            "Multiple markers visible. Leave just the paper or the phone in view."
+        )
     image = corners[list(ids.flat).index(0)][0].astype("d")
-    if workspace.screen_mm:
-        image = phone_border(gray, image)
+    image = phone_border(gray, image)
     square = np.array([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]], dtype="d") * (
         workspace.marker_mm / 2000
     )
     # IPPE's fronto-parallel ambiguity can invert the normal on overhead views.
     ok, r, t = cv2.solvePnP(square, image, k, None, flags=cv2.SOLVEPNP_ITERATIVE)
     if not ok or t[2, 0] < 0.12:
-        return None
+        raise ValueError("Marker seen. Check the square size and camera distance.")
     fit = cv2.projectPoints(square, r, t, k, None)[0].reshape(4, 2)
     if np.linalg.norm(image - fit, axis=1).max() > 2.0:
-        return None
+        raise ValueError("Marker seen. Keep it flat with all four corners clear.")
     # Paper provides an extra depth check at the center. Reflective phone
     # glass can give missing or spurious returns, so use the surrounding desk.
     if not workspace.screen_mm:
         x, y = np.rint(image.mean(axis=0)).astype(int)
         patch = depth[max(0, y - 12) : y + 13, max(0, x - 12) : x + 13]
         valid = patch[np.isfinite(patch) & (patch > 0)]
-        if len(valid) < 40 or abs(np.median(valid) - t[2, 0]) > 0.03:
-            return None
+        if len(valid) < 40:
+            raise ValueError("No depth on the print. For a screen, select Phone.")
+        measured = float(np.median(valid))
+        if abs(measured - t[2, 0]) > 0.03:
+            width = workspace.marker_mm * measured / t[2, 0]
+            raise ValueError(scale_message(width, workspace))
     # Known marker pose in base coordinates, with +X to the right, +Y to the top.
     offset = np.array(workspace.origin)
     transform = np.eye(4)
     transform[:3, :3] = cv2.Rodrigues(r)[0].T
     transform[:3, 3] = offset - transform[:3, :3] @ t[:, 0]
     if transform[2, 3] <= offset[2] + 0.1:
-        return None
+        raise ValueError("Marker seen. Move the camera closer to overhead.")
     return transform
+
+
+def register(bgr, k, depth, workspace=None):
+    """Return a pose candidate or None. Only refine_plane can accept it."""
+    try:
+        return locate_marker(bgr, k, depth, workspace or Workspace.from_env())
+    except ValueError:
+        return None
+
+
+def scale_message(width, workspace):
+    if 25 <= width <= 120:
+        return (
+            f"Marker seen. Depth suggests about {width:.0f} mm, set to "
+            f"{workspace.marker_mm:g} mm. Check Paper / Phone and measure the black edge."
+        )
+    return "Marker seen. Check Paper / Phone, the black edge and the table depth."
+
+
+def check_table(bgr, k, depth, workspace):
+    marker = locate_marker(bgr, k, depth, workspace)
+    try:
+        return refine_plane(marker, depth, k, workspace)
+    except ValueError:
+        if workspace.screen_mm:
+            width = desk_width_hint(marker, depth, k, workspace)
+            if width is not None and abs(width - workspace.marker_mm) > 2:
+                raise ValueError(scale_message(width, workspace)) from None
+        raise
 
 
 def base_projection(transform, k, width, height):
@@ -314,15 +352,11 @@ class Camera:
                     last_reach = -10.0
                 if last - checked > 0.25:
                     checked = last
-                    marker = register(bgr, k, depth, workspace)
-                    if marker is None:
-                        tracker.update(last)
-                    else:
-                        try:
-                            pose, rms = refine_plane(marker, depth, k, workspace)
-                            tracker.update(last, pose, rms)
-                        except ValueError as exc:
-                            tracker.update(last, reason=str(exc))
+                    try:
+                        pose, rms = check_table(bgr, k, depth, workspace)
+                        tracker.update(last, pose, rms)
+                    except ValueError as exc:
+                        tracker.update(last, reason=str(exc))
                 transform = tracker.pose
                 picks = self.picks
                 if targets is None or targets.picks is not picks:

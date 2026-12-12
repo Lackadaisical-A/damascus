@@ -97,6 +97,7 @@ def app_for(simulate=False):
             "height": s.workspace.height,
             "travel": s.workspace.travel,
             "marker_mm": s.workspace.marker_mm,
+            "markerSource": s.workspace.source,
             "screen_mm": s.workspace.screen_mm,
             "yaw": s.workspace.yaw,
             "arm": bool(s.rig and s.rig.online),
@@ -227,6 +228,7 @@ def app_for(simulate=False):
                                 "travel",
                                 "marker_mm",
                                 "screen_mm",
+                                "source",
                             )
                         },
                     )

@@ -26,6 +26,9 @@ class Workspace:
     screen_mm: float = 0.0
     # Marker +X relative to the zero-pan direction, positive toward the left.
     yaw: float = 0.0
+    # Older files infer the medium from screen height. A custom print size
+    # must be explicit so an omitted phone height never becomes paper.
+    source: str = ""
 
     def __post_init__(self):
         if any(
@@ -45,10 +48,12 @@ class Workspace:
             raise ValueError("Use a marker angle between −180° and 180°.")
         if not (25 <= self.marker_mm <= 120 and 0 <= self.screen_mm <= 50):
             raise ValueError("Use a 25–120 mm square and a screen height up to 50 mm.")
-        if self.screen_mm == 0 and self.marker_mm != 80:
-            raise ValueError(
-                "Enter the phone screen height or use the 80 mm paper marker."
-            )
+        if not self.source and self.screen_mm == 0 and self.marker_mm != 80:
+            raise ValueError("Choose Paper or enter the phone screen height.")
+        expected = "phone" if self.screen_mm else "paper"
+        if self.source not in ("", expected):
+            raise ValueError("Paper lies flat. A phone needs a positive screen height.")
+        object.__setattr__(self, "source", expected)
         if (
             not -300 <= self.height <= 600
             or max(
@@ -88,12 +93,21 @@ class Workspace:
 
     @classmethod
     def load(cls):
-        if FILE.is_file():
-            return cls(**json.loads(FILE.read_text(encoding="utf-8")))
-        return cls.from_env()
+        return cls.load_pair()[0]
 
-    def save(self):
+    @classmethod
+    def load_pair(cls):
+        if FILE.is_file():
+            data = json.loads(FILE.read_text(encoding="utf-8"))
+            other = data.pop("alternate", None)
+            return cls(**data), cls(**other) if other else None
+        return cls.from_env(), None
+
+    def save(self, alternate=None):
         FILE.parent.mkdir(exist_ok=True, parents=True)
         tmp = FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(asdict(self), allow_nan=False), encoding="utf-8")
+        data = asdict(self)
+        if alternate:
+            data["alternate"] = asdict(alternate)
+        tmp.write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
         tmp.replace(FILE)

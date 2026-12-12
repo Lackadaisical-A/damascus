@@ -15,56 +15,120 @@ import {
 import {
   IPHONE_12_PRO,
   markerRight,
+  markerSource,
+  markerWorkspace,
+  type MarkerSource,
   type Snapshot,
   type SurveyKind,
   type Workspace,
 } from './config'
 type Props = {
   s: Snapshot
+  initialSource?: MarkerSource
   enabled: boolean
   apply: (measurements: Workspace) => void
   sample: (target: string) => void
   survey: (kind: SurveyKind) => void
 }
 
+export function MarkerSwitch({
+  value,
+  onChange,
+  disabled = false,
+  compact = false,
+}: {
+  value: MarkerSource
+  onChange: (source: MarkerSource) => void
+  disabled?: boolean
+  compact?: boolean
+}) {
+  return (
+    <div
+      className={compact ? 'markerSource quickMarker' : 'markerSource'}
+      role="group"
+      aria-label="Marker calibration"
+    >
+      {(['paper', 'phone'] as const).map((source) => (
+        <button
+          key={source}
+          type="button"
+          disabled={disabled}
+          aria-pressed={value === source}
+          title={
+            compact && value === source
+              ? 'Edit marker measurements'
+              : 'Use ' + source + ' calibration'
+          }
+          onClick={() => onChange(source)}
+        >
+          {source === 'phone' ? (
+            <>
+              <Smartphone /> Phone
+            </>
+          ) : (
+            <>
+              <FileText /> Paper
+            </>
+          )}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+type Measurement = Exclude<keyof Workspace, 'source'>
+function draft(ws: Workspace): Record<Measurement, string> {
+  return {
+    height: String(ws.height),
+    forward: String(ws.forward),
+    right: String(ws.right),
+    travel: String(ws.travel ?? 0),
+    yaw: String(ws.yaw ?? 0),
+    marker_mm: String(ws.marker_mm),
+    screen_mm: String(ws.screen_mm),
+  }
+}
+
 export default function Calibration({
   s,
+  initialSource,
   enabled,
   apply,
   sample,
   survey,
 }: Props) {
-  const [phone, setPhone] = useState(s.workspace.screen_mm > 0)
-  const [values, set] = useState({
-    height: String(s.workspace.height),
-    forward: String(s.workspace.forward),
-    right: String(s.workspace.right),
-    travel: String(s.workspace.travel ?? 0),
-    yaw: String(s.workspace.yaw ?? 0),
-    marker_mm: phone ? String(s.workspace.marker_mm) : '',
-    screen_mm: phone ? String(s.workspace.screen_mm) : '',
-  })
+  const [source, select] = useState(initialSource ?? markerSource(s.workspace))
+  const phone = source === 'phone'
+  const [drafts, update] = useState(() => ({
+    paper: draft(markerWorkspace(s, 'paper')),
+    phone: draft(markerWorkspace(s, 'phone')),
+  }))
+  const values = drafts[source]
+  const set = (next: typeof values) => {
+    const other = phone ? 'paper' : 'phone'
+    update({
+      ...drafts,
+      [source]: next,
+      [other]: { ...drafts[other], height: next.height, travel: next.travel },
+    })
+  }
   const measurements: Workspace = {
+    source,
     height: Number(values.height),
     forward: Number(values.forward),
     right: Number(values.right),
     travel: Number(values.travel),
     yaw: Number(values.yaw),
-    marker_mm: phone ? Number(values.marker_mm) : 80,
+    marker_mm: Number(values.marker_mm),
     screen_mm: phone ? Number(values.screen_mm) : 0,
   }
   const effective = markerRight(measurements)
   const invalid = Math.abs(effective) > 1000
-  const missing = phone && (!values.marker_mm || !values.screen_mm)
-  const changed = (Object.keys(measurements) as (keyof Workspace)[]).some(
+  const missing = !values.marker_mm || (phone && !values.screen_mm)
+  const changed = (Object.keys(values) as Measurement[]).some(
     (k) => measurements[k] !== s.workspace[k],
   )
-  const input = (
-    name: keyof Workspace,
-    label: string,
-    min = -1000,
-    max = 1000,
-  ) => (
+  const input = (name: Measurement, label: string, min = -1000, max = 1000) => (
     <label>
       {label}
       <div>
@@ -110,27 +174,13 @@ export default function Calibration({
           </small>
         )}
       </div>
-      <div className="markerSource" role="group" aria-label="Marker source">
-        <button
-          type="button"
-          aria-pressed={!phone}
-          onClick={() => setPhone(false)}
-        >
-          <FileText /> Paper · 80 mm
-        </button>
-        <button
-          type="button"
-          aria-pressed={phone}
-          onClick={() => setPhone(true)}
-        >
-          <Smartphone /> Phone
-        </button>
-      </div>
+      <MarkerSwitch value={source} onChange={select} />
       {!phone && (
         <>
           <p>
-            Park the slider. Tape marker 0 flat on the same surface as the block
-            and tray. Point its +X arrow forward or use Align base.
+            Lay marker 0 flat on the table. Measure the outer black edge,
+            excluding the white border. A scaled print may be smaller than 80
+            mm.
           </p>
           <a
             className="option"
@@ -179,6 +229,20 @@ export default function Calibration({
           </section>
         )}
         <div>
+          {!phone && (
+            <section className="phoneMeasure">
+              <div className="kicker">Paper marker · ID 0</div>
+              <div className="measurements">
+                {input('marker_mm', 'Black square', 25, 120)}
+                <button
+                  type="button"
+                  onClick={() => set({ ...values, marker_mm: '80' })}
+                >
+                  Use 80 mm
+                </button>
+              </div>
+            </section>
+          )}
           {phone && (
             <section className="phoneMeasure">
               <div className="kicker">Phone marker · ID 0</div>

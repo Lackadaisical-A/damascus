@@ -38,7 +38,7 @@ Choose **Real** on the page to open the camera and wearable connections. The arm
 
 ### Calibrate the workspace
 
-1. In [PAUL Studio](http://127.0.0.1:8765/), select **Real**. Check the live **RGB** and **Depth** views. Open **Calibrate workspace** beneath the image.
+1. In [PAUL Studio](http://127.0.0.1:8765/), select **Real**. Check the live **RGB** and **Depth** views. Use **Paper** or **Phone** below the camera to switch calibration. Select the active button again or open **Calibrate workspace** to edit the measurements.
 2. Enter **Base drop** in millimeters, measured down from the underside of the stock SO-101 base to the work surface. Include the carriage in that distance. For 7¼ inches, enter **184.15**. This puts the surface at −0.18655 m in `base_link`, including the model’s 2.4 mm offset. Leave the LeRobot motor calibration unchanged.
 3. Save to detect the table. The camera needs three consistent fits to the marker and depth plane. **Align base** estimates the marker position and angle from the live RGB image. For manual entry, measure the horizontal displacement from the pivot at rail home to the marker center. Enter **Forward** and **Right** in millimeters, using negative values for back or left. Use a marker angle of zero when its arrow points straight ahead. Workspace calibration clears the current take and never starts following.
 4. Check the pivot and +X in **Mask**. A good table fit alone cannot verify their position, direction or parallel mounting. Repeat this check if the camera, base, marker, rail or surface moves.
@@ -69,6 +69,10 @@ Keep the tray still, move the block slowly and leave part of it visible to the c
 
 **Block covered** means a nearer surface hides the block. During teaching, PAUL can buffer up to two seconds of estimated block positions while the tray and measured arm pose remain available. It checks the position against the next visible block before including those frames. The console shows how many estimates it used. If the block stays hidden, reappears too far away or the take stops before verification, PAUL discards the pending frames. Unexplained tracking loss still interrupts a take after half a second. Setup and live predictions require a visible block.
 
+**Paper** and **Phone** each remember the last saved square size, elevation, marker offsets and angle. Base drop and rail travel are shared. Switching while idle rechecks the table immediately. When a take is loaded the switch opens the calibration form for review. Check **Align base** whenever you place a marker in a different spot.
+
+If the camera sees the square but reports a size mismatch, leave only the intended marker in view. Measure the outer black edge without the white margin and enter that width in **Black square**. Both edges should match. Paper defaults to 80 mm with zero elevation and accepts uniformly scaled prints. The phone preset estimates an iPhone 12 Pro in portrait. The displayed depth estimate is a troubleshooting hint. It never changes the measurements automatically.
+
 The app saves measurements locally in `.runtime/workspace.local.json`. This overrides the initial `.env` defaults `BASE_HEIGHT_MM`, `MARKER_X` and `MARKER_Y` (the latter two in meters in `base_link`). A legacy `MARKER_Z` is read if the drop is unset. Simulation uses the same height for the virtual block transfer when reachable. **Flat fixture** indicates a fallback to the flat example.
 
 ### Use a phone marker
@@ -77,7 +81,7 @@ The app saves measurements locally in `.runtime/workspace.local.json`. This over
 2. Use portrait orientation at normal zoom. Keep the screen awake, level and stationary outside the arm’s path. For a zero marker angle, the arrow points forward from the base. You can also lock portrait orientation and turn the whole phone on the table. After any move or turn, check the displayed square size and repeat **Align base**. Leave bare tabletop visible around the phone. Remove the paper target while using the phone.
 3. Enter **Black square** in millimeters across the outer black edges, excluding the white border. Enter **Screen height** from the work surface to the glass, including any case or support. **Base drop** still ends at the work surface. A phone camera bump can tilt the glass. Recheck the height if the phone rocks or sits at an angle.
 4. **Use iPhone 12 Pro estimate** fills 48.45 mm and 7.4 mm. The QR page uses 75% of the available width in portrait. The [display specs](https://support.apple.com/en-us/111875) give 1170 pixels at 460 ppi and 7.4 mm nominal body thickness. Verify the actual square and elevation for your device, especially after changing zoom or viewer.
-5. Recheck **Forward** and **Right** to the center of the displayed square. Save and confirm the **Mask** pivot and +X direction. The camera uses depth on the desk around the phone, so keep this area clear. If detection drops, reduce glare or move the camera closer to overhead and recalibrate. For a permanent setup, choose **Paper** to restore 80 mm and zero screen height.
+5. Recheck **Forward** and **Right** to the center of the displayed square. Save and confirm the **Mask** pivot and +X direction. The camera uses depth on the desk around the phone, so keep this area clear. If detection drops, reduce glare or move the camera closer to overhead and recalibrate. For a permanent setup, choose **Paper** to restore the saved print measurements.
 
 ### LeSlider and a fixed table marker
 

@@ -42,6 +42,9 @@ import Timeline, { clock } from './Timeline'
 import { usePreview } from './usePreview'
 import {
   type Snapshot,
+  type MarkerSource,
+  markerSource,
+  markerWorkspace,
   type SurveyKind,
   type Mode,
   outcome,
@@ -50,7 +53,7 @@ import {
   objectPixel,
   targetHint,
 } from './config'
-import Calibration from './Calibration'
+import Calibration, { MarkerSwitch } from './Calibration'
 import Survey from './Survey'
 import LiveFeed from './LiveFeed'
 import './styles.css'
@@ -152,6 +155,7 @@ function App() {
   const [reset, home] = useState(0)
   const [expand, zoom] = useState('')
   const [dialog, open] = useState('')
+  const [editSource, editMarker] = useState<MarkerSource>()
   const [text, type] = useState('')
   const [pick, choose] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -187,6 +191,25 @@ function App() {
     !simulation && phase === 'preparing' && !s?.arm && !isVoice
   const reviewing = !!s?.previewId || !!pred
   const canChange = !!s?.changeable && online
+  const calibration = (source?: MarkerSource) => {
+    editMarker(source)
+    open('workspace')
+  }
+  const changeMarker = (source: MarkerSource) => {
+    if (!s || !canChange || simulation) return
+    if (
+      source === markerSource(s.workspace) ||
+      s.samples > 0 ||
+      phase === 'ready' ||
+      phase === 'preparing'
+    ) {
+      calibration(source)
+      return
+    }
+    send('workspace', markerWorkspace(s, source))
+    choose('')
+    setView('mask')
+  }
   useEffect(() => {
     support(null)
   }, [phase, s?.method, online, isVoice])
@@ -579,13 +602,19 @@ function App() {
             )}
             {s && !simulation && (
               <div className="alignmentStrip">
+                <MarkerSwitch
+                  compact
+                  value={markerSource(s.workspace)}
+                  disabled={!canChange}
+                  onChange={changeMarker}
+                />
                 <i
                   className={
                     'dot ' + (online && s.registered ? 'green' : 'pendingDot')
                   }
                 />
                 <span>
-                  {s.workspace.height} mm drop
+                  {s.workspace.marker_mm} mm · {s.workspace.height} mm drop
                   {s.workspace.travel
                     ? ' · Rail ' +
                       (s.workspace.travel > 0 ? '+' : '') +
@@ -607,7 +636,7 @@ function App() {
                 >
                   <Crosshair /> Align base
                 </button>
-                <button onClick={() => open('workspace')}>
+                <button onClick={() => calibration()}>
                   <Focus />
                   Calibrate workspace
                 </button>
@@ -773,7 +802,7 @@ function App() {
                   ? simulation
                     ? 'Guide PAUL with the wearable and preview what it learns.'
                     : !s.registered
-                      ? 'Open Calibrate workspace to use a phone or printed marker.'
+                      ? 'Choose Paper or Phone below the camera. Click the selected button to edit the marker size.'
                       : hand
                         ? 'Setup reads the joints and gripper. You’ll confirm motor release separately.'
                         : !s.wearable
@@ -1027,6 +1056,7 @@ function App() {
             {dialog === 'workspace' && s ? (
               <Calibration
                 s={s}
+                initialSource={editSource}
                 enabled={canChange}
                 apply={(measurements) => {
                   send('workspace', measurements)
@@ -1065,7 +1095,7 @@ function App() {
                     : s?.registered
                       ? 'Marker located. Check the pivot crosshair in Mask. Detected ' +
                         (s.labels.join(', ') || 'none')
-                      : 'Choose a phone or paper marker in Calibrate workspace. Keep it fixed on the work surface.'}
+                      : 'Choose Paper or Phone below the camera. Keep one marker fixed on the work surface.'}
                 </p>
                 <a
                   className="option"
@@ -1087,10 +1117,7 @@ function App() {
                 </a>
                 {!simulation && (
                   <>
-                    <button
-                      className="option"
-                      onClick={() => open('workspace')}
-                    >
+                    <button className="option" onClick={() => calibration()}>
                       <Focus />
                       Calibrate workspace
                       <ChevronRight />

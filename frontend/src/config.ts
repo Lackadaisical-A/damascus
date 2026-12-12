@@ -15,7 +15,9 @@ export const IPHONE_12_PRO = {
   marker_mm: ((1170 / 460) * 25.4 * (6 / 8)).toFixed(2),
   screen_mm: '7.4',
 }
+export type MarkerSource = 'paper' | 'phone'
 export type Workspace = {
+  source?: MarkerSource
   height: number
   forward: number
   right: number
@@ -23,6 +25,35 @@ export type Workspace = {
   marker_mm: number
   screen_mm: number
   yaw: number
+}
+export function markerSource(ws: Workspace): MarkerSource {
+  return ws.screen_mm > 0 ? 'phone' : 'paper'
+}
+export function markerWorkspace(
+  {
+    workspace,
+    alternateWorkspace,
+  }: Pick<Snapshot, 'workspace' | 'alternateWorkspace'>,
+  source: MarkerSource,
+): Workspace {
+  const saved = [workspace, alternateWorkspace].find(
+    (ws) => ws && markerSource(ws) === source,
+  )
+  // Both media share the same mount and slider. Each can sit at a
+  // different location and angle on the table.
+  if (saved)
+    return {
+      ...saved,
+      source,
+      height: workspace.height,
+      travel: workspace.travel,
+    }
+  return {
+    ...workspace,
+    source,
+    marker_mm: source === 'paper' ? 80 : Number(IPHONE_12_PRO.marker_mm),
+    screen_mm: source === 'paper' ? 0 : Number(IPHONE_12_PRO.screen_mm),
+  }
 }
 export type Point = { x: number; y: number }
 export type SurveyKind = 'base' | 'block' | 'tray'
@@ -97,6 +128,7 @@ export type Snapshot = {
   covered: number
   bridged: number
   workspace: Workspace
+  alternateWorkspace?: Workspace | null
   projection: Projection | null
   floor: number
   flatFallback: boolean

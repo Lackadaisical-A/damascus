@@ -3,6 +3,33 @@
 import numpy as np
 
 
+def desk_width_hint(transform, depth, k, workspace):
+    """Diagnose a scale mismatch without using phone glass or accepting a pose."""
+    center = (np.array(workspace.origin) - transform[:3, 3]) @ transform[:3, :3]
+    normal = transform[2, :3]
+    denom = normal @ center
+    if abs(denom) < 0.05:
+        return None
+    y, x = np.mgrid[: depth.shape[0] : 5, : depth.shape[1] : 5]
+    z = depth[y, x]
+    good = np.isfinite(z) & (z > 0.09)
+    z = z[good]
+    points = np.column_stack(
+        ((x[good] - k[0, 2]) * z / k[0, 0], (y[good] - k[1, 2]) * z / k[1, 1], z)
+    )
+    # Intersect the center ray with each putative tabletop parallel to the
+    # marker. This radius is in metres even when the preset is wrong.
+    d = points @ normal
+    radius = np.linalg.norm(points - (d / denom)[:, None] * center, axis=1)
+    d = d[(radius > 0.105) & (radius < 0.18)]
+    if len(d) < 60:
+        return None
+    plane = d[np.abs(d - np.median(d)) < 0.012]
+    if len(plane) < max(50, len(d) * 0.55):
+        return None
+    return workspace.marker_mm * (np.median(plane) + workspace.screen_mm / 1000) / denom
+
+
 def refine_plane(transform, depth, k, workspace):
     """Fit the local surface near the marker. The rail and desk are assumed parallel."""
     origin = np.array(workspace.origin)
@@ -78,7 +105,7 @@ def refine_plane(transform, depth, k, workspace):
             raise ValueError(
                 "Remeasure the black square and the screen height. Check phone zoom."
             )
-        raise ValueError("Check the 80 mm print scale and marker depth.")
+        raise ValueError("Check the measured print size and marker depth.")
     # Rotate around the measured marker center, keeping the fitted table
     # normal and the marker's translation independent of phone orientation.
     angle = np.deg2rad(workspace.yaw)

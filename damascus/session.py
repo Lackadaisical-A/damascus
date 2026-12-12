@@ -26,7 +26,7 @@ class Session:
         self.save_job = None
         self.library_run = None
         self.sim = rig is None
-        self.workspace = Workspace.load()
+        self.workspace, self.alternate = Workspace.load_pair()
         if rig:
             rig.camera.configure(self.workspace)
         self.releasing = None
@@ -105,7 +105,7 @@ class Session:
             self.releasing = self.pool.submit(retired.close)
 
     def calibrate_table(
-        self, height, forward, right, travel, marker_mm, screen_mm, yaw=0
+        self, height, forward, right, travel, marker_mm, screen_mm, yaw=0, source=""
     ):
         if (
             not self.rig
@@ -116,10 +116,17 @@ class Session:
                 "Select Real and stop the current demonstration before calibration."
             )
             return
-        workspace = Workspace(height, forward, right, travel, marker_mm, screen_mm, yaw)
-        workspace.save()
+        workspace = Workspace(
+            height, forward, right, travel, marker_mm, screen_mm, yaw, source
+        )
+        other = (
+            self.workspace
+            if workspace.source != self.workspace.source
+            else self.alternate
+        )
+        workspace.save(other)
         self.reset_take()
-        self.workspace = workspace
+        self.workspace, self.alternate = workspace, other
         self.rig.camera.configure(workspace)
         self.rig.frame = None
         self.set(
@@ -447,6 +454,7 @@ class Session:
                     args.get("marker_mm", self.workspace.marker_mm),
                     args.get("screen_mm", self.workspace.screen_mm),
                     args.get("yaw", self.workspace.yaw),
+                    args.get("source", ""),
                 )
                 return
             if action == "sound":
@@ -698,6 +706,7 @@ class Session:
             floor = self.workspace.z
         return dict(
             workspace=asdict(self.workspace),
+            alternateWorkspace=asdict(self.alternate) if self.alternate else None,
             savedSkill=self.saved(),
             projection=f.projection if f else None,
             floor=floor,
