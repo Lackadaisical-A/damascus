@@ -80,9 +80,11 @@ def fake_bus(start=START):
     return robot, arm, bus, timer
 
 
-def test_paul_fast_is_separate_from_scan():
-    robot, arm, bus, timer = fake_bus()
-    assert tuning_values(robot.config) == response_profile(4)
+def test_paul_direct_is_separate_from_scan():
+    robot, arm, _, _ = fake_bus()
+    assert tuning_values(robot.config) == response_profile(5)
+    assert response_profile(5) == {**response_profile(4), "response_ms": 0}
+    assert robot.config["alignment_deg_s"] == 90
     assert robot.claw.speed == 2 and robot.claw.max_lead == 0.2
     assert robot.config["load_stops_enabled"]
     previous = dict.fromkeys(BODY, 2000)

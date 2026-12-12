@@ -4,7 +4,7 @@ import math
 
 from robot_control.joints import BODY
 
-RANGES = {'speed_deg_s':(10.,360.), 'response_ms':(1.,100.), 'control_hz':(20.,100.)}
+RANGES = {'speed_deg_s':(10.,360.), 'response_ms':(0.,100.), 'control_hz':(20.,100.)}
 LEAD_RANGE = (1.,45.)
 CONTROL_RANGES = {'speed_deg_s':RANGES['speed_deg_s'], 'claw_speed_per_s':(.1,3.),
                   'max_load':(1.,1023.), 'gripper_max_load':(1.,1023.),
@@ -23,13 +23,14 @@ RESPONSE_PROFILES = (
     ('Controlled','Gentle movement with less delay than Precise.',45.,50.,2.5,4.5),
     ('Balanced','Moderate response with room for loaded joints to catch up.',120.,20.,12.,18.),
     ('Quick','Fast following with a short response filter.',180.,10.,20.,30.),
-    ('Fast','Default: match the preview promptly, with minimal filtering.',240.,5.,30.,40.),
+    ('Fast','Original PAUL response filter.',240.,5.,30.,40.),
+    ('Direct','Follow the latest target without smoothing.',240.,0.,30.,40.),
 )
 
 
 def response_profile(index):
     if isinstance(index,bool) or not isinstance(index,int) or not 0<=index<len(RESPONSE_PROFILES):
-        raise ValueError('Choose a response profile from Precise to Fast')
+        raise ValueError('Choose a response profile from Precise to Direct')
     _,_,speed,smoothing,lead,loaded_lead = RESPONSE_PROFILES[index]
     return dict(speed_deg_s=speed,response_ms=smoothing,control_hz=100.,
                 joint_lead_deg={name:loaded_lead if name in ('shoulder_lift','elbow_flex') else lead for name in BODY})

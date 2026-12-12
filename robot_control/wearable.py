@@ -37,6 +37,10 @@ URDF = HERE.parent / "so101_sim/model/so101_new_calib.urdf"
 TICKS_PER_RADIAN = 4095 / (
     2 * math.pi
 )  # Matches the vendored LeRobot degree convention.
+# Only a moving wrist just above the load limit gets a measured hold and
+# recheck. All other overloads latch a pause on the first sample.
+ROLL_CHECK_TIMEOUT = 0.050
+ROLL_CHECK_COOLDOWN = 0.5
 
 
 def input_packet(geometry, snapshot, valid, reason, revision, reverse, now):
@@ -73,7 +77,6 @@ def load_config(path=HERE / "wearable_config.json"):
         ("speed_deg_s", RANGES["speed_deg_s"][1]),
         ("alignment_deg_s", 120),
         ("control_hz", 100),
-        ("response_ms", 100),
         ("max_lead_deg", LEAD_RANGE[1]),
         ("max_load", 1023),
         ("alignment_tolerance_deg", 5),
@@ -142,11 +145,12 @@ def bounded_targets(
     flags=None,
     previous_config=None,
 ):
-    """Smooth raw targets, enforcing speed, measured lead and saved joint limits."""
+    """Apply optional smoothing, then enforce speed, lead and saved joint limits."""
     if not math.isfinite(dt) or dt < 0:
         raise ValueError("invalid control timing")
     step = math.radians(config["speed_deg_s"]) * TICKS_PER_RADIAN * min(0.1, dt)
-    alpha = -math.expm1(-min(0.1, dt) / (config["response_ms"] / 1000))
+    response = config["response_ms"]
+    alpha = -math.expm1(-min(0.1, dt) / (response / 1000)) if response else None
     result = {}
     for name in BODY:
         lead = (
@@ -175,8 +179,8 @@ def bounded_targets(
         if limited is not None and not low <= target <= high:
             limited.append(name)
         target = max(low, min(high, target))
-        # The default 5 ms filter adds little lag to the shared preview solution.
-        target = previous[name] + alpha * (target - previous[name])
+        if alpha is not None:
+            target = previous[name] + alpha * (target - previous[name])
         if abs(target - previous[name]) > step:
             reasons.append("RATE")
         target = max(previous[name] - step, min(previous[name] + step, target))
@@ -243,6 +247,9 @@ class WearableRobot:
         self.pending_reply = None
         self.enabled = False
         self.active_epoch = None
+        self.wrist_check = None
+        self.last_wrist_check = -math.inf
+        self.wrist_event = None
         self.intervals = deque(maxlen=50)
         self.next_timing_log = 0.0
         self.status = dict(
@@ -296,6 +303,7 @@ class WearableRobot:
             self.pause_pending = None
             self.scan = self.scan_permit = None
             self.enabled = self.aligning = False
+            self.wrist_check = None
             self.alignment = None
             self.claw.pause("Reconnect requires manual enable")
             self.clicks.reset()
@@ -461,6 +469,7 @@ class WearableRobot:
                 port=self.port,
                 mapping_mode=self.config["mapping_mode"],
                 alignment_deg_s=self.config["alignment_deg_s"],
+                claw_lead_fraction=self.config["claw_lead_fraction"],
                 startup_tuning=deepcopy(self.startup_tuning),
             )
             return result
@@ -580,6 +589,9 @@ class WearableRobot:
             self.scan = None
             self.scan_permit = None
         had_control = self.enabled or self.claw.enabled
+        if self.wrist_check is not None:
+            self.wrist_event = {**self.wrist_event, "state": "paused"}
+            self.wrist_check = None
         self.clicks.reset()
         self.enabled = False
         self.aligning = False
@@ -650,7 +662,11 @@ class WearableRobot:
                 self.pause("Joystick stopped motion")
                 self.pause_motion(arm, "Joystick stopped motion")
         desired = {}
-        if can_enable and self.config["mapping_mode"] == "absolute":
+        if (
+            can_enable
+            and not self.enabled
+            and self.config["mapping_mode"] == "absolute"
+        ):
             desired = self.joint_mapping.raw_targets(
                 self.source_target(input_packet),
                 {n: arm.limits(n) for n in BODY},
@@ -855,10 +871,15 @@ class WearableRobot:
                 if self.timer() - telemetry_started >= 0.25:
                     raise ValueError("robot telemetry too slow/stale")
                 packet = self.checked_packet(self.active_generation, self.active_epoch)
-                self.check_arm_load(loads)
                 if not all(torque[n] for n in BODY):
                     raise ValueError("arm torque switched off")
-                if self.config["mapping_mode"] == "relative":
+                was_checking = self.wrist_check is not None
+                checking_roll = self.check_follow_load(
+                    positions, loads, packet["seen"], telemetry_started
+                )
+                if checking_roll:
+                    desired = {n: positions[n] for n in BODY}
+                elif self.config["mapping_mode"] == "relative":
                     source = self.source_target(packet)
                     desired = {
                         n: self.anchor[n]
@@ -885,8 +906,6 @@ class WearableRobot:
                     {
                         **self.config,
                         "speed_deg_s": self.config["alignment_deg_s"],
-                        "max_lead_deg": 4.0,
-                        "joint_lead_deg": {"shoulder_lift": 6.0, "elbow_flex": 6.0},
                     }
                     if self.aligning
                     else self.config
@@ -905,7 +924,18 @@ class WearableRobot:
                     previous_config,
                 )
                 self.checked_packet(self.active_generation, self.active_epoch)
-                arm.move_raw(target)
+                if checking_roll:
+                    # Cancel accumulated lead immediately. No following or grip
+                    # command is sent while awaiting independent measurements.
+                    if not was_checking:
+                        arm.hold_enabled()
+                    target = desired
+                    flags["wrist_roll"] = "LOAD HOLD"
+                    claw_target = None
+                    if self.claw.enabled:
+                        self.claw.previous = positions["gripper"]
+                else:
+                    arm.move_raw(target)
                 self.previous = target
                 targets.update(target)
             if claw_target is not None:
@@ -954,6 +984,7 @@ class WearableRobot:
                 seen=self.clock(),
                 positions=positions,
                 loads=loads,
+                wrist_event=self.wrist_event,
                 torque=torque,
                 targets=targets,
                 loop_hz=loop_hz,
@@ -1020,6 +1051,47 @@ class WearableRobot:
                     self.claw.grasp.snapshot()["detail"],
                 )
             self.next_timing_log = self.clock() + 10
+
+    def check_follow_load(self, positions, loads, seen, now):
+        """True means hold. A pause is always latched until explicit enable."""
+        joint = "wrist_roll"
+        load = abs(loads[joint])
+        limit = self.config["max_load"]
+        if self.wrist_check is not None:
+            self.check_arm_load(loads)
+            age = self.timer() - self.last_wrist_check
+            if not 0 < age <= ROLL_CHECK_TIMEOUT or load >= 0.8 * limit:
+                raise ValueError(
+                    f"wrist_roll load could not clear after {self.wrist_event['peak']:g} "
+                    f"raw counts (now {load:g}, {age * 1000:.0f} ms)"
+                )
+            if seen <= self.wrist_check:
+                return True
+            self.wrist_check = None
+            self.wrist_event = {**self.wrist_event, "state": "cleared", "next": load}
+            return False
+        if (
+            self.config.get("load_stops_enabled", False)
+            and not self.aligning
+            and not self.status["aligning"]
+            and limit <= load <= 1.05 * limit
+            and now - self.last_wrist_check > ROLL_CHECK_COOLDOWN
+            and all(abs(loads[n]) < limit for n in BODY if n != joint)
+            and 0 < self.timer() - self.status["sample_time"] <= ROLL_CHECK_TIMEOUT
+        ):
+            previous = self.status["positions"][joint]
+            goal = self.previous[joint]
+            actual = positions[joint]
+            low, high = self.limits[joint]
+            margin = math.radians(4) * TICKS_PER_RADIAN
+            progress = abs(previous - goal) - abs(actual - goal)
+            if progress >= 2 and low + margin < actual < high - margin:
+                self.wrist_check = seen
+                self.last_wrist_check = now
+                self.wrist_event = {"peak": load, "state": "checking"}
+                return True
+        self.check_arm_load(loads)
+        return False
 
     def check_arm_load(self, loads):
         if self.config.get("load_stops_enabled", False):

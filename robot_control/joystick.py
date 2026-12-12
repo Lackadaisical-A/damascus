@@ -7,11 +7,6 @@ from robot_control.grasp import GraspHold
 
 
 class JoystickClaw:
-    # A center reading arms the input, never a move to the midpoint. Require
-    # distinct samples after alignment so one noisy packet cannot take over.
-    PICKUP_S = 0.04
-    RAMP_S = 0.14
-
     def __init__(
         self, axis="y", reverse=False, calibration=None, speed=0.2, max_lead=0.02
     ):
@@ -60,9 +55,7 @@ class JoystickClaw:
         self.previous = measured
         self.waiting = True
         self.needs_center = False
-        self.intent = None
         self.direction = 0
-        self.ramp = 0.0
         self.grasp.reset()
         self.enabled = True
         endpoints = "0=closed / 4095=open" if self.reverse else "0=open / 4095=closed"
@@ -106,7 +99,6 @@ class JoystickClaw:
             )
         if aligning:
             self.waiting = self.needs_center = True
-            self.intent = None
             return None
         desired = self.calibration.position(
             sample[self.axis], self.low, self.high, self.axis, self.reverse
@@ -115,7 +107,6 @@ class JoystickClaw:
             middle = (self.low + self.high) / 2
             if desired == middle:
                 self.needs_center = False
-                self.intent = None
                 return None
             if self.needs_center:
                 return None
@@ -123,16 +114,7 @@ class JoystickClaw:
             # map to an absolute position more open than the current jaw.
             # Wait until the first command would move in the intended direction.
             direction = 1 if desired > middle else -1
-            if (
-                abs(desired - middle) < 0.025 * (self.high - self.low)
-                or direction * (desired - measured) < 1
-            ):
-                self.intent = None
-                return None
-            if self.intent is None or direction != self.intent[0]:
-                self.intent = (direction, sample["seen"])
-                return None
-            if sample["seen"] - self.intent[1] < self.PICKUP_S:
+            if direction * (desired - measured) < 1:
                 return None
             self.waiting = False
             self.previous = measured
@@ -149,23 +131,19 @@ class JoystickClaw:
             )
         desired = max(self.low, min(self.high, desired))
         travel = self.high - self.low
-        # Do not spend time blocked on serial setup as a single fast step.
-        # Discard accumulated lead on reversals, then ramp back to PAUL Fast.
-        elapsed = min(dt, 0.02)
+        # Start a reversal from the measured aperture without unwinding the
+        # previous lead first. Use PAUL's full configured speed immediately.
         direction = 1 if desired > measured + 1 else -1 if desired < measured - 1 else 0
         if direction != self.direction:
             self.direction = direction
-            self.ramp = 0.0
             self.previous = measured
-        self.ramp = min(1.0, self.ramp + elapsed / self.RAMP_S)
-        step = self.speed * travel * elapsed * self.ramp
+        step = self.speed * travel * min(dt, 0.1)
         if self.grasp.request is not None and (
             desired > self.grasp.request + 8 or desired > measured + 8
         ):
             self.previous = measured
         target = self.previous + max(-step, min(step, desired - self.previous))
-        # A slow jaw should never accumulate a fifth of a stroke of error.
-        lead = travel * min(self.max_lead, 0.035)
+        lead = travel * self.max_lead
         target = min(measured + lead, max(measured - lead, target))
         target = self.grasp.update(
             desired,

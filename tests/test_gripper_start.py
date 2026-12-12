@@ -52,27 +52,24 @@ def test_neutral_never_chases_midpoint_on_start_or_resume(position):
 @pytest.mark.parametrize(
     "y, reverse, sign", [(0, False, 1), (4095, False, -1), (0, True, -1)]
 )
-def test_pickup_requires_recenter_and_fresh_sustained_direction(y, reverse, sign):
+def test_first_tick_and_reversals_use_full_speed_after_recentering(y, reverse, sign):
     claw = claw_at(2309, reverse)
 
     def step(t, value, **kwargs):
-        return claw.step(stick(t, value), 2309, -32, 0.1, t, **kwargs)
+        return claw.step(stick(t, value), 2309, -32, 0.01, t, **kwargs)
 
     assert step(1.05, y, aligning=True) is None
     assert step(1.2, y) is None and claw.needs_center
     assert step(1.23, CAL.center_y) is None
-    assert step(1.25, y) is None
-    assert claw.step(stick(1.25, y), 2309, -32, 0.1, 1.31) is None
-    assert step(1.32, CAL.center_y) is None
-    assert step(1.36, y) is None
-    assert step(1.39, y) is None
-    first = step(1.42, y)
-    assert 0 < sign * (first - 2309) < 9
+    travel = BOUNDS[1] - BOUNDS[0]
+    first = step(1.24, y)
+    assert sign * (first - 2309) == pytest.approx(0.02 * travel)
     assert not claw.waiting
     for i in range(25):
-        target = step(1.43 + 0.01 * i, y)
-        assert 0 < sign * (target - 2309) <= 0.035 * (BOUNDS[1] - BOUNDS[0]) + 1e-8
-    assert 0 < -sign * (step(1.7, 4095 - y) - 2309) < 9
+        target = step(1.25 + 0.01 * i, y)
+        assert 0 < sign * (target - 2309) <= 0.2 * travel + 1e-8
+    assert sign * (target - 2309) == pytest.approx(0.2 * travel)
+    assert -sign * (step(1.50, 4095 - y) - 2309) == pytest.approx(0.02 * travel)
     for i in range(50):
         target = claw.step(stick(1.8 + i * 0.01), target, 0, 0.01, 1.8 + i * 0.01)
     assert target == MID
@@ -82,8 +79,7 @@ def test_partial_close_from_nearly_closed_cannot_open_jaws():
     claw = claw_at(1718)
     for t in [1.01, 1.12]:
         assert claw.step(stick(t, 3000), 1718, 0, 0.01, t) is None
-    assert claw.step(stick(1.15, 4095), 1718, 0, 0.01, 1.15) is None
-    assert 1704 <= claw.step(stick(1.2, 4095), 1718, 0, 0.01, 1.2) < 1718
+    assert claw.step(stick(1.15, 4095), 1718, 0, 0.01, 1.15) == 1704
 
 
 @pytest.mark.parametrize("load", [350, -356])
@@ -143,7 +139,7 @@ def test_serial_worker_holds_start_until_y_moves_and_checks_load_before_write(fa
     for _ in range(8):
         tick(0)
     assert robot.snapshot()["claw_input"] == "active"
-    assert 2309 < bus.position["gripper"] < 2363
+    assert bus.position["gripper"] == pytest.approx(2309 + 0.16 * 1527, abs=1)
     robot.pause()
     tick()
     assert robot.snapshot()["claw_input"] == "off"

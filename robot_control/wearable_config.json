@@ -1,13 +1,13 @@
 {
   "speed_deg_s": 240,
   "mapping_mode": "absolute",
-  "alignment_deg_s": 20,
+  "alignment_deg_s": 90,
   "alignment_tolerance_deg": 4.0,
   "alignment_settle_s": 0.4,
   "alignment_stall_s": 6.0,
   "alignment_timeout_s": 30.0,
   "control_hz": 100.0,
-  "response_ms": 5,
+  "response_ms": 0,
   "max_lead_deg": 30.0,
   "joint_lead_deg": {
     "shoulder_lift": 40.0,
