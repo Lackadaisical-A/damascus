@@ -7,7 +7,7 @@ from itertools import product
 import numpy as np
 from scipy.optimize import least_squares
 
-from robot_control.pose_scan import POSES
+from robot_control.pose_scan import MIN_START_ROLL, POSES
 
 from .pad_detector import project
 from .policy import BODY, BOUNDS, KIN, tool
@@ -26,10 +26,13 @@ def path_check(start, workspace, projection):
     # segment to Front against the same clearance and joint tests below.
     extended = (
         np.max(abs(q[:4] - POSES[5][1][:4])) < 4
-        and POSES[5][1][-1] - 4 < q[4] < POSES[6][1][-1] + 4
+        # Accept measured starts from the old positive roll for recovery.
+        # No new goal goes beyond 55 degrees.
+        and MIN_START_ROLL < q[4] < 149
     )
     if not extended and not (
-        np.all(q > [-28, -56, -46, -40, -15]) and np.all(q < [43, 59, 42, 79, 152])
+        np.all(q > [-28, -56, -46, -40, MIN_START_ROLL])
+        and np.all(q < [43, 59, 42, 79, 152])
     ):
         raise ValueError(
             "Start in a raised, forward-facing pose with the gripper clear of the table."

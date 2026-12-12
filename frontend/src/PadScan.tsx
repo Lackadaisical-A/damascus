@@ -243,8 +243,8 @@ export default function PadScan({ s, online, send, close }: Props) {
               ) : (
                 <>
                   <p>
-                    The arm sweeps left and right, extends, rolls from 55° to
-                    145°, then holds at center. Speed is limited to 12°/s.
+                    The arm extends and rolls from 55° to −35° with the fixed
+                    pad underneath. It returns to center at up to 12°/s.
                   </p>
                   {!!scan?.clearance && (
                     <p className="scanClearance">

@@ -105,8 +105,10 @@ def test_path_check_and_wrist():
     path, gap = path_check(START, W, P)
     assert len(path) == 13 and gap >= 90
     a, b = POSES[5][1], POSES[6][1]
-    assert a[:4] == b[:4] and b[-1] - a[-1] == 90
-    assert tool(b)[2, 0] > 0.72 and tool(a)[2, 0] < -0.5
+    assert a[:4] == b[:4] and b[-1] - a[-1] == -90
+    assert tool(b)[2, 0] < -0.72
+    assert all(-35 <= pose[4] <= 55 for _, pose in POSES)
+    assert all(tool(pose)[2, 0] < 0 for _, pose in POSES[6:9])
     with pytest.raises(ValueError, match="clearance"):
         path_check(START, Workspace(), P)
     with pytest.raises(ValueError):
@@ -115,11 +117,19 @@ def test_path_check_and_wrist():
         path_check(START, W, {**P, "eye": [0, 0, -1]})
 
 
-def test_recheck_from_paused_roll():
-    path, gap = path_check((14.4, 64.1, -36.2, -12.9, 105.3), W, P)
+@pytest.mark.parametrize("roll", [105.3, 55, 0, -35, -37])
+def test_recheck_from_paused_roll(roll):
+    path, gap = path_check((14.4, 64.1, -36.2, -12.9, roll), W, P)
     assert len(path) == 13 and gap >= 65
     with pytest.raises(ValueError):
         path_check((0, 64, 0, -13, 105), W, P)
+
+
+def test_recheck_from_downward_return():
+    for _, pose in POSES[7:]:
+        assert path_check(pose, W, P)[1] >= 65
+    with pytest.raises(ValueError):
+        path_check((15, 63, -38, -13, -45), W, P)
 
 
 @pytest.mark.parametrize("jam", [False, True])

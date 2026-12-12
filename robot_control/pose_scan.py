@@ -7,7 +7,8 @@ from .joints import BODY
 from .urdf_mapping import TICKS_PER_DEGREE
 
 # SO-101 URDF degrees. The extended pair differs ONLY in wrist roll.
-# 55 -> 145 puts the fixed finger higher than the moving jaw on this model.
+# Roll in the decreasing direction so the fixed pad ends below the moving jaw.
+# Keep the later poses on this side of the wrist's observed upper stop too.
 POSES = (
     ("Front", (15, 27, 0, 16, 55)),
     ("Near right", (30, 36, 6, 8, 55)),
@@ -15,14 +16,16 @@ POSES = (
     ("Left", (-11, 36, 2, 8, 55)),
     ("Forward", (-3, 54, -14, -10, 55)),
     ("Extended", (15, 63, -38, -13, 55)),
-    ("Fixed pad up", (15, 63, -38, -13, 145)),
-    ("High right", (27, 55, -23, -8, 145)),
-    ("High front", (4, 45, -12, 2, 145)),
-    ("Left return", (-12, 38, 0, 10, 132)),
-    ("Raised", (11, 29, -2, 17, 105)),
-    ("Right return", (29, 39, 2, 15, 92)),
-    ("Center hold", (15, 34, 5, 8, 60)),
+    ("Fixed pad down", (15, 63, -38, -13, -35)),
+    ("High right", (27, 55, -23, -8, -35)),
+    ("High front", (4, 45, -12, 2, -35)),
+    ("Left return", (-12, 38, 0, 10, -22)),
+    ("Raised", (11, 29, -2, 17, 5)),
+    ("Right return", (29, 39, 2, 15, 18)),
+    ("Center hold", (15, 34, 5, 8, 55)),
 )
+
+MIN_START_ROLL = min(angles[4] for _, angles in POSES) - 4
 
 
 def targets(mapping, limits, config):
