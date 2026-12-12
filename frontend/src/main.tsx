@@ -65,6 +65,7 @@ import './skills.css'
 const stages = ['Setup', 'Calibrate', 'Teach', 'Preview']
 const stageOf: Record<string, number> = {
   ready: 1,
+  range_ready: 1,
   capture: 1,
   return: 1,
   countdown: 1,
@@ -80,6 +81,7 @@ const phaseName: Record<string, string> = {
   idle: 'Ready to teach',
   preparing: 'Checking devices',
   ready: 'Ready to calibrate',
+  range_ready: 'Learn your reach',
   capture: 'Calibrating',
   return: 'Return to pose A',
   countdown: 'Starting soon',
@@ -96,10 +98,42 @@ const actions: Record<string, [string, string]> = {
   error: ['prepare', 'Retry setup'],
   stopped: ['prepare', 'Start again'],
   ready: ['confirm', 'Calibrate & follow'],
+  range_ready: ['confirm', 'Capture pose'],
   teaching: ['finish', 'Finish teaching'],
   preview: ['prepare', 'New demo'],
 }
 const views: Mode[] = ['rgb', 'depth', 'mask']
+const ranges = ['Elbow', 'Raise', 'Left', 'Right']
+const rangeTitles = [
+  'Bend your elbow',
+  'Raise your arm',
+  'Reach left',
+  'Reach right',
+]
+
+function RangeProgress({
+  step,
+  angles,
+}: {
+  step: number
+  angles?: (number | null)[]
+}) {
+  return (
+    <ol className="rangeSteps" aria-label="Wearable range calibration">
+      {ranges.map((label, i) => (
+        <li
+          key={label}
+          aria-current={i === step ? 'step' : undefined}
+          className={i < step ? 'learned' : ''}
+        >
+          {i < step ? <Check aria-hidden size={12} /> : i + 1}
+          {label}
+          {i < step && angles?.[i] != null && <b>{angles[i]}°</b>}
+        </li>
+      ))}
+    </ol>
+  )
+}
 function useStation() {
   const [s, set] = useState<Snapshot>()
   const [online, connected] = useState(false)
@@ -185,11 +219,19 @@ function App() {
   const waiting = !online || !s
   const hand = !simulation && s?.method === 'hand'
   const release = hand && phase === 'ready'
+  const step =
+    phase === 'capture' || phase === 'range_ready'
+      ? ['c', 'd', 'e', 'f'].indexOf(s?.calibration || '')
+      : -1
+  const needRanges = !simulation && !hand && s && !s.rangesSaved
+  const rangeButton = s?.rangesSaved ? 'Redo ranges' : 'Learn ranges'
   const [supportedRevision, support] = useState<number | null>(null)
   const supported = release && supportedRevision === s?.revision
   const main = release
     ? ['hand_begin', 'Release motors & teach']
-    : actions[phase]
+    : phase === 'ready' && !hand && !simulation && s?.rangesSaved
+      ? ['confirm', 'Recenter & follow']
+      : actions[phase]
   const isVoice = !!s?.voice
   const scanOpen = dialog === 'scan'
   const canRetryArm =
@@ -808,7 +850,13 @@ function App() {
           </section>
           <section className="panel training" inert={!!dialog || expanded}>
             <div className="trainHeading">
-              <span className="kicker">SESSION</span>
+              <span className="kicker">
+                {step >= 0
+                  ? `RANGE ${step + 1}/4`
+                  : s?.rangesOnly
+                    ? 'WEARABLE'
+                    : 'SESSION'}
+              </span>
               {s && !simulation && (
                 <div
                   className="tabs teachMethod"
@@ -845,15 +893,22 @@ function App() {
             <h3>
               {waiting
                 ? 'Connecting'
-                : release
-                  ? 'Support the arm'
-                  : hand && phase === 'teaching'
-                    ? 'Recording by hand'
-                    : !simulation && phase === 'idle'
-                      ? 'Hardware setup'
-                      : phaseName[phase]}
+                : step >= 0
+                  ? rangeTitles[step]
+                  : phase === 'capture' && s.calibration === 'recenter'
+                    ? 'Recenter PAUL'
+                    : phase === 'capture' && s.calibration === 'b'
+                      ? 'Lower your arm'
+                      : release
+                        ? 'Support the arm'
+                        : hand && phase === 'teaching'
+                          ? 'Recording by hand'
+                          : !simulation && phase === 'idle'
+                            ? 'Hardware setup'
+                            : phaseName[phase]}
               {s?.remaining ? <span> · {Math.ceil(s.remaining)}s</span> : null}
             </h3>
+            {step >= 0 && <RangeProgress step={step} angles={s?.rangeAngles} />}
             <p>
               {waiting
                 ? 'Waiting for Damascus…'
@@ -868,7 +923,9 @@ function App() {
                           ? 'Connect the PAUL boards on ' +
                             s.ports.slice(1).join(' and ') +
                             '.'
-                          : 'Start setup to connect the arm and check both objects.'
+                          : needRanges
+                            ? 'Learn four poses once with the arm still, or start setup to learn them before following.'
+                            : 'Four ranges saved. Start setup for a quick forward recenter.'
                   : phase === 'processing' && s.previewId
                     ? 'Simulating on the twin · model call ' +
                       (s.queryNumber || 1) +
@@ -908,7 +965,9 @@ function App() {
                               ? ' · Center the joystick to unlock grip control.'
                               : s.clawInput === 'waiting'
                                 ? ' · Gripper holding. Move joystick Y to take control.'
-                                : '')
+                                : s.gripHolding
+                                  ? ' · Grip detected'
+                                  : '')
                         : s.message}
             </p>
             {s?.savedSkill && (
@@ -992,6 +1051,19 @@ function App() {
                   <ArrowRight />
                 )}
               </button>
+              {!simulation &&
+                !hand &&
+                ['idle', 'stopped', 'error'].includes(phase) &&
+                !s?.samples && (
+                  <button
+                    className="again rangeButton"
+                    title="Recenter, then learn four poses without moving the robot"
+                    disabled={!s?.wearable || !canChange}
+                    onClick={() => send('ranges')}
+                  >
+                    <Move3D size={16} /> {rangeButton}
+                  </button>
+                )}
               {phase === 'preview' && (
                 <button
                   title="Predict again from the original starting scene"
@@ -1206,6 +1278,28 @@ function App() {
                         <ChevronRight />
                       </button>
                     ))}
+                    {!hand && (
+                      <>
+                        <button
+                          className="option"
+                          disabled={!canChange || !s?.wearable}
+                          onClick={() => {
+                            send('ranges')
+                            open('')
+                          }}
+                        >
+                          <Move3D />
+                          {rangeButton}
+                          <ChevronRight />
+                        </button>
+                        {s?.rangesSaved &&
+                          s.rangeAngles &&
+                          !s.rangesOnly &&
+                          canChange && (
+                            <RangeProgress step={4} angles={s.rangeAngles} />
+                          )}
+                      </>
+                    )}
                     {!hand &&
                       s?.mounted &&
                       [
@@ -1265,16 +1359,23 @@ function App() {
                 ) : (
                   <>
                     <p>
-                      Click once when prompted. Extend your arm straight ahead,
-                      palm down. For a new mounting, lower it when prompted and
-                      return to the first pose. After the countdown the arm
-                      aligns and follows.
+                      Reach straight ahead, palm down, to recenter. For a new
+                      mounting, lower your arm when prompted. Learn four ranges
+                      once by bending your elbow, raising your arm and reaching
+                      left and right. Click once in each pose and hold still.
+                      Settings → Redo ranges repeats this without moving the
+                      robot.
+                    </p>
+                    <p>
+                      During setup, return to the forward pose after the last
+                      capture. The arm aligns and follows after the countdown.
                     </p>
                     <p>
                       The gripper holds its starting position during alignment.
                       When Teaching appears, center the stick, then move it
                       along Y to take control. After that, center means half
-                      open. Click once to finish and preview on the digital twin.
+                      open. Click once to finish and preview on the digital
+                      twin.
                     </p>
                   </>
                 )}

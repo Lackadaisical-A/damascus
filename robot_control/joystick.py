@@ -31,6 +31,8 @@ class JoystickClaw:
         self.load_stops_enabled = True
         self.enabled = False
         self.grasp = GraspHold()
+        self.relief = None
+        self.last_contact = None
         self.status = "Claw OFF. Center the joystick before enabling."
         self.waiting = self.needs_center = False
 
@@ -56,6 +58,7 @@ class JoystickClaw:
         self.waiting = True
         self.needs_center = False
         self.direction = 0
+        self.relief = self.last_contact = None
         self.grasp.reset()
         self.enabled = True
         endpoints = "0=closed / 4095=open" if self.reverse else "0=open / 4095=closed"
@@ -64,6 +67,7 @@ class JoystickClaw:
     def pause(self, reason="paused"):
         self.enabled = False
         self.waiting = self.needs_center = False
+        self.relief = None
         self.grasp.reset()
         self.status = f"Claw PAUSED: {reason}; enable claw position control to resume"
 
@@ -78,25 +82,12 @@ class JoystickClaw:
             raise ValueError("invalid gripper telemetry")
         if not self.low <= measured <= self.high:
             raise ValueError("gripper position outside saved range")
-        if self.load_stops_enabled and abs(load) >= self.load_limit:
-            state = (
-                "alignment"
-                if aligning
-                else "startup hold"
-                if self.waiting
-                else (
-                    "closing"
-                    if self.previous < measured - 1
-                    else "opening"
-                    if self.previous > measured + 1
-                    else "holding"
-                )
-            )
-            opening = 100 * (measured - self.low) / (self.high - self.low)
-            raise ValueError(
-                f"high gripper load: {abs(load):g} >= {self.load_limit:g} raw counts "
-                f"during {state} at {opening:.0f}% open"
-            )
+        if (
+            (aligning or self.waiting)
+            and self.load_stops_enabled
+            and abs(load) >= self.load_limit
+        ):
+            self.load_fault(measured, load, "alignment" if aligning else "startup hold")
         if aligning:
             self.waiting = self.needs_center = True
             return None
@@ -120,16 +111,66 @@ class JoystickClaw:
             self.previous = measured
         return self.position_target(desired, measured, load, dt, now)
 
+    def load_fault(self, measured, load, state):
+        opening = 100 * (measured - self.low) / (self.high - self.low)
+        raise ValueError(
+            f"high gripper load: {abs(load):g} >= {self.load_limit:g} raw counts "
+            f"during {state} at {opening:.0f}% open"
+        )
+
+    def check_contact(self, desired, measured, load, now):
+        """Cancel closing lead on contact, without treating a spike as a grasp."""
+        high = self.load_stops_enabled and abs(load) >= self.load_limit
+        if high:
+            # Only a previously commanded close can get contact relief. A
+            # fresh joystick deflection cannot excuse an unrelated overload.
+            closing = self.direction == -1 and (
+                self.previous < measured - 1
+                or self.relief is not None
+                or self.grasp.contacted
+            )
+            if not closing or abs(load) > 1.25 * self.load_limit:
+                self.load_fault(
+                    measured,
+                    load,
+                    "closing"
+                    if closing
+                    else "opening"
+                    if self.direction == 1
+                    else "holding",
+                )
+            if self.relief is None:
+                self.relief = (now, measured)
+                self.last_contact = {
+                    "load": abs(load),
+                    "opening": round(
+                        100 * (measured - self.low) / (self.high - self.low)
+                    ),
+                }
+            if not 0 <= now - self.relief[0] < self.grasp.CONFIRM_S:
+                self.load_fault(measured, load, "sustained closing contact")
+            self.previous = measured
+        elif self.relief is not None:
+            started, anchor = self.relief
+            if (
+                desired >= measured
+                or self.grasp.contacted
+                or abs(measured - anchor) > self.grasp.STILL_TICKS
+                or now - started >= self.grasp.CONFIRM_S
+            ):
+                self.relief = None
+        return high
+
     def position_target(self, desired, measured, load, dt, now):
-        if not all(math.isfinite(v) for v in (desired, measured, load, dt)) or dt < 0:
+        if (
+            not all(math.isfinite(v) for v in (desired, measured, load, dt, now))
+            or dt < 0
+        ):
             raise ValueError("Invalid gripper telemetry")
         if not self.low <= measured <= self.high:
             raise ValueError("Gripper outside calibrated range")
-        if self.load_stops_enabled and abs(load) >= self.load_limit:
-            raise ValueError(
-                f"high gripper load: {abs(load):g} >= {self.load_limit:g} raw counts"
-            )
         desired = max(self.low, min(self.high, desired))
+        high = self.check_contact(desired, measured, load, now)
         travel = self.high - self.low
         # Start a reversal from the measured aperture without unwinding the
         # previous lead first. Use PAUL's full configured speed immediately.
@@ -145,6 +186,10 @@ class JoystickClaw:
         target = self.previous + max(-step, min(step, desired - self.previous))
         lead = travel * self.max_lead
         target = min(measured + lead, max(measured - lead, target))
+        if self.relief is not None:
+            # Anchor the bias to first contact so a stationary object cannot
+            # accumulate another 20% of closing travel during confirmation.
+            target = max(target, self.relief[1] - self.grasp.STILL_TICKS)
         target = self.grasp.update(
             desired,
             target,
@@ -155,5 +200,7 @@ class JoystickClaw:
             min(0.1, dt),
             now,
         )
+        if high:
+            target = max(measured, target)
         self.previous = min(self.high, max(self.low, target))
         return self.previous

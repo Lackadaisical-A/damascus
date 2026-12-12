@@ -19,6 +19,7 @@ from .workspace import Workspace
 
 MOTION = {
     "capture",
+    "range_ready",
     "return",
     "countdown",
     "aligning",
@@ -28,6 +29,12 @@ MOTION = {
 }
 IDLE = {"idle", "stopped", "error", "preview"}
 MAX_COVER_SECONDS = 2.0
+RANGE_PROMPTS = {
+    "c": "Bend your elbow as far as comfortable.",
+    "d": "Straighten your elbow and raise your arm above shoulder height.",
+    "e": "Face forward and reach comfortably to your left.",
+    "f": "Keep facing forward and reach comfortably to your right.",
+}
 
 
 class Session:
@@ -58,6 +65,7 @@ class Session:
         self.elapsed = self.remaining = 0
         self.capture_stage = ""
         self.use_mounts = False
+        self.ranges_only = False
         self.notice = ""
         self.last_heartbeat = self.now
         self.authorized = False
@@ -191,6 +199,7 @@ class Session:
         self.preview_id = None
         self.authorized = False
         self.covered.clear()
+        self.ranges_only = False
         if self.rig:
             if release:
                 self.rig.stop(release=True)
@@ -245,13 +254,55 @@ class Session:
 
     def capture(self, stage):
         self.capture_stage = stage
-        text = (
+        text = RANGE_PROMPTS.get(
+            stage,
             "Lower your straight arm toward the floor."
             if stage == "b"
-            else "Arm straight forward, palm down."
+            else "Reach straight forward at shoulder height, palm down.",
         )
         self.set("capture", text + " Hold still.")
         self.collecting = False
+
+    def range_prompt(self, stage, error=""):
+        self.capture_stage = stage
+        prompt = RANGE_PROMPTS[stage] + " Click once when ready."
+        self.set("range_ready", prompt)
+        if error:
+            self.notice = error
+
+    def finish_capture(self):
+        stage = self.capture_stage
+        try:
+            complete = self.sim or self.rig.complete(stage)
+        except ValueError as error:
+            if stage not in RANGE_PROMPTS:
+                raise
+            self.range_prompt(stage, str(error))
+            return
+        if self.sim:
+            self.countdown()
+        elif stage in RANGE_PROMPTS:
+            if not complete:
+                order = list(RANGE_PROMPTS)
+                self.range_prompt(order[order.index(stage) + 1])
+            elif self.ranges_only:
+                self.ranges_only = False
+                self.capture_stage = ""
+                self.set("idle", "All four PAUL ranges saved. Start setup when ready.")
+                self.notice = self.message
+            else:
+                self.set(
+                    "return",
+                    "Four ranges saved. Reach straight forward, palm down, to start the countdown.",
+                )
+        elif not complete:
+            self.capture("b")
+        elif self.ranges_only or not self.rig.ranges_saved:
+            self.range_prompt("c")
+        elif stage == "b":
+            self.set("return", "Return to the straight forward pose, palm down.")
+        else:
+            self.countdown()
 
     def start_prediction(self, live=False):
         if len(self.samples) < 10:
@@ -627,7 +678,11 @@ class Session:
             if action == "click":
                 if self.hand and self.phase != "teaching":
                     return
-                action = {"ready": "confirm", "teaching": "finish"}.get(self.phase)
+                action = {
+                    "ready": "confirm",
+                    "range_ready": "confirm",
+                    "teaching": "finish",
+                }.get(self.phase)
                 if not action:
                     return
             if action == "hand_begin" and (
@@ -636,7 +691,28 @@ class Session:
                 self.notice = "Wait for an active console and finish voice input first."
                 return
             self.cancel_input()
-            if action in ("prepare", "remount"):
+            if action == "ranges":
+                if (
+                    self.sim
+                    or self.hand
+                    or self.phase not in IDLE | {"preparing", "ready"}
+                ):
+                    raise ValueError(
+                        "Stop the current session and select Real and PAUL."
+                    )
+                if not self.rig.fresh:
+                    raise ValueError(
+                        "Connect both wearable boards before learning ranges."
+                    )
+                self.hold()
+                self.ranges_only = True
+                self.capture("recenter" if self.rig.model.mounts else "a")
+            elif action == "confirm" and self.phase == "range_ready":
+                if self.rig and self.rig.fresh and self.rig.centered:
+                    self.capture(self.capture_stage)
+                else:
+                    self.notice = "Center the joystick and check both boards."
+            elif action in ("prepare", "remount"):
                 self.prepare(action == "remount")
             elif (
                 action == "hand_begin"
@@ -733,6 +809,21 @@ class Session:
                 if self.phase == "preparing":
                     self.stop(self.notice, True)
         age = now - self.entered
+        if self.ranges_only:
+            # Standalone IMU calibration never requests or authorizes motor
+            # control, and needs neither selected objects nor the policy.
+            if (
+                self.phase not in ("capture", "range_ready")
+                or now - self.last_heartbeat > 1.5
+                or not self.rig.fresh
+            ):
+                self.stop(
+                    "Wearable or console disconnected. Recenter to try again.", True
+                )
+                return
+            if self.phase == "capture":
+                self.tick_capture(age)
+            return
         if self.phase in MOTION:
             if not self.authorized or now - self.last_heartbeat > 1.5:
                 self.stop("Console disconnected. Start setup again.", True)
@@ -764,6 +855,12 @@ class Session:
                     )
                     return
                 action = "recenter" if self.use_mounts else "calibrate"
+                if self.rig and (not self.use_mounts or not self.rig.ranges_saved):
+                    self.set(
+                        "ready",
+                        f"Click once to {action} and learn four ranges. Return to forward after the last pose to align and follow.",
+                    )
+                    return
                 self.set(
                     "ready",
                     f"Click once to {action}. The arm will align and follow after the countdown.",
@@ -774,21 +871,7 @@ class Session:
         ):
             self.set("preparing", "Rechecking devices.")
         elif self.phase == "capture":
-            delay = 1.5 if self.sim else 5
-            self.remaining = max(0, delay - age)
-            if self.rig and age >= 3 and not self.collecting:
-                self.rig.begin_capture()
-                self.collecting = True
-            if age >= delay:
-                complete = self.sim or self.rig.complete(self.capture_stage)
-                if not complete:
-                    self.capture("b")
-                elif self.capture_stage == "b":
-                    self.set(
-                        "return", "Return to the straight forward pose, palm down."
-                    )
-                else:
-                    self.countdown()
+            self.tick_capture(age)
         elif self.phase == "return":
             if age > 30:
                 raise ValueError("Return pose timed out. Start setup again.")
@@ -852,6 +935,18 @@ class Session:
             self.prediction = self.job.result()
             self.job = None
             self.set("preview", "Prediction ready. Watch the digital twin.")
+
+    def tick_capture(self, age):
+        # Range poses are confirmed once the wearer is in position. Allow
+        # the button to settle before collecting two seconds of fresh IMUs.
+        settle = 0.5 if self.capture_stage in RANGE_PROMPTS else 3.0
+        duration = 1.5 if self.sim else settle + 2
+        self.remaining = max(0, duration - age)
+        if self.rig and age >= settle and not self.collecting:
+            self.rig.begin_capture()
+            self.collecting = True
+        if age >= duration:
+            self.finish_capture()
 
     def countdown(self):
         self.set("countdown", "Hold still. Following starts in three seconds.")
@@ -944,6 +1039,17 @@ class Session:
             policyStatus=self.policy.message,
             calibration=self.capture_stage,
             mounted=bool(rig and rig.model.mounts),
+            rangesSaved=bool(rig and getattr(rig, "ranges_saved", False)),
+            rangesOnly=self.ranges_only,
+            rangeAngles=rig.range_angles
+            if rig and isinstance(getattr(rig, "range_angles", None), list)
+            else [],
+            gripHolding=bool(
+                rig
+                and not self.hand
+                and self.phase == "teaching"
+                and rig.state.get("grasp", {}).get("holding")
+            ),
         )
 
     def close(self):

@@ -4,6 +4,7 @@ import os
 import time
 import uuid
 from collections import deque
+from copy import deepcopy
 from pathlib import Path
 
 from bno085_reader.joystick_calibration import load_calibration
@@ -21,6 +22,12 @@ from .policy import BASE, HOME, Observation, tool
 
 CACHE = BASE / ".runtime"
 MOUNTS = CACHE / "wearable.local.json"
+RANGES = {
+    "c": "elbow_max_deg",
+    "d": "shoulder_max_deg",
+    "e": "pan_left_deg",
+    "f": "pan_right_deg",
+}
 
 
 class Rig:
@@ -46,6 +53,7 @@ class Rig:
             )
         )
         self.model, _ = load_model(CACHE / "settings.local.json", MOUNTS)
+        self.range_draft = None
         self.joy = load_calibration()
         self.robot = WearableRobot(
             self.ports[0],
@@ -95,6 +103,7 @@ class Rig:
         self.reset_detected = self.epoch is not None and epoch != self.epoch
         if self.reset_detected:
             self.model.invalidate_reference()
+            self.range_draft = None
             if not self.hand:
                 self.stop()
         self.epoch = epoch
@@ -234,9 +243,48 @@ class Rig:
             )
         )
 
+    @property
+    def ranges_saved(self):
+        return bool(self.model.mounts) and all(
+            key in self.model.motion_ranges for key in RANGES.values()
+        )
+
+    @property
+    def range_angles(self):
+        ranges = (self.range_draft or self.model).motion_ranges
+        return [round(ranges[k]) if k in ranges else None for k in RANGES.values()]
+
+    def learn_range(self, stage, frame):
+        # Keep a working copy until all four poses validate. A canceled redo
+        # must leave both the live mapping and its saved profile intact.
+        if stage == "c":
+            self.range_draft = deepcopy(self.model)
+            for key in RANGES.values():
+                self.range_draft.motion_ranges.pop(key, None)
+        draft = self.range_draft
+        if (
+            draft is None
+            or not self.model.calibrated
+            or stage
+            != next(
+                (k for k, name in RANGES.items() if name not in draft.motion_ranges),
+                None,
+            )
+        ):
+            raise RuntimeError("Recenter the wearable before learning ranges.")
+        draft.capture_motion_range(stage.upper(), frame)
+        if stage != "f":
+            return False
+        save_model(draft, MOUNTS)
+        self.model, self.range_draft = draft, None
+        self.revision += 1
+        return True
+
     def complete(self, stage):
-        avg = {k: stable_average(samples) for k, samples in self.capture.items()}
-        self.capture = None
+        capture, self.capture = self.capture, None
+        avg = {k: stable_average(samples) for k, samples in capture.items()}
+        if stage in RANGES:
+            return self.learn_range(stage, avg)
         if stage == "b":
             self.model.calibrate(self.a, avg)
         elif stage == "recenter":
@@ -247,7 +295,8 @@ class Rig:
             self.a = avg
             return False
         self.revision += 1
-        save_model(self.model, MOUNTS)
+        if stage != "recenter":
+            save_model(self.model, MOUNTS)
         return True
 
     def align(self):
@@ -315,6 +364,7 @@ class Rig:
 
     def stop(self, *, release=False):
         self.capture = None
+        self.range_draft = None
         self.ticket = None
         self.robot.pause(
             "Operator stop" if release else "Operator hold", release=release

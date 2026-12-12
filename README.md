@@ -159,13 +159,22 @@ In **Real**, select **PAUL** or **By hand** next to **Session** before starting 
 | Hold the joystick for 0.7 s, press Esc or click Hold | Cancel pending input and request a hold. New motion requires another confirmation. |
 | Stop · Torque off | End motion, request release of all six motors and check fresh torque readings. The arm can drop. |
 
-For a new mounting, extend your arm straight forward, palm down. Hold still for the capture. Lower your straight arm toward the floor when prompted, then return to the first pose and center the joystick. Later sessions recenter using the first pose. Use **Redo wearable mounting** after shifting a strap.
+**Real → PAUL → Learn ranges** works with the wearable alone and never starts the robot. Reach straight forward at shoulder height, palm down, to recenter. For a new mounting, lower your straight arm toward the floor when prompted. Keep your torso facing forward and center the joystick. In each of [PAUL’s four range poses](https://github.com/Lackadaisical-A/HackPrinceton26/blob/main/wearable_test/README.md), click once or choose **Capture pose** and hold still until the next prompt.
+
+1. Bend your elbow to a comfortable maximum.
+2. Straighten the elbow and raise the arm above shoulder height.
+3. Reach comfortably to your left.
+4. Reach comfortably to your right.
+
+PAUL saves the four ranges together in `.runtime/wearable.local.json`. A failed pose can be retried on its own. Subsequent setups only recenter the forward reference. Use **Redo ranges** on the session card or in Settings to repeat the four poses. Canceling that redo retains the saved ranges. Use **Redo wearable mounting** if a strap moved. Starting with **Start setup** also guides any missing poses. In that flow, returning to the forward pose starts the countdown for powered following.
 
 Following starts after a three-second countdown and alignment. Keep your arm still until **Teaching** appears. Pick up the block and put it in the tray. Click once to finish. Voice input during movement requests a hold before listening. Use **Hold** or **Esc** to pause.
 
 **Direct** uses the [original PAUL speed and lead settings](https://github.com/Lackadaisical-A/HackPrinceton26/blob/main/robot_control/wearable_config.json) with the 5 ms command filter removed. The controller targets 100 Hz and requests up to 90°/s during initial alignment and 240°/s while following. The separate multi-pose scan stays capped at 12°/s. Keep clear before starting alignment. The jaws hold through alignment. Center the stick, then move Y past the current opening. The gripper responds on the first control cycle, up to two calibrated ranges per second with at most 20% of travel ahead of the measured position. Reversals start from the measured opening.
 
 Load stops stay enabled at 650 raw counts for the arm and 350 for the gripper. During following only, a moving wrist roll within 5% above the limit and away from either endpoint gets an immediate measured hold. To continue, the next load must be below 520 counts and fresh wearable input must arrive within 50 ms. A repeated spike within half a second, a stationary wrist, a larger overload or a failed recheck requires manual enable. The latest wrist recheck is available under `servos.wrist_event` in `/api/status`.
+
+During an active close, reaching 350 cancels further squeezing immediately. The gripper uses [PAUL’s contact and hold settings](https://github.com/Lackadaisical-A/HackPrinceton26/blob/main/robot_control/WEARABLE.md) of 180 and 120 raw counts. Contact requires 120 ms of sustained resistance and nearly stationary jaws. A single spike cannot confirm a pickup. Load still at or above 350 after that window, a reading above 125% of the limit, or an overload while opening, starting or aligning pauses following. The console shows **Grip detected** for inferred contact. Verify the pickup in the camera. The latest closing spike is available under `servos.grip_contact` in `/api/status`.
 
 ## Review a demonstration
 

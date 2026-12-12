@@ -3,6 +3,9 @@ import math
 
 
 class GraspHold:
+    CONFIRM_S = 0.12
+    STILL_TICKS = 12
+
     def __init__(self,contact_load=180,hold_load=120):
         self.contact_load,self.hold_load = contact_load,hold_load
         self.reset()
@@ -55,9 +58,9 @@ class GraspHold:
         # Normal acceleration and gearbox friction can exceed contact_load.
         # Observe 120 ms of loaded, nearly stationary jaws BEFORE changing the
         # target; otherwise pressure relief can produce a false self-latching grip.
-        if self.since is None or abs(measured-self.anchor)>12:
+        if self.since is None or abs(measured-self.anchor)>self.STILL_TICKS:
             self.since,self.anchor = now,measured
-        elif now-self.since>=.12:
+        elif now-self.since>=self.CONFIRM_S:
             self.closed_endpoint = measured<=low+20
             self.holding = not self.closed_endpoint
             self.request = desired

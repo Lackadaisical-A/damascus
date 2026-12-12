@@ -930,6 +930,44 @@ h2 svg {
   color: #f2ce98;
   margin: 0 0 12px;
 }
+.rangeSteps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 7px 0 9px;
+}
+.rangeSteps li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 5px;
+  border-top: 3px solid #3a3444;
+  color: var(--muted);
+  font: 500 11px var(--mono);
+  white-space: nowrap;
+}
+.rangeSteps li[aria-current] {
+  color: var(--plum);
+  border-color: currentColor;
+}
+.rangeSteps .learned {
+  color: #80e3c4;
+  border-color: currentColor;
+}
+.training .rangeSteps + p {
+  margin-bottom: 8px;
+}
+.rangeButton {
+  gap: 6px;
+  color: var(--plum);
+  white-space: nowrap;
+}
+@media (max-width: 420px), (min-width: 1051px) and (max-width: 1180px) {
+  .rangeSteps b,
+  .rangeButton svg {
+    display: none;
+  }
+}
 .supportCheck input {
   accent-color: var(--plum);
   width: 16px;

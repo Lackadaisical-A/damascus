@@ -985,6 +985,8 @@ class WearableRobot:
                 positions=positions,
                 loads=loads,
                 wrist_event=self.wrist_event,
+                grip_contact=self.claw.last_contact,
+                grip_relief=self.claw.relief is not None,
                 torque=torque,
                 targets=targets,
                 loop_hz=loop_hz,

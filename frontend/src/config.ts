@@ -247,6 +247,10 @@ export type Snapshot = {
   policyStatus: string
   calibration: string
   mounted: boolean
+  rangesSaved?: boolean
+  rangesOnly?: boolean
+  rangeAngles?: (number | null)[]
+  gripHolding?: boolean
 }
 export function objectPixel(
   rect: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>,
