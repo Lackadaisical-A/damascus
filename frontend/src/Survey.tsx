@@ -4,11 +4,13 @@ import {
   Crosshair,
   Lasso,
   Repeat2,
+  RefreshCw,
   RotateCcw,
   Undo2,
   X,
 } from 'lucide-react'
 import { estimateBase, outlinePixels, viewChanged } from './alignment'
+import LiveFeed from './LiveFeed'
 import {
   objectPixel,
   type Point,
@@ -30,6 +32,7 @@ export default function Survey({ s, kind, close, apply }: Props) {
   const [rail, setRail] = useState(true)
   const [flip, setFlip] = useState(false)
   const [loaded, ready] = useState(false)
+  const [refresh, setRefresh] = useState(0)
   const [reference, setReference] = useState(s.projection)
   const base = kind === 'base'
   const n = points.length
@@ -146,6 +149,18 @@ export default function Survey({ s, kind, close, apply }: Props) {
             </button>
           </div>
         )}
+        <button
+          className="refreshFeed"
+          onClick={() => {
+            ready(false)
+            setRefresh((n) => n + 1)
+          }}
+          aria-label="Refresh camera feed"
+          title="Refresh camera feed"
+        >
+          <RefreshCw />
+          Refresh feed
+        </button>
         <button className="icon" aria-label="Cancel drawing" onClick={close}>
           <X />
         </button>
@@ -161,12 +176,12 @@ export default function Survey({ s, kind, close, apply }: Props) {
         {instructions}
       </div>
       <div className="traceImage">
-        <img
-          src="/api/view/rgb"
+        <LiveFeed
+          key={refresh}
+          mode="rgb"
           alt="Live Orbbec RGB for calibration"
           draggable={false}
-          onLoad={() => ready(true)}
-          onError={() => ready(false)}
+          onLive={ready}
           onPointerDown={(e) => add(e, false)}
           onPointerMove={(e) => {
             if (

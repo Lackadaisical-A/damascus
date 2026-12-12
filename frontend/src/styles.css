@@ -1109,8 +1109,18 @@ article p {
 .traceHelp b {
   color: var(--accent);
 }
-.traceBar .icon {
+.traceBar .refreshFeed {
   margin-left: auto;
+  color: var(--plum);
+  font-size: 13px;
+}
+.refreshFeed svg {
+  width: 15px;
+}
+.traceImage .hud {
+  color: white;
+  top: 8px;
+  left: 8px;
 }
 .traceHelp {
   font-size: 14px;

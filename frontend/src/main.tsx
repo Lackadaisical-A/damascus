@@ -22,6 +22,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  RefreshCw,
   Scan,
   SendHorizontal,
   Settings2,
@@ -48,6 +49,7 @@ import {
 } from './config'
 import Calibration from './Calibration'
 import Survey from './Survey'
+import LiveFeed from './LiveFeed'
 import './styles.css'
 
 const stages = ['Setup', 'Calibrate', 'Teach', 'Preview']
@@ -151,6 +153,7 @@ function App() {
   const [dialog, open] = useState('')
   const [text, type] = useState('')
   const [pick, choose] = useState('')
+  const [refresh, setRefresh] = useState(0)
   const [drawing, setDrawing] = useState<SurveyKind | null>(null)
   const [miss, setMiss] = useState(false)
   const [fraction, seek] = useState(0)
@@ -422,6 +425,16 @@ function App() {
                     </button>
                   ))}
                 </div>
+                {!simulation && online && s?.camera && (
+                  <button
+                    className="icon"
+                    aria-label="Refresh camera feed"
+                    title="Refresh camera feed"
+                    onClick={() => setRefresh((n) => n + 1)}
+                  >
+                    <RefreshCw />
+                  </button>
+                )}
                 {maximize('camera')}
               </div>
             </div>
@@ -438,9 +451,10 @@ function App() {
                   mode={view}
                 />
               ) : drawing ? null : online && s?.camera ? (
-                <img
-                  key={view}
-                  src={'/api/view/' + view}
+                <LiveFeed
+                  key={view + pick + refresh}
+                  mode={view}
+                  teaching={phase === 'teaching'}
                   onClick={cameraClick}
                   alt="Local Orbbec tabletop feed"
                   className={pick ? 'picking' : ''}
@@ -456,16 +470,16 @@ function App() {
                   {online && s?.cameraError}
                 </div>
               )}
-              <div className="hud topLeft">
-                <i className={'dot ' + (phase === 'teaching' ? 'red' : '')} />
-                {phase === 'teaching'
-                  ? 'TEACHING'
-                  : simulation
-                    ? 'SIMULATED'
-                    : online && s?.camera
-                      ? 'LIVE'
+              {(simulation || !online || !s?.camera) && (
+                <div className="hud topLeft">
+                  <i className={'dot ' + (phase === 'teaching' ? 'red' : '')} />
+                  {phase === 'teaching'
+                    ? 'TEACHING'
+                    : simulation
+                      ? 'SIMULATED'
                       : 'OFFLINE'}
-              </div>
+                </div>
+              )}
               <div className="hud topRight">{clock(s?.elapsed || 0)}</div>
               {s && s.remaining > 0 && (
                 <div className="countdown">{Math.ceil(s.remaining)}</div>
