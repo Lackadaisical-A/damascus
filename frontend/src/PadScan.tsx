@@ -20,6 +20,8 @@ export default function PadScan({ s, online, send, close }: Props) {
   const active = s.phase === 'pad_scan'
   const checked = confirmed === s.revision && online && live
   const path = scan?.path ?? []
+  const guide = scan?.guide
+  const route = path.map((p) => p.join(',')).join(' ')
   const current = scan?.index ?? 0
   const observations = scan?.observations ?? []
   const report = scan?.report
@@ -128,7 +130,14 @@ export default function PadScan({ s, online, send, close }: Props) {
               aria-label="Planned stops, encoder predictions and measured fingertips"
             >
               <polyline
-                points={path.map((p) => p.join(',')).join(' ')}
+                points={route}
+                fill="none"
+                stroke="#291c34"
+                strokeOpacity=".75"
+                strokeWidth="5"
+              />
+              <polyline
+                points={route}
                 stroke="#dfb7ff"
                 strokeDasharray="6 7"
                 fill="none"
@@ -139,13 +148,13 @@ export default function PadScan({ s, online, send, close }: Props) {
                   key={i}
                   cx={x}
                   cy={y}
-                  r={active && i === current ? 12 : 6}
+                  r={active && i === current ? 13 : 7}
                   fill={active && i === current ? '#ffcd65' : '#dfb7ff'}
                   stroke="#18121e"
-                  strokeWidth="2.5"
+                  strokeWidth="3.5"
                 />
               ))}
-              {comparisons.map(({ point, projected, gapMm }, i) => {
+              {comparisons.map(({ point, projected, estimated, gapMm }, i) => {
                 if (!point || !projected) return null
                 const [x, y] = projected
                 const [u, v] = point
@@ -157,6 +166,16 @@ export default function PadScan({ s, online, send, close }: Props) {
                     }
                   >
                     <title>{gapMm} mm</title>
+                    {estimated && (
+                      <circle
+                        cx={estimated[0]}
+                        cy={estimated[1]}
+                        r="5"
+                        fill="#dfb7ff"
+                        stroke="#291c34"
+                        strokeWidth="2"
+                      />
+                    )}
                     <line
                       x1={x}
                       y1={y}
@@ -188,7 +207,7 @@ export default function PadScan({ s, online, send, close }: Props) {
           )}
           <div className="scanLegend">
             {path.length
-              ? 'Plum · route    Gold + model    Mint ○ camera'
+              ? `Plum · ${guide ? 'adjusted' : 'route'}    Gold + model    Mint ○ camera`
               : 'RGB  /  1280 × 720'}
           </div>
         </div>
@@ -215,8 +234,20 @@ export default function PadScan({ s, online, send, close }: Props) {
                     ? 'Path checked'
                     : issue
                       ? 'Adjust starting pose'
-                      : '13 stops · about 1 min'}
+                      : '13 tabletop stops'}
           </h3>
+          {guide && !report && (
+            <div className="scanGuide" role="status">
+              <b>
+                {guide.previous ? 'Previous scan' : 'Auto-adjusted'} ·{' '}
+                {guide.distanceMm} mm
+              </b>
+              <span>
+                Camera search · {guide.count}{' '}
+                {guide.count === 1 ? 'match' : 'matches'}
+              </span>
+            </div>
+          )}
           {report ? (
             <div className="scanStats">
               {report.beforeMm != null && (
@@ -311,6 +342,11 @@ export default function PadScan({ s, online, send, close }: Props) {
                       </b>
                       <span>Camera − model · {lastMatch.gapPx} px</span>
                       <span>XYZ {lastMatch.deltaMm?.join(' / ')} mm</span>
+                      {lastMatch.residualMm != null && (
+                        <span>
+                          After adjustment · {lastMatch.residualMm} mm
+                        </span>
+                      )}
                     </div>
                   )}
                   {checkedPose && checkedPose.reason !== 'Confirmed' && (
@@ -339,8 +375,8 @@ export default function PadScan({ s, online, send, close }: Props) {
                     </div>
                   ) : (
                     <p>
-                      The empty jaws close first. The arm then extends, rolls
-                      90° and returns to center at up to 12°/s.
+                      The empty jaws close first. The arm crosses the white
+                      table, rolls 90° and returns to center at up to 12°/s.
                     </p>
                   )}
                   {probe && (
@@ -370,8 +406,9 @@ export default function PadScan({ s, online, send, close }: Props) {
                     </p>
                   )}
                   <p>
-                    No obstacle detection. Clear the full sweep, including loose
-                    cables. Keep hands out and the power switch within reach.
+                    Clear the table except for the marker. Check cables and the
+                    full sweep. Stay outside reach by the switch. No obstacle
+                    detection.
                   </p>
                   {prepared && (
                     <label>
@@ -423,7 +460,10 @@ export default function PadScan({ s, online, send, close }: Props) {
                           check.deltaMm.join(' / ') +
                           ' mm · ' +
                           check.gapPx +
-                          ' px'
+                          ' px' +
+                          (check.residualMm != null
+                            ? ' · Adjusted gap ' + check.residualMm + ' mm'
+                            : '')
                         : check.reason}
                     </small>
                   )}

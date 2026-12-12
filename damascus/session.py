@@ -178,6 +178,7 @@ class Session:
     def stop(
         self, reason="Stopped. The arm is on hold.", error=False, *, release=False
     ):
+        interrupted = self.pad_scan if self.phase == "pad_scan" else None
         self.pad_scan = None
         self.checking_off = bool(release and self.rig and self.rig.online)
         if self.checking_off:
@@ -194,6 +195,8 @@ class Session:
         self.cancel_input()
         self.job = None
         self.set("error" if error else "stopped", reason)
+        if interrupted and interrupted.data["checks"]:
+            interrupted.save_report(self, failure=reason)
 
     def prepare(self, redo=False):
         if self.phase not in IDLE | {"ready", "preparing"}:
@@ -682,10 +685,7 @@ class Session:
             try:
                 self.pad_scan.tick(self)
             except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
-                interrupted = self.pad_scan
                 self.stop(str(exc), True)
-                if interrupted and interrupted.data["checks"]:
-                    interrupted.save_report(self, failure=str(exc))
             return
         if self.pad_scan and self.phase == "idle":
             self.pad_scan.preview(self)

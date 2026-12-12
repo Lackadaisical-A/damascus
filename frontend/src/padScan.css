@@ -56,6 +56,17 @@
   font: 650 clamp(20px, 2vw, 28px)/1.2 var(--display);
   margin: 7px 0 14px;
 }
+.scanGuide {
+  display: grid;
+  gap: 3px;
+  margin: 8px 0;
+  font-size: 13px;
+  color: #e3caff;
+}
+.scanGuide span {
+  font: 500 12px var(--mono);
+  color: #bfb4cd;
+}
 .scanDetails p {
   font-size: 14px;
   line-height: 1.5;

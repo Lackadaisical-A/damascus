@@ -2,6 +2,7 @@
 
 import json
 import math
+from dataclasses import asdict, replace
 from collections import deque
 from concurrent.futures import Future
 from types import SimpleNamespace
@@ -382,6 +383,99 @@ def test_rendered_route_recovers_known_marker_error():
     assert proposed.yaw == pytest.approx(W.yaw + 2, abs=0.5)
 
 
+def test_table_route_and_guided_search_inside_measured_table():
+    # Camera from the rejected carpet scan. Test projected tip, not just
+    # the vertical projection on the table plane, which looks different.
+    import cv2
+
+    view = {
+        "eye": [0.26383, 0.58376, 0.39989],
+        "rays": [
+            [-1.691, 0.28758, 0.38998],
+            [0.77406, 0.71862, -1.3477],
+            [0.09904, -0.70626, -0.43206],
+        ],
+    }
+    table = np.array(
+        [
+            [225, 415],
+            [268, 345],
+            [330, 295],
+            [455, 260],
+            [525, 265],
+            [601, 364],
+            [655, 470],
+            [650, 570],
+            [404, 638],
+            [260, 631],
+            [215, 566],
+        ],
+        np.int32,
+    )
+    xyz = np.array([tool(q)[:3, 3] for _, q in POSES])
+    assert (np.ptp(xyz, axis=0) > [0.14, 0.17, 0.09]).all()
+    for delta in (0, [0.0167, 0.0228, -0.0335]):
+        actual = xyz + delta
+        footprint = actual.copy()
+        footprint[:, 2] = W.z
+        for uv in project(view, np.vstack([actual, footprint]))[0]:
+            assert cv2.pointPolygonTest(table, tuple(uv), True) > 12
+    assert path_check((26.49, 59.84, -22.44, -8.11, -34.49), W, view)[1] >= 120
+    for _, q in POSES:
+        assert path_check(q, W, view)[1] >= 110
+
+
+def test_guided_search_still_needs_depth_and_recovers_from_a_bad_hint():
+    pose = (*POSES[2][1], 0.8)
+    shift = np.array([0.0167, 0.0228, -0.0335])
+    frame, xyz = render_frame(pose, shift)
+    for hint in [shift, -shift]:
+        reading, reason = scan_tip.measure_tip(frame, pose, hint)
+        assert reading is not None, reason
+        assert np.linalg.norm(reading[2:] - xyz) < 0.008
+    frame.images.depth[:] = 0
+    assert scan_tip.measure_tip(frame, pose, shift)[0] is None
+
+
+def test_reuse_only_closed_confirmed_matches_in_unchanged_workspace(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(pad_scan, "BASE", tmp_path)
+    directory = tmp_path / ".runtime"
+    directory.mkdir()
+    path = directory / "pad-scan.local.json"
+    pose = (*POSES[0][1], 0.91)
+    delta = np.array([0.0167, 0.0228, -0.0335])
+    xyz = tool(pose)[:3, 3] + delta
+    point = np.r_[project(P, xyz)[0], xyz].tolist()
+    record = dict(
+        before=asdict(W),
+        projection=P,
+        measurements=[[pose, point]],
+        results=dict(checks=[dict(reason="Confirmed", hits=4)]),
+    )
+    path.write_text(json.dumps(record))
+    hint, count = pad_scan.previous_guide(W, P)
+    assert count == 1 and np.allclose(hint, delta)
+    assert pad_scan.previous_guide(replace(W, travel=4), P) is None
+    assert pad_scan.previous_guide(W, {**P, "eye": [0.265, 0.584, 0.39]}) is None
+    assert (
+        pad_scan.previous_guide(W, {**P, "rays": np.asarray(P["rays"]) * 1.06}) is None
+    )
+    assert pad_scan.search_offset([((*pose[:5], 46), point)]) is None
+    assert pad_scan.search_offset([(pose, [0, 0, 0, 0, 0])]) is None
+    other = [*point[:2], *(xyz + [0.03, -0.055, 0.040])]
+    offset, count = pad_scan.search_offset(
+        [(pose, point), (pose, other), (pose, point)]
+    )
+    assert np.allclose(offset, delta) and count == 2
+    record["results"]["checks"][0]["hits"] = 1
+    path.write_text(json.dumps(record))
+    assert pad_scan.previous_guide(W, P) is None
+    path.write_text("{")
+    assert pad_scan.previous_guide(W, P) is None
+
+
 def test_metric_cross_validation_checks_depth_even_if_pixels_match():
     obs = []
     for _, pose in POSES:
@@ -492,7 +586,10 @@ def test_supervised_route(monkeypatch, tmp_path, interruption):
     monkeypatch.setattr(session, "time", clock)
     monkeypatch.setattr(session.Workspace, "load_pair", lambda: (W, None))
 
-    def sample(frame, pose):
+    offsets = []
+
+    def sample(frame, pose, offset):
+        offsets.append(offset)
         xyz = adjust(tool(pose)[:3, 3], W, [15, -11, 2])
         return np.r_[project(P, xyz)[0], xyz], "Gripper matched"
 
@@ -580,6 +677,11 @@ def test_supervised_route(monkeypatch, tmp_path, interruption):
         return
     assert s.phase == "stopped", s.message
     assert s.pad_scan.data["accepted"] == 13, s.message
+    assert offsets[0] is None and offsets[-1] is not None
+    assert s.pad_scan.data["guide"]["count"] == 13
+    assert not s.pad_scan.data["guide"]["previous"]
+    assert "residualMm" not in s.pad_scan.data["checks"][0]
+    assert s.pad_scan.data["checks"][1]["residualMm"] < 5
     assert len(s.pad_scan.data["checks"]) == 13
     assert s.pad_scan.data["report"]["heldMm"] < 1
     assert all(c["gapMm"] > 0 for c in s.pad_scan.data["checks"])

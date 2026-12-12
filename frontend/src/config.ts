@@ -131,6 +131,8 @@ export type Preview = Geometry & {
 }
 type TipComparison = {
   projected?: number[]
+  estimated?: number[]
+  residualMm?: number
   point?: number[]
   deltaMm?: number[]
   gapMm?: number
@@ -149,6 +151,12 @@ export type Snapshot = {
       | 'review'
       | 'rejected'
     path?: number[][]
+    guide?: {
+      deltaMm: number[]
+      distanceMm: number
+      count: number
+      previous: boolean
+    }
     clearance?: number
     index?: number
     accepted?: number

@@ -21,21 +21,20 @@ def start_issue(start):
     q = np.asarray(start, dtype=float)
     if q.shape != (5,) or not np.isfinite(q).all():
         return "Waiting for five measured joint angles."
-    # A stop during the extended wrist roll leaves lift above the usual
-    # start range. Only admit that known corridor. Check the entire new
-    # segment to Front against the same clearance and joint tests below.
+    # Allow a restart from the preceding route's two lifted poses. The
+    # entire segment back onto the table still passes the clearance checks.
     extended = (
-        np.max(abs(q[:4] - POSES[5][1][:4])) < 4
+        np.max(abs(q[:4] - [15, 63, -38, -13])) < 4
         # Accept measured starts from the old positive roll for recovery.
         # No new goal goes beyond 55 degrees.
         and MIN_START_ROLL < q[4] < 149
     )
     # A stop on High right can settle a few degrees below the target under
     # gravity. Restrict this recovery to the neighborhood of the known pose.
-    recovery = np.all(abs(q - POSES[7][1]) < [4, 6, 4, 4, 4])
+    recovery = np.all(abs(q - [27, 55, -23, -8, -35]) < [4, 6, 4, 4, 4])
     if extended or recovery:
         return ""
-    bounds = ((-28, 43), (-56, 59), (-46, 42), (-40, 79), (MIN_START_ROLL, 152))
+    bounds = ((-53, 43), (-56, 59), (-46, 42), (-40, 79), (MIN_START_ROLL, 152))
     labels = ("Base turn", "Shoulder", "Elbow", "Wrist bend", "Wrist roll")
     outside = [
         f"{name} {value:.0f}° → {low + 1}…{high - 1}°"

@@ -52,18 +52,111 @@ def stationary(rig):
     return len(recent) >= 5 and np.max(np.ptp(recent, axis=0)) < 0.8
 
 
-def comparison(match, projection):
+def same_view(first, second):
+    return (
+        np.linalg.norm(np.subtract(first["eye"], second["eye"])) <= 0.006
+        and np.linalg.norm(np.subtract(first["rays"], second["rays"])) <= 0.018
+    )
+
+
+def search_offset(matches):
+    """Observed minus measured-pose FK, in base metres. Never a motor target."""
+    offsets = []
+    for pose, point in matches:
+        if len(pose) != 6 or len(point) != 5 or not 0 <= pose[5] <= 4.5:
+            continue
+        if not np.isfinite(pose).all() or not np.isfinite(point).all():
+            continue
+        delta = np.asarray(point[2:]) - tool(pose)[:3, 3]
+        if np.linalg.norm(delta) <= 0.085:
+            offsets.append(delta)
+    if not offsets:
+        return None
+    # A single confirmed stop is enough to recenter. Later stops must
+    # agree with a majority before an isolated outlier can move the guide.
+    offsets = np.array(offsets)
+    center = np.median(offsets, axis=0)
+    inliers = offsets[np.linalg.norm(offsets - center, axis=1) < 0.030]
+    if len(inliers) <= len(offsets) / 2:
+        return None
+    return np.median(inliers, axis=0), len(inliers)
+
+
+def previous_guide(workspace, projection):
+    """Reuse only confirmed, closed-jaw measurements from the same setup."""
+    reports = [
+        BASE / ".runtime" / name
+        for name in ("pad-scan.local.json", "pad-scan-partial.local.json")
+    ]
+    try:
+        recent = sorted(
+            (p for p in reports if p.is_file()),
+            key=lambda p: p.stat().st_mtime_ns,
+            reverse=True,
+        )
+    except OSError:
+        return None
+    for path in recent:
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record["before"] != asdict(workspace):
+                return None
+            # A fresh marker solve can shift the fitted axes slightly. Compare
+            # range and projection at all stops before reusing an old hint.
+            prior = record["projection"]
+            stops = np.array([tool(q)[:3, 3] for _, q in POSES])
+            old_px, old_z = project(prior, stops)
+            pixels, depth = project(projection, stops)
+            if (
+                np.linalg.norm(np.subtract(prior["eye"], projection["eye"])) > 0.01
+                or np.linalg.norm(pixels - old_px, axis=1).max() > 8
+                or abs(depth - old_z).max() > 0.008
+            ):
+                return None
+            checks = record["results"]["checks"]
+            confirmed = [c for c in checks if c["reason"] == "Confirmed"]
+            pairs = record["measurements"]
+            if len(pairs) != len(confirmed) or len(pairs) > len(POSES):
+                continue
+            valid = [
+                match
+                for check, match in zip(confirmed, pairs, strict=True)
+                if check["hits"] >= 3
+            ]
+            hint = search_offset(valid)
+            if hint is not None:
+                return hint
+        except (
+            KeyError,
+            OSError,
+            ValueError,
+            TypeError,
+            IndexError,
+            OverflowError,
+            np.linalg.LinAlgError,
+        ):
+            continue
+    return None
+
+
+def comparison(match, projection, offset=None):
     pose, point = match
     model = tool(pose)[:3, 3]
     projected, _ = project(projection, model)
     difference = (np.asarray(point[2:]) - model) * 1000
-    return dict(
+    result = dict(
         point=point[:2],
         projected=projected.round(1).tolist(),
         deltaMm=difference.round(1).tolist(),
         gapMm=round(float(np.linalg.norm(difference)), 1),
         gapPx=round(float(np.linalg.norm(projected - point[:2])), 1),
     )
+    if offset is not None:
+        result["residualMm"] = round(
+            float(np.linalg.norm(difference - 1000 * offset)), 1
+        )
+        result["estimated"] = project(projection, model + offset)[0].round(1).tolist()
+    return result
 
 
 class PadScan:
@@ -113,6 +206,28 @@ class PadScan:
         self.powered = False
         self.reasons = Counter()
         self.completed = 0
+        self.offset = None
+        self.planned = np.array([tool(q)[:3, 3] for _, q in POSES])
+        self.guide(previous_guide(workspace, self.projection), 0)
+
+    def guide(self, hint, first):
+        if hint is None:
+            return
+        delta, count = hint
+        # Keep past observations and the verified motor route untouched.
+        # Reproject in 3D so perspective changes across the table are respected.
+        if first < len(POSES):
+            future, _ = project(self.projection, self.planned[first:] + delta)
+            if np.any(future < 16) or np.any(future > [1264, 704]):
+                return
+            self.data["path"][first:] = future.round(1).tolist()
+        self.offset = delta
+        self.data["guide"] = dict(
+            deltaMm=(delta * 1000).round(1).tolist(),
+            distanceMm=round(float(np.linalg.norm(delta)) * 1000, 1),
+            count=count,
+            previous=first == 0,
+        )
 
     def preview(self, session):
         """Test the actual RGB-D pipeline at rest without arming or counting a pose."""
@@ -140,7 +255,7 @@ class PadScan:
         if match is not None:
             probe.update(
                 done=True,
-                **comparison(match, self.projection),
+                **comparison(match, self.projection, self.offset),
                 message="Stationary check only. The scan measures with the jaws closed.",
             )
         elif session.now - self.entered > 2.1:
@@ -169,8 +284,7 @@ class PadScan:
         if (
             self.workspace != workspace
             or frame.generation != self.generation
-            or np.linalg.norm(np.subtract(p["eye"], self.projection["eye"])) > 0.006
-            or np.linalg.norm(np.subtract(p["rays"], self.projection["rays"])) > 0.018
+            or not same_view(p, self.projection)
         ):
             raise ValueError(
                 "Camera or marker reference changed. Check the route again."
@@ -284,7 +398,9 @@ class PadScan:
         if self.powered and not 0 <= pose[5] <= 4.5:
             self.reasons["Waiting for closed jaws"] += 1
             return
-        self.job = session.pool.submit(measure_tip, frame, self.sample_pose)
+        self.job = session.pool.submit(
+            measure_tip, frame, self.sample_pose, self.offset
+        )
 
     def consensus(self):
         if len(self.readings) < 3:
@@ -307,13 +423,14 @@ class PadScan:
         check = self.summary()
         if match:
             check["reason"] = "Confirmed"
-            check.update(comparison(match, self.projection))
+            check.update(comparison(match, self.projection, self.offset))
         self.data["checks"].append(check)
         self.reset_samples()
         self.data["observations"].append(match[1][:2] if match else None)
         if match:
             self.matches.append(match)
             self.data["accepted"] = len(self.matches)
+            self.guide(search_offset(self.matches), self.index + 1)
         remaining = len(POSES) - 1 - self.index
         if remaining and len(self.matches) + remaining >= MIN_MATCHES:
             self.index += 1
