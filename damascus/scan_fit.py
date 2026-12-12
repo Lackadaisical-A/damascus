@@ -6,14 +6,19 @@ from itertools import product
 
 import numpy as np
 from scipy.optimize import least_squares
+from scipy.spatial.transform import Rotation
 
 from robot_control.pose_scan import MIN_START_ROLL, POSES
 
 from .pad_detector import project
 from .policy import BODY, BOUNDS, KIN, tool
+from .workspace import OFFSET_LIMITS
 
 # Conservative local bounds in gripper_frame_joint, including an open jaw.
 JAW = np.array(list(product([-0.114, 0.03], [-0.03, 0.03], [-0.105, 0.011])))
+# A second check in measured coordinates after closure. The closed CAD
+# envelope reaches -38.4 mm on local X, including the motor housing.
+CLOSED = np.array(list(product([-0.060, 0.03], [-0.03, 0.03], [-0.105, 0.011])))
 MIN_MATCHES = 7
 
 
@@ -44,25 +49,32 @@ def start_issue(start):
     return " · ".join(outside)
 
 
-def path_check(start, workspace, projection):
+def path_check(start, workspace, projection, encoder=None, opening=100):
     issue = start_issue(start)
     if issue:
         raise ValueError("Start with the gripper raised and facing forward. " + issue)
-    q = np.asarray(start, dtype=float)
+    # Preserve the original path checks in controller coordinates as well as
+    # checking every interpolated position in the calibrated visual frame.
+    nominal = math.inf
+    if encoder:
+        _, nominal = path_check(start, workspace, projection)
+    q = np.asarray(encoder.pose(start) if encoder else start, dtype=float)
     points = []
     clearance = math.inf
     low, high = np.rad2deg(BOUNDS)
     for label, goal in POSES:
-        goal = np.array(goal)
+        goal = np.array(encoder.pose(goal) if encoder else goal)
         steps = math.ceil(np.max(abs(q - goal)) / 1.5)
-        for angles in np.linspace(q, goal, steps + 1):
+        for index, angles in enumerate(np.linspace(q, goal, steps + 1)):
             if np.any(angles <= low + 4) or np.any(angles >= high - 4):
                 raise ValueError("Path approaches a joint limit.")
             fr = KIN.frames(dict(zip(BODY, np.deg2rad(angles))))
             wrist = np.array(fr["wrist_flex"][0])
             elbow = np.array(fr["elbow_flex"][0])
             t = tool(angles)
-            corners = JAW @ t[:3, :3].T + t[:3, 3]
+            closing = not points and index == 0 and opening > 4.5
+            box = CLOSED if encoder and not closing else JAW
+            corners = box @ t[:3, :3].T + t[:3, 3]
             gap = (
                 min(corners[:, 2].min(), wrist[2] - 0.043, elbow[2] - 0.043)
                 - workspace.z
@@ -85,7 +97,7 @@ def path_check(start, workspace, projection):
                 f"{label} would approach the image edge. Reframe and realign first."
             )
         points.append([round(u, 1), round(v, 1)])
-    return points, int(clearance * 1000)
+    return points, min(nominal, int(clearance * 1000))
 
 
 def adjust(points, workspace, delta):
@@ -98,8 +110,67 @@ def adjust(points, workspace, delta):
     ) + marker
 
 
-def solve(observations, workspace, projection):
-    """Only fit forward/right/yaw. No attempt to fit ambiguous servo zeros."""
+def offset_model(observations):
+    """Cache the URDF axes. Apply rotations from the wrist back to the shoulder.
+
+    Pan zero and camera heading are degenerate. Keep pan, table height, link
+    lengths and the physical encoder scales fixed throughout the fit.
+    """
+    frames = [
+        KIN.frames(dict(zip(BODY, np.deg2rad(q[:5]), strict=True)))
+        for q, _ in observations
+    ]
+    joints = []
+    for name in BODY[1:]:
+        centers, quats = zip(*(frame[name] for frame in frames))
+        axes = Rotation.from_quat(np.roll(quats, -1, axis=1)).as_matrix()[:, :, 2]
+        joints.append((np.array(centers), axes))
+
+    def rotate(points, offsets):
+        for (center, axes), deg in zip(
+            reversed(joints), reversed(offsets), strict=True
+        ):
+            rot = Rotation.from_rotvec(axes * np.deg2rad(deg))
+            points = center + rot.apply(points - center)
+        return points
+
+    return rotate
+
+
+def enough_angles(poses):
+    # Different apparent roll angles alone cannot distinguish the contact
+    # point from a camera shift. Require the actual same-wrist roll pair.
+    return (
+        len(poses) >= 10
+        and np.all(np.ptp(poses[:, 1:4], axis=0) > [12, 18, 28])
+        and any(
+            abs(a[4] - b[4]) > 70 and np.max(abs(a[:4] - b[:4])) < 2
+            for i, a in enumerate(poses)
+            for b in poses[:i]
+        )
+    )
+
+
+def solve(observations, workspace, projection, encoder=None):
+    """Prefer the simpler planar fit. Only estimate model offsets once."""
+    try:
+        return _solve(observations, workspace, projection)
+    except ValueError:
+        if (
+            not encoder
+            or encoder.offsets
+            or len(observations) < 10
+            or not all(
+                len(q) == 6 and 0 <= q[5] <= 4.5 and len(p) == 5
+                for q, p in observations
+            )
+            or not enough_angles(np.array([q for q, _ in observations]))
+        ):
+            raise
+    return _solve(observations, workspace, projection, encoder)
+
+
+def _solve(observations, workspace, projection, encoder=None):
     if len(observations) < MIN_MATCHES:
         raise ValueError(
             f"The camera confirmed the tip at {len(observations)} stops. Alignment needs {MIN_MATCHES}."
@@ -119,9 +190,16 @@ def solve(observations, workspace, projection):
     metric = readings.shape[1] == 5
     observed = readings[:, 2:]
     bounds = np.array([85.0, 85.0, 14.0])
+    scales = [30, 30, 5]
+    if encoder:
+        rotate = offset_model(observations)
+        bounds = np.r_[bounds, OFFSET_LIMITS]
+        scales += [4, 4, 4, 40]
+    zero = np.zeros_like(bounds)
 
     def residuals(delta):
-        model = adjust(points, workspace, delta)
+        tips = rotate(points, delta[3:]) if encoder else points
+        model = adjust(tips, workspace, delta[:3])
         image = project(projection, model)[0] - pixels
         if metric:
             # Give 10 mm of surface registration error the weight of 4 px.
@@ -135,11 +213,17 @@ def solve(observations, workspace, projection):
         ) * 2.5
 
     def optimize(rows, seed):
+        def cost(d):
+            data = residuals(d)[rows].ravel()
+            # Penalize unnecessary zero shifts. Roll has a far shorter lever
+            # arm than the three flex joints. Never change a servo register.
+            return np.r_[data, d[3:] * [0.8, 0.8, 0.8, 0.04]] if encoder else data
+
         fit = least_squares(
-            lambda d: residuals(d)[rows].ravel(),
+            cost,
             seed,
             bounds=(-bounds, bounds),
-            x_scale=[30, 30, 5],
+            x_scale=scales,
             loss="soft_l1",
             f_scale=4,
             max_nfev=80,
@@ -157,7 +241,7 @@ def solve(observations, workspace, projection):
                 f"Camera tip is {abs(np.median(vertical)):.0f} mm {'above' if np.median(vertical) > 0 else 'below'} the model (median). "
                 "A base shift cannot fix height. Verify table drop and arm joint zeros."
             )
-    initial = optimize(slice(None), np.zeros(3))
+    initial = optimize(slice(None), zero)
     initial_px, initial_mm = errors(initial)
     mask = (initial_px < 12) & (initial_mm < 22)
     if mask.sum() < max(MIN_MATCHES, 0.75 * len(observations)):
@@ -165,12 +249,14 @@ def solve(observations, workspace, projection):
             "Poses disagree. Check finger visibility, base drop and joint calibration."
         )
     spread = np.ptp(points[mask], axis=0)
+    if encoder and not enough_angles(np.array([q for q, _ in observations])[mask]):
+        raise ValueError("Need ten consistent 3D poses including both wrist rolls.")
     if spread[0] < 0.055 or spread[1] < 0.115 or spread[2] < 0.043:
         raise ValueError(
             "Not enough independent viewpoints. Keep both sides and heights visible."
         )
     solution = optimize(mask, initial)
-    before, before_mm = (v[mask] for v in errors([0, 0, 0]))
+    before, before_mm = (v[mask] for v in errors(zero))
     after, after_mm = (v[mask] for v in errors(solution))
     # Leave one pose out at a time. A bad yaw fit often looks good at the center.
     held = []
@@ -178,7 +264,9 @@ def solve(observations, workspace, projection):
     for row in np.flatnonzero(mask):
         subset = mask.copy()
         subset[row] = False
-        test = optimize(subset, solution)
+        test = optimize(subset, zero)
+        if encoder and np.any(abs(test[3:] - solution[3:]) > [3, 4, 4, 18]):
+            raise ValueError("Model offsets depend too much on a single pose.")
         px, mm = errors(test)
         held.append(px[row])
         held_mm.append(mm[row])
@@ -202,7 +290,7 @@ def solve(observations, workspace, projection):
         raise ValueError(
             "Too little improvement on independent poses. Kept current measurements."
         )
-    dx, dy, yaw = solution
+    dx, dy, yaw = solution[:3]
     updated = replace(
         workspace,
         forward=round(float(workspace.forward + dx), 2),
@@ -224,5 +312,10 @@ def solve(observations, workspace, projection):
             beforeMm=round(float(np.median(before_mm)), 1),
             afterMm=round(float(np.median(after_mm)), 1),
             heldMm=round(float(np.median(held_mm)), 1),
+            worstMm=round(float(max(held_mm)), 1),
         )
+    if encoder:
+        offsets = tuple(round(float(v), 4) for v in solution[3:])
+        updated = replace(updated, model_offsets=offsets, encoder_id=encoder.key)
+        report.update(modelOffsets=list(offsets))
     return updated, report

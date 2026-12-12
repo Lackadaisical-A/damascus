@@ -119,7 +119,18 @@ class Session:
             self.releasing = self.pool.submit(retired.close)
 
     def calibrate_table(
-        self, height, forward, right, travel, marker_mm, screen_mm, yaw=0, source=""
+        self,
+        height,
+        forward,
+        right,
+        travel,
+        marker_mm,
+        screen_mm,
+        yaw=0,
+        source="",
+        *,
+        model_offsets=None,
+        encoder_id=None,
     ):
         if (
             not self.rig
@@ -130,8 +141,19 @@ class Session:
                 "Select Real and stop the current demonstration before calibration."
             )
             return
+        # Only a validated server-side proposal can supply joint corrections.
+        # Changing the marker or carriage must not change the encoder model.
         workspace = Workspace(
-            height, forward, right, travel, marker_mm, screen_mm, yaw, source
+            height,
+            forward,
+            right,
+            travel,
+            marker_mm,
+            screen_mm,
+            yaw,
+            source,
+            self.workspace.model_offsets if model_offsets is None else model_offsets,
+            self.workspace.encoder_id if encoder_id is None else encoder_id,
         )
         other = (
             self.workspace
@@ -460,7 +482,13 @@ class Session:
                         "Calibration interrupted. Check the arm before starting again."
                     )
                 return
-            if action in ("scan_connect", "scan_plan", "scan_begin", "scan_apply"):
+            if action in (
+                "scan_connect",
+                "scan_plan",
+                "scan_refit",
+                "scan_begin",
+                "scan_apply",
+            ):
                 if (
                     self.sim
                     or not self.rig
@@ -476,6 +504,11 @@ class Session:
                 if action == "scan_connect":
                     self.rig.connect()
                     self.notice = "Connecting to the SO-101 for read-only measurements."
+                elif action == "scan_refit":
+                    self.pad_scan = None
+                    scan = PadScan(self.rig, self.workspace, owner, reviewing=True)
+                    scan.refit(self)
+                    self.pad_scan = scan
                 elif action == "scan_plan":
                     self.pad_scan = None
                     self.pad_scan = PadScan(self.rig, self.workspace, owner)
@@ -688,7 +721,10 @@ class Session:
                 self.stop(str(exc), True)
             return
         if self.pad_scan and self.phase == "idle":
-            self.pad_scan.preview(self)
+            if self.pad_scan.data["state"] == "fitting":
+                self.pad_scan.finish_fit(self)
+            else:
+                self.pad_scan.preview(self)
         if self.voice_job and self.voice_job.done():
             try:
                 self.handle_reply()
@@ -835,6 +871,12 @@ class Session:
         return dict(
             scan=self.pad_scan.data if self.pad_scan else idle_scan(rig),
             workspace=asdict(self.workspace),
+            modelFit=bool(
+                rig
+                and rig.online
+                and getattr(rig, "encoder", None)
+                and rig.encoder.offsets
+            ),
             locked=bool(rig and getattr(rig.camera, "fixed", None) is not None),
             lockable=bool(f and getattr(f, "lock_data", None) is not None),
             alternateWorkspace=asdict(self.alternate) if self.alternate else None,

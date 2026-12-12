@@ -26,6 +26,7 @@ export default function PadScan({ s, online, send, close }: Props) {
   const observations = scan?.observations ?? []
   const report = scan?.report
   const prepared = scan?.state === 'ready'
+  const fitting = scan?.state === 'fitting'
   const probe = prepared ? scan?.probe : undefined
   const checkedPose = scan?.checks?.at(-1)
   const comparisons = probe ? [probe] : (scan?.checks ?? [])
@@ -124,7 +125,7 @@ export default function PadScan({ s, online, send, close }: Props) {
             onLive={ready}
             draggable={false}
           />
-          {!!path.length && (
+          {(!!path.length || !!scan?.reused) && (
             <svg
               viewBox="0 0 1280 720"
               aria-label="Planned stops, encoder predictions and measured fingertips"
@@ -206,35 +207,41 @@ export default function PadScan({ s, online, send, close }: Props) {
             <strong>{Math.ceil(s.remaining)}</strong>
           )}
           <div className="scanLegend">
-            {path.length
-              ? `Plum · ${guide ? 'adjusted' : 'route'}    Gold + model    Mint ○ camera`
-              : 'RGB  /  1280 × 720'}
+            {scan?.reused
+              ? 'Saved scan  ·  Gold + model before fit    Mint ○ camera'
+              : path.length
+                ? `Plum · ${guide ? 'adjusted' : 'route'}    Gold + model    Mint ○ camera`
+                : 'RGB  /  1280 × 720'}
           </div>
         </div>
         <div className="scanDetails">
           <div className="kicker">
-            {report
-              ? 'Validation'
+            {report || fitting
+              ? scan?.reused
+                ? 'Saved scan'
+                : 'Validation'
               : active
                 ? 'Automatic scan'
                 : 'Route preview'}
           </div>
           <h3>
-            {report
-              ? 'Proposed alignment'
-              : active
-                ? scan?.state === 'countdown'
-                  ? 'Stand clear'
-                  : scan?.state === 'closing'
-                    ? 'Closing empty gripper'
-                    : scan?.poses?.[current]?.name
-                : scan?.state === 'rejected'
-                  ? 'No change saved'
-                  : prepared
-                    ? 'Path checked'
-                    : issue
-                      ? 'Adjust starting pose'
-                      : '13 tabletop stops'}
+            {fitting
+              ? 'Checking each pose…'
+              : report
+                ? 'Proposed alignment'
+                : active
+                  ? scan?.state === 'countdown'
+                    ? 'Stand clear'
+                    : scan?.state === 'closing'
+                      ? 'Closing empty gripper'
+                      : scan?.poses?.[current]?.name
+                  : scan?.state === 'rejected'
+                    ? 'No change saved'
+                    : prepared
+                      ? 'Path checked'
+                      : issue
+                        ? 'Adjust starting pose'
+                        : '13 tabletop stops'}
           </h3>
           {guide && !report && (
             <div className="scanGuide" role="status">
@@ -261,6 +268,11 @@ export default function PadScan({ s, online, send, close }: Props) {
                   <span>
                     Held-out 3D gap <b>{report.heldMm} mm</b>
                   </span>
+                  {report.worstMm != null && (
+                    <span>
+                      Worst held-out 3D gap <b>{report.worstMm} mm</b>
+                    </span>
+                  )}
                 </>
               )}
               <span>
@@ -297,6 +309,11 @@ export default function PadScan({ s, online, send, close }: Props) {
                 </b>
               </span>
             </div>
+          ) : fitting ? (
+            <p>
+              Each pose is checked using a fit from the other poses. No arm
+              movement.
+            </p>
           ) : (
             <>
               {active || scan?.state === 'rejected' ? (
@@ -359,10 +376,12 @@ export default function PadScan({ s, online, send, close }: Props) {
                     </div>
                   )}
                   <p>{info}</p>
-                  <p>
-                    Keep this tab visible. Hold or Esc pauses motion. Stop cuts
-                    torque and the arm can fall.
-                  </p>
+                  {active && (
+                    <p>
+                      Keep this tab visible. Hold or Esc pauses motion. Stop
+                      cuts torque and the arm can fall.
+                    </p>
+                  )}
                 </>
               ) : (
                 <>
@@ -392,6 +411,11 @@ export default function PadScan({ s, online, send, close }: Props) {
                           ? `Stationary gap · ${probe.gapMm} mm`
                           : 'Stationary pad check'}
                       </b>
+                      {probe.point && probe.deltaMm && (
+                        <span>
+                          Camera − model · XYZ {probe.deltaMm.join(' / ')} mm
+                        </span>
+                      )}
                       {probe.message}
                     </div>
                   )}
@@ -430,11 +454,43 @@ export default function PadScan({ s, online, send, close }: Props) {
               )}
             </>
           )}
+          {report?.modelOffsets && (
+            <div className="padNote success">
+              <b>Proposed model offsets</b>
+              <span>Lift · Elbow · Bend · Roll</span>
+              <span>
+                {report.modelOffsets.map((a) => digits(a) + '°').join(' / ')}
+              </span>
+            </div>
+          )}
           {report && (
             <p>
-              Apply updates the marker offsets and heading. Table height and
-              motor calibration stay unchanged.
+              Apply updates the camera alignment
+              {report.modelOffsets ? ' and measured poses' : ''}. Motor commands
+              and table height stay unchanged.
             </p>
+          )}
+          {!active && !fitting && !report && !prepared && s.arm && (
+            <div className="scanReuse">
+              {s.modelFit && (
+                <>
+                  <b>Joint model applied</b>
+                  <small>Choose Check path to measure the gap at rest.</small>
+                </>
+              )}
+              <button
+                type="button"
+                disabled={!canCheck}
+                onClick={() => {
+                  select(null)
+                  confirm(null)
+                  send('scan_refit')
+                }}
+              >
+                Recheck saved scan
+              </button>
+              <small>Uses the last scan without moving the arm.</small>
+            </div>
           )}
           {reviewing && !!scan?.checks?.length && (
             <details
@@ -487,7 +543,7 @@ export default function PadScan({ s, online, send, close }: Props) {
         ) : (
           <>
             {s.arm && (
-              <button disabled={!canCheck} onClick={plan}>
+              <button disabled={!canCheck || fitting} onClick={plan}>
                 <Radar />
                 {prepared || report ? 'Recheck path' : 'Check path'}
               </button>

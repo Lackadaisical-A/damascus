@@ -4,7 +4,7 @@ import json
 import time
 import uuid
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import numpy as np
 
@@ -12,8 +12,9 @@ from robot_control.pose_scan import POSES, targets
 
 from .pad_detector import project
 from .policy import BASE, tool
-from .scan_tip import measure_tip, surfaces
 from .scan_fit import MIN_MATCHES, path_check, solve, start_issue
+from .scan_tip import measure_tip, surfaces
+from .workspace import Workspace
 
 IDLE_SCAN = {"state": "idle"}
 
@@ -21,7 +22,10 @@ IDLE_SCAN = {"state": "idle"}
 def idle_scan(rig):
     if not rig or not rig.online or not isinstance(rig.pose, (list, tuple, np.ndarray)):
         return IDLE_SCAN
-    return {"state": "idle", "startIssue": start_issue(rig.pose[:5])}
+    return {
+        "state": "idle",
+        "startIssue": start_issue((getattr(rig, "command_pose", None) or rig.pose)[:5]),
+    }
 
 
 def sensor_check(rig):
@@ -82,7 +86,71 @@ def search_offset(matches):
     return np.median(inliers, axis=0), len(inliers)
 
 
-def previous_guide(workspace, projection):
+def read_matches(record, workspace, projection, encoder, *, review=False):
+    """Replay synchronized measurements only in the original camera frame.
+
+    Remeasuring the drop translates BOTH the camera and its observations in
+    base Z. The same physical points must still project onto the same pixels.
+    """
+    old = Workspace(**record["before"])
+    if (old.encoder_id, old.model_offsets) != (
+        workspace.encoder_id,
+        workspace.model_offsets,
+    ):
+        raise ValueError(
+            "This scan predates the current joint model. Use Check path to verify it at rest."
+        )
+    if replace(old, height=workspace.height) != workspace:
+        raise ValueError("Marker or rail settings changed. Use a fresh scan.")
+    prior = dict(record["projection"])
+    dz = workspace.z - old.z
+    prior["eye"] = (np.asarray(prior["eye"]) + [0, 0, dz]).tolist()
+    stops = np.array([tool(q)[:3, 3] for _, q in POSES])
+    old_px, old_z = project(prior, stops)
+    pixels, depth = project(projection, stops)
+    if (
+        np.linalg.norm(np.subtract(prior["eye"], projection["eye"])) > 0.01
+        or np.linalg.norm(pixels - old_px, axis=1).max() > 8
+        or abs(depth - old_z).max() > 0.008
+        or not np.isfinite([old_px, pixels]).all()
+    ):
+        raise ValueError("The camera or marker moved. Use a fresh scan.")
+    result = record["results"]
+    checks = result["checks"]
+    confirmed = [c for c in checks if c["reason"] == "Confirmed"]
+    pairs = record["measurements"]
+    if len(pairs) != len(confirmed) or len(pairs) > len(POSES):
+        raise ValueError("Incomplete scan measurements.")
+    if review and (
+        record.get("interruption")
+        or len(checks) != len(POSES)
+        or result.get("accepted") != len(pairs)
+        or [tuple(p["angles"]) for p in result["poses"]] != [q for _, q in POSES]
+    ):
+        raise ValueError("Need a complete scan of the current route.")
+    key = record.get("encoderId")
+    if key and (not encoder or key != encoder.key):
+        raise ValueError("The saved arm calibration changed. Use a fresh scan.")
+    matches = []
+    for check, (pose, point) in zip(confirmed, pairs, strict=True):
+        if (
+            check["hits"] < 3
+            or len(pose) != 6
+            or not 0 <= pose[5] <= 4.5
+            or len(point) != 5
+            or not np.isfinite([*pose, *point]).all()
+        ):
+            raise ValueError("Need confirmed closed-jaw 3D measurements.")
+        if not key and encoder:
+            pose = encoder.from_legacy(pose)
+        point = [*point[:4], point[4] + dz]
+        if np.linalg.norm(project(prior, point[2:])[0] - point[:2]) > 4:
+            raise ValueError("Saved depth and pixels disagree.")
+        matches.append((pose, point))
+    return matches, prior
+
+
+def previous_guide(workspace, projection, encoder=None):
     """Reuse only confirmed, closed-jaw measurements from the same setup."""
     reports = [
         BASE / ".runtime" / name
@@ -99,30 +167,7 @@ def previous_guide(workspace, projection):
     for path in recent:
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            if record["before"] != asdict(workspace):
-                return None
-            # A fresh marker solve can shift the fitted axes slightly. Compare
-            # range and projection at all stops before reusing an old hint.
-            prior = record["projection"]
-            stops = np.array([tool(q)[:3, 3] for _, q in POSES])
-            old_px, old_z = project(prior, stops)
-            pixels, depth = project(projection, stops)
-            if (
-                np.linalg.norm(np.subtract(prior["eye"], projection["eye"])) > 0.01
-                or np.linalg.norm(pixels - old_px, axis=1).max() > 8
-                or abs(depth - old_z).max() > 0.008
-            ):
-                return None
-            checks = record["results"]["checks"]
-            confirmed = [c for c in checks if c["reason"] == "Confirmed"]
-            pairs = record["measurements"]
-            if len(pairs) != len(confirmed) or len(pairs) > len(POSES):
-                continue
-            valid = [
-                match
-                for check, match in zip(confirmed, pairs, strict=True)
-                if check["hits"] >= 3
-            ]
+            valid, _ = read_matches(record, workspace, projection, encoder)
             hint = search_offset(valid)
             if hint is not None:
                 return hint
@@ -160,7 +205,7 @@ def comparison(match, projection, offset=None):
 
 
 class PadScan:
-    def __init__(self, rig, workspace, owner):
+    def __init__(self, rig, workspace, owner, *, reviewing=False):
         frame = sensor_check(rig)
         if not owner or not frame.lock_data:
             raise ValueError("Show all four corners of the table marker and recheck.")
@@ -174,10 +219,22 @@ class PadScan:
             or rig.state.get("scan_index") is not None
         ):
             raise ValueError("Stop following before calibration.")
-        surfaces()
-        targets(rig.robot.joint_mapping, rig.state["raw_limits"], rig.robot.config)
+        self.encoder = getattr(rig, "encoder", None)
+        self.reviewing = reviewing
         self.start = tuple(rig.pose[:5])
-        path, gap = path_check(self.start, workspace, frame.projection)
+        self.command_start = tuple((getattr(rig, "command_pose", None) or rig.pose)[:5])
+        if reviewing:
+            path, gap = [], None
+        else:
+            surfaces()
+            targets(rig.robot.joint_mapping, rig.state["raw_limits"], rig.robot.config)
+            path, gap = path_check(
+                self.command_start,
+                workspace,
+                frame.projection,
+                self.encoder,
+                rig.pose[5],
+            )
         self.owner = owner
         self.workspace = workspace
         self.generation = frame.generation
@@ -207,8 +264,11 @@ class PadScan:
         self.reasons = Counter()
         self.completed = 0
         self.offset = None
-        self.planned = np.array([tool(q)[:3, 3] for _, q in POSES])
-        self.guide(previous_guide(workspace, self.projection), 0)
+        self.planned = np.array(
+            [tool(self.encoder.pose(q) if self.encoder else q)[:3, 3] for _, q in POSES]
+        )
+        if not reviewing:
+            self.guide(previous_guide(workspace, self.projection, self.encoder), 0)
 
     def guide(self, hint, first):
         if hint is None:
@@ -304,7 +364,8 @@ class PadScan:
     def arm(self, rig, workspace, owner, clear):
         now = time.monotonic()
         if (
-            owner != self.owner
+            self.reviewing
+            or owner != self.owner
             or clear is not True
             or self.data["state"] != "ready"
             or now - self.entered > 120
@@ -331,7 +392,7 @@ class PadScan:
             if session.remaining > 0:
                 return
             self.check_start(rig, session.workspace)
-            rig.robot.begin_scan(self.ticket, self.start, close_jaws=True)
+            rig.robot.begin_scan(self.ticket, self.command_start, close_jaws=True)
             self.powered = True
             self.started = now
             self.data["state"] = "closing"
@@ -398,9 +459,13 @@ class PadScan:
         if self.powered and not 0 <= pose[5] <= 4.5:
             self.reasons["Waiting for closed jaws"] += 1
             return
-        self.job = session.pool.submit(
-            measure_tip, frame, self.sample_pose, self.offset
-        )
+        # Once the joint fit is applied, the old camera offset belongs to
+        # a different frame. Start the depth-guided tip search on the new
+        # projection. This is a search center only, never a measured offset.
+        hint = self.offset
+        if hint is None and self.encoder and self.encoder.offsets:
+            hint = np.zeros(3)
+        self.job = session.pool.submit(measure_tip, frame, self.sample_pose, hint)
 
     def consensus(self):
         if len(self.readings) < 3:
@@ -439,15 +504,60 @@ class PadScan:
         # End motion before any fit or disk access. Stay powered at the last
         # measured pose and never initiate a return sweep on failure.
         session.hold()
-        self.data["state"] = "review"
+        self.begin_fit(session, self.projection)
+
+    def refit(self, session):
+        """Validate a completed local scan without issuing a drive permit."""
+        if not self.reviewing or not self.encoder:
+            raise ValueError("Wait for encoder measurements.")
+        path = BASE / ".runtime" / "pad-scan.local.json"
+        if not path.is_file():
+            raise ValueError("No saved scan yet. Check the path for a new scan.")
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            self.matches, prior = read_matches(
+                record, self.workspace, self.projection, self.encoder, review=True
+            )
+            self.data.update(reused=True, accepted=len(self.matches))
+            hits = iter(self.matches)
+            for item in record["results"]["checks"]:
+                check = {k: item[k] for k in ("frames", "hits", "reason")}
+                if check["reason"] == "Confirmed":
+                    check.update(comparison(next(hits), prior))
+                self.data["checks"].append(check)
+                self.data["observations"].append(check.get("point"))
+        except (
+            KeyError,
+            TypeError,
+            IndexError,
+            json.JSONDecodeError,
+            np.linalg.LinAlgError,
+            OverflowError,
+        ) as exc:
+            raise ValueError("Unreadable saved scan. Take a new scan.") from exc
+        self.begin_fit(session, prior)
+
+    def begin_fit(self, session, projection):
+        self.data["state"] = "fitting"
+        session.set("idle", "Checking each pose against the others…", "")
+        self.job = session.pool.submit(
+            solve, self.matches, self.workspace, projection, self.encoder
+        )
+        self.finish_fit(session)
+
+    def finish_fit(self, session):
+        if not self.job.done():
+            return
         self.entered = session.now
         try:
-            self.proposal, report = solve(self.matches, self.workspace, self.projection)
-            self.data["report"] = report
+            self.proposal, report = self.job.result()
+            self.data.update(state="review", report=report)
             message = (
-                "Scan complete. Review the proposed alignment. The arm is holding."
+                "Saved measurements verified. Review the proposed alignment."
+                if self.reviewing
+                else "Scan complete. Review the proposed alignment. The arm is holding."
             )
-        except ValueError as exc:
+        except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
             self.data["state"] = "rejected"
             causes = Counter(
                 c["reason"] for c in self.data["checks"] if c["reason"] != "Confirmed"
@@ -457,9 +567,11 @@ class PadScan:
                 if causes and len(self.matches) < MIN_MATCHES
                 else ""
             )
-            message = f"{exc}{why} The arm is holding. Calibration unchanged."
+            status = "No motion requested." if self.reviewing else "The arm is holding."
+            message = f"{exc}{why} {status} Calibration unchanged."
         session.set("stopped", message, "")
-        self.save_report(session)
+        if not self.reviewing:
+            self.save_report(session)
 
     def save_report(self, session, failure=None):
         # Keep only numeric observations and the original calibration. No RGB.
@@ -471,6 +583,7 @@ class PadScan:
                 json.dumps(
                     {
                         "before": asdict(self.workspace),
+                        "encoderId": self.encoder.key if self.encoder else None,
                         "projection": self.projection,
                         "measurements": self.matches,
                         "interruption": failure,
@@ -494,6 +607,8 @@ class PadScan:
                 "No current verified result for this tab. Check the route again."
             )
         frame = self.check(session.rig, session.workspace)
+        if self.encoder and self.encoder != session.rig.encoder:
+            raise ValueError("Encoder calibration changed. Recheck the scan.")
         if not frame.lock_data or session.rig.state.get("scan_index") is not None:
             raise ValueError("Wait for a visible marker and a stopped arm.")
         session.calibrate_table(**asdict(self.proposal))

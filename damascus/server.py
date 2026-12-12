@@ -101,6 +101,12 @@ def app_for(simulate=False):
             "manualTargets": bool(frame and any(frame.picks)),
             "reach": frame.reach if frame else None,
             "height": s.workspace.height,
+            "modelFit": bool(
+                s.rig
+                and s.rig.online
+                and getattr(s.rig, "encoder", None)
+                and s.rig.encoder.offsets
+            ),
             "travel": s.workspace.travel,
             "marker_mm": s.workspace.marker_mm,
             "markerSource": s.workspace.source,
@@ -207,6 +213,7 @@ def app_for(simulate=False):
                 elif msg.get("revision") == s.revision and action in (
                     "scan_connect",
                     "scan_plan",
+                    "scan_refit",
                     "scan_begin",
                     "scan_apply",
                     "mode",

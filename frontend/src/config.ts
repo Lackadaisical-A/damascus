@@ -148,6 +148,7 @@ export type Snapshot = {
       | 'closing'
       | 'moving'
       | 'sampling'
+      | 'fitting'
       | 'review'
       | 'rejected'
     path?: number[][]
@@ -160,6 +161,7 @@ export type Snapshot = {
     clearance?: number
     index?: number
     accepted?: number
+    reused?: boolean
     observations?: (number[] | null)[]
     checks?: (TipComparison & {
       frames: number
@@ -174,6 +176,8 @@ export type Snapshot = {
       beforeMm?: number
       afterMm?: number
       heldMm?: number
+      worstMm?: number
+      modelOffsets?: number[]
       used: number
       before: number
       after: number
@@ -194,6 +198,7 @@ export type Snapshot = {
   covered: number
   bridged: number
   workspace: Workspace
+  modelFit?: boolean
   alternateWorkspace?: Workspace | null
   projection: Projection | null
   floor: number

@@ -1,14 +1,15 @@
 """Workspace distances are in millimetres at the UI, metres in base_link."""
 
-from dataclasses import dataclass, asdict
 import json
 import math
 import os
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 PIVOT_X = 0.0388353
 PIVOT_Z = 0.0624  # SO-101 shoulder_pan joint in base_link
 BASE_BOTTOM = -0.0024
+OFFSET_LIMITS = (12, 12, 14, 105)  # lift, elbow, bend, roll in the visual model
 FILE = Path(__file__).resolve().parents[1] / ".runtime/workspace.local.json"
 
 
@@ -29,8 +30,23 @@ class Workspace:
     # Older files infer the medium from screen height. A custom print size
     # must be explicit so an omitted phone height never becomes paper.
     source: str = ""
+    model_offsets: tuple | None = None
+    encoder_id: str = ""
 
     def __post_init__(self):
+        if self.model_offsets is not None or self.encoder_id != "":
+            if (
+                not isinstance(self.model_offsets, (tuple, list))
+                or not isinstance(self.encoder_id, str)
+                or len(self.encoder_id) != 64
+                or len(self.model_offsets) != len(OFFSET_LIMITS)
+                or any(
+                    type(a) not in (int, float) or not abs(a) < bound
+                    for a, bound in zip(self.model_offsets, OFFSET_LIMITS, strict=True)
+                )
+            ):
+                raise ValueError("Invalid arm model offsets.")
+            object.__setattr__(self, "model_offsets", tuple(self.model_offsets))
         if any(
             type(v) not in (int, float) or not math.isfinite(v)
             for v in (

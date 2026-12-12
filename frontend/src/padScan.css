@@ -67,6 +67,24 @@
   font: 500 12px var(--mono);
   color: #bfb4cd;
 }
+.scanReuse {
+  display: grid;
+  gap: 7px;
+  margin: 12px 0;
+  color: #c8bdd7;
+  font-size: 14px;
+}
+.scanReuse button {
+  background: #282033;
+  border: 1px solid #5a426e;
+  color: #ebd7ff;
+  border-radius: 10px;
+  padding: 10px;
+  font-weight: 600;
+}
+.scanReuse button:hover:not(:disabled) {
+  background: #39284b;
+}
 .scanDetails p {
   font-size: 14px;
   line-height: 1.5;

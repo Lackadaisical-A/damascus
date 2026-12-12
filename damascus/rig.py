@@ -1,21 +1,22 @@
 """Adapter for PAUL. One serial owner, independent of voice, camera and inference."""
 
-from collections import deque
 import os
-from pathlib import Path
 import time
 import uuid
+from collections import deque
+from pathlib import Path
 
 from bno085_reader.joystick_calibration import load_calibration
 from robot_control.gestures import ClickGestures
 from robot_control.haptics import HapticFeedback
-from robot_control.wearable import WearableRobot, Arm, BODY
 from robot_control.joints import JOINTS
+from robot_control.wearable import BODY, Arm, WearableRobot
 from wearable_test.configuration import load_model, save_model
 from wearable_test.io import WearableHub, fresh_frame
-from wearable_test.model import stable_average, quaternion_angle
+from wearable_test.model import quaternion_angle, stable_average
 
 from .camera import Camera
+from .encoder import EncoderModel
 from .policy import BASE, HOME, Observation, tool
 
 CACHE = BASE / ".runtime"
@@ -57,6 +58,9 @@ class Rig:
         self.started = False
         self.online = self.fresh = self.centered = False
         self.pose = HOME
+        self.encoder = None
+        self.encoder_source = None
+        self.command_pose = None
         self.preview = None
         self.state = {}
         self.reason = "Waiting for hardware"
@@ -139,15 +143,34 @@ class Rig:
         if self.online:
             lo, hi = self.grip_bounds
             pct = 100 * (s["positions"]["gripper"] - lo) / (hi - lo)
-            self.pose = [s["matching"][key]["actual_deg"] for key in BODY] + [
+            self.command_pose = [s["matching"][key]["actual_deg"] for key in BODY] + [
                 max(0, min(pct, 100))
             ]
+            if "raw_limits" in s:
+                workspace = self.camera.request[1]
+                source = (s["raw_limits"], workspace)
+                if self.encoder_source != source:
+                    self.encoder = EncoderModel.create(
+                        self.robot.joint_mapping,
+                        s["raw_limits"],
+                        self.robot.config["raw_direction"],
+                        workspace,
+                        self.calibration.read_bytes(),
+                    )
+                    self.encoder_source = source
+                    self.history.clear()
+            encoder = getattr(self, "encoder", None)
+            self.pose = (
+                encoder.pose(self.command_pose) if encoder else self.command_pose
+            )
             if s["can_enable"] and all(
                 s["matching"][key]["preview_deg"] is not None for key in BODY
             ):
                 self.preview = [s["matching"][key]["preview_deg"] for key in BODY] + [
                     50
                 ]
+                if encoder:
+                    self.preview = encoder.pose(self.preview)
             if not self.history or self.history[-1][0] != s["sample_time"]:
                 self.camera.gripper = (
                     s["sample_time"],
