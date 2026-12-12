@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 import pytest
 from damascus import server, voice
+from damascus.simulation import observe
 
 
 def test_local_control_channel_and_revision(monkeypatch, tmp_path):
@@ -45,3 +46,31 @@ def test_local_control_channel_and_revision(monkeypatch, tmp_path):
             assert ws.receive_json()["phase"] == "preparing"
             ws.send_json({"action": "stop", "revision": -1})
             assert ws.receive_json()["phase"] == "stopped"
+
+
+def test_only_current_preview_is_readable_and_kept_off_heartbeat(monkeypatch, tmp_path):
+    monkeypatch.setattr(voice, "key", lambda: None)
+    monkeypatch.setattr(server, "Speaker", lambda: Mock(enabled=False))
+    monkeypatch.setattr(server, "Policy", lambda: Mock(ready=True, message="test"))
+    monkeypatch.setattr(server, "BASE", tmp_path)
+    (tmp_path / "frontend/dist").mkdir(parents=True)
+    app = server.app_for(simulate=True)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        s = app.state.session
+        s.samples = [observe(i / 10) for i in range(11)]
+        s.phase, s.preview_id = "processing", "one"
+        assert client.get("/api/preview/one/policy").status_code == 404
+        assert client.get("/api/preview/stale/taught").status_code == 404
+        take = client.get("/api/preview/one/taught")
+        assert take.headers["cache-control"] == "no-store"
+        assert len(take.json()["frames"]) == 10
+        s.prediction, s.phase = dict(frames=[dict(query=1)]), "preview"
+        assert client.get("/api/preview/one/policy").json() == s.prediction
+        with client.websocket_connect(
+            "ws://127.0.0.1/ws", headers={"origin": "http://127.0.0.1"}
+        ) as ws:
+            state = ws.receive_json()
+            assert state["previewId"] == "one" and not state["prediction"]
+        s.stop()
+        assert s.cancel_rollout.is_set()
+        assert client.get("/api/preview/one/taught").status_code == 404

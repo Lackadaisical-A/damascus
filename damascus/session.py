@@ -1,27 +1,15 @@
 """One state machine for the browser and wearable. No AI output can authorize alignment."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 import threading
 import time
+import uuid
 import numpy as np
 
 from . import voice, simulation as sim
 from .workspace import Workspace
-from dataclasses import asdict
-
-
-def table_points(cloud, simulated):
-    """Two sets of 256 XYZ points, millimetres in the robot base frame."""
-    if cloud is None:
-        return None
-    split = 800 if simulated else 1024
-    return [
-        np.rint(part[np.linspace(0, len(part) - 1, 256, dtype=int)] * 1000)
-        .astype(int)
-        .ravel()
-        .tolist()
-        for part in (cloud[:split], cloud[split:])
-    ]
+from .rollout import geometry, table_points, MAX_QUERIES
 
 
 MOTION = {"capture", "return", "countdown", "aligning", "relaxing", "teaching"}
@@ -46,6 +34,9 @@ class Session:
         self.covered = []
         self.bridged = 0
         self.prediction = self.job = self.voice_job = None
+        self.preview_id = None
+        self.cancel_rollout = threading.Event()
+        self.query_number = 0
         self.voice_cancel = threading.Event()
         self.voice_state, self.transcript, self.level = "", "", 0.0
         self.elapsed = self.remaining = 0
@@ -146,6 +137,8 @@ class Session:
         self.speaker.say("")
 
     def hold(self):
+        self.cancel_rollout.set()
+        self.preview_id = None
         self.authorized = False
         self.covered.clear()
         if self.rig:
@@ -213,14 +206,31 @@ class Session:
                     "Need a fresh view of the block, tray and measured robot pose."
                 )
         self.live_query = live
-        self.preview_points = table_points(current.cloud, self.sim)
+        self.preview_id = uuid.uuid4().hex
+        self.cancel_rollout = cancel = threading.Event()
+        self.query_number = 0
+
+        def progress(number):
+            if self.cancel_rollout is cancel and not cancel.is_set():
+                self.query_number = number
+
+        self.preview_scene = geometry(current.cloud, self.sim)
         self.prediction = None
         self.set(
             "processing",
-            "Predicting the next movement.",
+            "Simulating the task on the digital twin.",
             "Got it. Let me show you what I learned.",
         )
-        self.job = self.pool.submit(self.policy.infer, list(self.samples), current)
+        floor = sim.layout(self.workspace.height)[3] if self.sim else self.workspace.z
+        self.job = self.pool.submit(
+            self.policy.infer,
+            list(self.samples),
+            current,
+            simulated=self.sim,
+            floor=floor,
+            cancel=cancel,
+            progress=progress,
+        )
 
     def finish(self):
         if self.covered:
@@ -592,14 +602,14 @@ class Session:
                 self.finish()
         elif self.phase == "processing" and self.job and self.job.done():
             self.prediction = self.job.result()
-            self.prediction["points"] = self.preview_points
+            self.prediction.update(self.preview_scene)
             self.job = None
             self.set("preview", "Prediction ready. Watch the digital twin.")
 
     def countdown(self):
         self.set("countdown", "Hold still. Following starts in three seconds.")
 
-    def view(self):
+    def view(self, *, include_preview=True):
         rig = self.rig
         f = rig.frame if rig else None
         height = self.workspace.height
@@ -645,7 +655,14 @@ class Session:
             block=block,
             blockYaw=yaw,
             tray=list(tray) if self.sim else None,
-            prediction=self.prediction if self.phase == "preview" else None,
+            previewId=self.preview_id
+            if self.phase in ("processing", "preview")
+            else None,
+            queryNumber=self.query_number,
+            queryLimit=MAX_QUERIES,
+            prediction=self.prediction
+            if include_preview and self.phase == "preview"
+            else None,
             liveQuery=self.live_query,
             voice=self.voice_state,
             level=self.level,

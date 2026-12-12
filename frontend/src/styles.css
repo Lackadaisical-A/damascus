@@ -754,8 +754,7 @@ h2 svg {
 .twin .bar button {
   pointer-events: auto;
 }
-.axis,
-.compare {
+.axis {
   bottom: 15px;
   font: 450 11px var(--mono);
   color: #c6bbd9;
@@ -768,17 +767,58 @@ h2 svg {
 .axis svg {
   width: 14px;
 }
-.compare {
+.reviewTools {
   position: absolute;
-  right: 15px;
-  background: #17121fc9;
-  padding: 5px 9px;
-  border-radius: 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  bottom: 9px;
+  left: 12px;
+  right: 12px;
+  gap: 7px;
+}
+.reviewTabs {
+  background: #120f1cee;
+}
+.reviewTabs button {
+  padding: 0 10px;
+}
+.reviewTabs button[aria-pressed='true'] {
+  color: #f3e3ff;
+  background: #493461;
+}
+.trackNote,
+.reloadTrack {
+  font: 500 11px var(--mono);
+  color: #e4d6f8;
+  text-align: right;
+  text-shadow: 0 1px 4px #111;
+}
+.reloadTrack {
+  text-decoration: underline;
+}
+.reviewing .armScene .scene {
+  bottom: 30px;
+  height: auto;
+}
+.reviewing .scrub {
+  flex-shrink: 0;
+}
+@media (min-width: 1051px) {
+  .desk.reviewing {
+    grid-template-columns: minmax(0, 1.45fr) minmax(380px, 1fr);
+    grid-template-rows: minmax(320px, 1fr) auto;
+  }
+}
+@media (max-width: 680px) {
+  .desk.reviewing .twin {
+    height: 380px;
+  }
 }
 .scrub {
   height: 38px;
-  padding: 0 17px 0 9px;
-  gap: 12px;
+  padding: 0 10px 0 9px;
+  gap: 9px;
   font: 12px var(--mono);
   background: #14121d;
 }
@@ -787,6 +827,36 @@ h2 svg {
   min-width: 0;
   accent-color: var(--plum);
   height: 4px;
+}
+.scrub .loop {
+  width: 26px;
+  color: var(--muted);
+}
+.scrub .loop[aria-pressed='true'] {
+  color: var(--plum);
+}
+.scrub .loop svg {
+  width: 16px;
+}
+.reviewing .row {
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.reviewing .row button {
+  padding: 0 10px;
+  white-space: nowrap;
+}
+.reviewing .primary {
+  min-width: 94px;
+}
+@media (max-width: 1050px) {
+  .reviewing .row button {
+    padding: 0 8px;
+    font-size: 13px;
+  }
+  .reviewing .row .primary svg {
+    display: none;
+  }
 }
 .training {
   padding: 17px 22px 22px;

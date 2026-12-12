@@ -5,9 +5,60 @@ import {
   modeShortcut,
   objectPixel,
   samplePreview,
+  sampleScene,
+  duration,
+  outcome,
   targetHint,
   type Snapshot,
 } from './config'
+
+it('scrubs the taught surface and gripper at irregular measurement times', () => {
+  const display = {
+    start: [0],
+    points: [[1], [2]],
+    frames: [
+      {
+        time: 0.25,
+        pose: [10],
+        xyz: [0, 0, 0],
+        points: [[3], [4]],
+        estimated: true,
+      },
+      { time: 1, pose: [13], xyz: [0, 0, 1], points: [[5], [6]] },
+    ],
+  }
+  expect(duration(display)).toBe(1)
+  expect(sampleScene(display, 0).points).toEqual(display.points)
+  expect(sampleScene(display, 0.25).frame?.estimated).toBe(true)
+  expect(sampleScene(display, 0.5).pose).toEqual([11])
+  expect(sampleScene(display, 0.5).points).toEqual([[3], [4]])
+  expect(sampleScene(display, 1).points).toEqual([[5], [6]])
+})
+
+it('moves the predicted cube and its cloud in sync and distinguishes a stall', () => {
+  const p = {
+    start: [0],
+    queries: 2,
+    points: [[0], [20]],
+    cube: [0, 0, 0, 0, 0, 0, 1],
+    reason: 'stalled',
+    frames: [
+      {
+        pose: [4],
+        xyz: [1, 0, 0],
+        points: [[10], [20]],
+        cube: [2, 0, 0, 0, 0, 1, 0],
+      },
+    ],
+  }
+  const pose = sampleScene(p, 0.5)
+  expect(pose.cube?.[0]).toBe(1)
+  expect(pose.cube?.[5]).toBeCloseTo(Math.SQRT1_2)
+  expect(pose.points).toEqual([[5], [20]])
+  expect(pose.pose).toEqual([2])
+  expect(outcome(p)).toContain('little movement')
+  expect(outcome({ ...p, reason: 'over_tray' })).toContain('over the tray')
+})
 
 it('distinguishes automatic color matches from the selected part', () => {
   const s = {

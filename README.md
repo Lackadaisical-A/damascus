@@ -1,6 +1,6 @@
 # Damascus · PAUL Studio
 
-Teach an SO-ARM101 to move a block into a tray using PAUL's IMU wearable or by guiding the arm and gripper by hand. The local console pairs the Orbbec Gemini 2 view with an articulated 3D arm. Instant Policy uses the example to predict the next eight poses. Playback, scrubbing and comparison all happen on the digital twin.
+Teach an SO-ARM101 to move a block into a tray using PAUL's IMU wearable or by guiding the arm and gripper by hand. The local console pairs the Orbbec Gemini 2 view with an articulated 3D arm. Instant Policy predicts up to eight poses at a time. The digital twin updates the scene and asks the model for the next movement until release or a stopping condition.
 
 **First run** · [Phone marker](#use-a-phone-marker) · [Print the alignment sheet](output/pdf/PAUL-table-marker.pdf) · [Hardware setup](#set-up-the-table) · [Gesture guide](#teach-a-demonstration)
 
@@ -17,7 +17,7 @@ cd damascus
 
 Open [PAUL Studio](http://127.0.0.1:8767/) if the browser does not open automatically. Select **Sim** or **Real** in the header, or press **M** with focus outside text fields and dialogs. Switching clears the current example. Stop an active take first. Both default URLs (ports 8765 and 8767) share the same session and mode across all tabs. The launch flag sets the starting mode only when a new server starts.
 
-**Sim** leaves the camera and serial ports closed. It generates a block transfer and runs the actual local checkpoint. Use **Start setup**, then **Calibrate & follow**. Drag the virtual camera to orbit, scroll to zoom toward the block and double-click to reset the view. The scripted pickup uses the SO-101 finger geometry and a 36 mm cube. The point cloud and visible cube use the same pose. A take ends after about ten seconds. Watch the short prediction, drag the timeline and switch between the predicted and current poses.
+**Sim** leaves the camera and serial ports closed. It generates a block transfer and runs the actual local checkpoint. Use **Start setup**, then **Calibrate & follow**. Drag the virtual camera to orbit, scroll to zoom toward the block and double-click to reset the view. The scripted pickup uses the SO-101 finger geometry and a 36 mm cube. The point cloud and visible cube use the same pose. A take ends after about ten seconds. Watch the predicted transfer, drag the timeline and compare the model with the scripted example.
 
 Setup uses a locked Windows Python 3.12 environment, installs the frontend, and provisions Instant Policy under `~/.local/share/damascus` in WSL. It verifies the checkpoint's SHA-256, runs a GPU prediction and runs the tests. The upstream binary needs Linux and Python 3.10.15. For another distribution, pass `-Distribution` to setup and set `PAUL_WSL` in the local `.env`. The `-SkipPolicy` flag allows an interface build and unit tests without WSL. Teaching waits for an available worker.
 
@@ -114,7 +114,15 @@ For a new mounting, extend your arm straight forward, palm down. Hold still for 
 
 Following starts after a three-second countdown and alignment. Keep your arm still until **Teaching** appears. Pick up the block and put it in the tray. Click once to finish. Voice input during movement requests a hold before listening. Use a physical hold or the Stop control for immediate interruption.
 
-The first preview uses the starting observation. **Retry** queries the current scene in hardware mode. Reposition the objects as needed before retrying. Simulation resets its query to the starting scene. Orange prediction points mark poses outside the five-axis solver's tolerance. The twin keeps the last reachable pose there. The prediction has no motor-command path.
+## Review a demonstration
+
+**Taught** plays the complete example using the original joint measurements, jaw opening, timestamps and segmented surfaces. During inference this view opens first. **Policy** starts automatically once the model finishes. **Current** shows the latest pose. Use the timeline to pause or scrub and the loop icon to toggle repeat. In Real mode the camera feed stays live throughout. Playback runs entirely on the digital twin.
+
+**Retry** runs Instant Policy again from the original starting observation. In Real mode, **Use live** starts a new prediction from the current measured pose and the latest visible part and tray. Both keep the same teaching example. **New demo**, changing Sim/Real, saving workspace calibration and restarting the controller clear the example.
+
+As in the [upstream simulation](https://github.com/vv19/instant_policy/blob/72281736672a555e9c9834eb15c225e2f1baaf93/sim_utils.py), each model call receives an updated scene. The console projects targets onto the SO-101, then feeds the resulting pose and object points back to the model. It asks for another prediction at a jaw transition or the end of the current group of actions. Orange targets show a rejected pose. The arm holds its last valid pose and the model gets another chance to replan.
+
+The preview approximates a grasp when enough part points lie between the jaws at closure. It moves those points rigidly with the simulated gripper and estimates a vertical drop at release. “Released over the tray” means the projected part center fell within the tray's estimated footprint. This simplified check cannot verify real contact, clearance or a successful placement. The simulation ends on release, a predicted tool position below the table, four calls with little progress or 30 calls. Policy playback uses illustrative timing. The prediction has no motor-command path.
 
 ## Voice and privacy
 

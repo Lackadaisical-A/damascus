@@ -24,6 +24,7 @@ import {
   Play,
   RotateCcw,
   RefreshCw,
+  Repeat,
   Scan,
   SendHorizontal,
   Settings2,
@@ -38,11 +39,12 @@ import {
   QrCode,
 } from 'lucide-react'
 import Scene from './Scene'
+import { usePreview } from './usePreview'
 import {
   type Snapshot,
   type SurveyKind,
   type Mode,
-  samplePreview,
+  outcome,
   START,
   modeShortcut,
   objectPixel,
@@ -87,7 +89,7 @@ const actions: Record<string, [string, string]> = {
   stopped: ['prepare', 'Start again'],
   ready: ['confirm', 'Calibrate & follow'],
   teaching: ['finish', 'Finish teaching'],
-  preview: ['prepare', 'New demonstration'],
+  preview: ['prepare', 'New demo'],
 }
 const views: Mode[] = ['rgb', 'depth', 'mask']
 function clock(seconds: number) {
@@ -159,8 +161,22 @@ function App() {
   const [refresh, setRefresh] = useState(0)
   const [drawing, setDrawing] = useState<SurveyKind | null>(null)
   const [miss, setMiss] = useState(false)
-  const [fraction, seek] = useState(0)
-  const [playing, play] = useState(false)
+  const {
+    policy: pred,
+    active,
+    scene: playback,
+    track,
+    select,
+    playing,
+    loop,
+    setLoop,
+    play,
+    seek,
+    fraction,
+    seconds,
+    error: previewError,
+    reload,
+  } = usePreview(s)
   const input = useRef<HTMLInputElement>(null)
   const expanded = expand !== ''
   const simulation = s?.mode === 'simulation'
@@ -177,8 +193,7 @@ function App() {
   const isVoice = !!s?.voice
   const canRetryArm =
     !simulation && phase === 'preparing' && !s?.arm && !isVoice
-  const pred = s?.prediction
-  const [showPath, trace] = useState(true)
+  const reviewing = !!s?.previewId || !!pred
   const canChange = !!s?.changeable && online
   useEffect(() => {
     support(null)
@@ -234,27 +249,28 @@ function App() {
     window.addEventListener('keydown', fn)
     return () => window.removeEventListener('keydown', fn)
   })
-  useEffect(() => {
-    if (phase === 'preview') {
-      seek(0)
-      play(true)
-      trace(true)
-    } else play(false)
-  }, [phase])
-  useEffect(() => {
-    if (!playing) return
-    const t = performance.now(),
-      start = fraction >= 1 ? 0 : fraction
-    const timer = window.setInterval(() => {
-      const f = (performance.now() - t) / 3900 + start
-      seek(Math.min(f, 1))
-      if (f >= 1) play(false)
-    }, 32)
-    return () => clearInterval(timer)
-  }, [playing])
-  const armPose =
-    pred && showPath ? samplePreview(pred, fraction) : s?.pose || START
-  const risky = pred?.frames.filter((f) => !f.reachable).length || 0
+  const armPose = playback?.pose ?? s?.pose ?? START
+  const frame = playback?.frame
+  const risky = pred?.frames.filter((f) => f.reachable === false).length ?? 0
+  const playLabel = playing
+    ? 'Pause preview'
+    : fraction === 1
+      ? 'Replay preview'
+      : 'Play preview'
+  const sceneLabel =
+    track === 'taught' ? 'Taught' : track === 'policy' ? 'Policy' : 'Current'
+  const trackNote =
+    frame?.reachable === false
+      ? 'Pose held'
+      : frame?.estimated
+        ? 'Estimated'
+        : frame?.holding
+          ? 'Carrying'
+          : frame?.opened === true
+            ? 'Open'
+            : frame?.opened === false
+              ? 'Closed'
+              : ''
   const selectTarget = (name: string) => {
     choose(name === pick ? '' : name)
     setMiss(false)
@@ -410,7 +426,7 @@ function App() {
             ))}
           </div>
         </div>
-        <div className="desk">
+        <div className={reviewing ? 'desk reviewing' : 'desk'}>
           <section
             inert={!!dialog || expand === 'arm'}
             className={
@@ -453,10 +469,11 @@ function App() {
             <div className="picture">
               {simulation ? (
                 <Scene
+                  reviewing={reviewing}
                   floor={s.floor}
                   workspace={s.workspace}
-                  pose={s.pose}
-                  block={s.block}
+                  pose={armPose}
+                  block={playback?.cube ?? s.block}
                   blockYaw={s.blockYaw}
                   tray={s.tray}
                   reset={0}
@@ -488,11 +505,17 @@ function App() {
                   {phase === 'teaching'
                     ? 'TEACHING'
                     : simulation
-                      ? 'SIMULATED'
+                      ? playback
+                        ? 'SIM · ' + sceneLabel.toUpperCase()
+                        : 'SIMULATED'
                       : 'OFFLINE'}
                 </div>
               )}
-              <div className="hud topRight">{clock(s?.elapsed || 0)}</div>
+              <div className="hud topRight">
+                {clock(
+                  simulation && playback ? seconds * fraction : s?.elapsed || 0,
+                )}
+              </div>
               {s && s.remaining > 0 && (
                 <div className="countdown">{Math.ceil(s.remaining)}</div>
               )}
@@ -632,38 +655,85 @@ function App() {
             <div className="armScene">
               <Scene
                 twin
+                reviewing={reviewing}
                 floor={s?.floor}
                 workspace={s?.workspace}
                 pose={armPose}
                 reset={reset}
                 goal={s?.goal}
-                prediction={showPath ? pred : null}
-                points={pred && showPath ? pred.points : s?.points}
+                prediction={active}
+                cursor={playback?.index}
+                points={playback?.points ?? s?.points}
               />
-              <div className="axis">
-                <Orbit size={13} />
-                {s?.goal
-                  ? 'Alignment target'
-                  : pred && showPath
-                    ? 'Predicted'
+              {reviewing ? (
+                <div className="reviewTools">
+                  <div
+                    className="tabs reviewTabs"
+                    role="group"
+                    aria-label="Twin view"
+                  >
+                    <button
+                      aria-pressed={track === 'policy'}
+                      disabled={phase !== 'preview'}
+                      onClick={() => select('policy')}
+                    >
+                      Policy
+                    </button>
+                    {s?.previewId && (
+                      <button
+                        aria-pressed={track === 'taught'}
+                        onClick={() => select('taught')}
+                      >
+                        Taught
+                      </button>
+                    )}
+                    <button
+                      aria-pressed={track === 'current'}
+                      onClick={() => select('current')}
+                    >
+                      Current
+                    </button>
+                  </div>
+                  {previewError ? (
+                    <button className="reloadTrack" onClick={reload}>
+                      Reload preview
+                    </button>
+                  ) : (
+                    <span className="trackNote">
+                      {track === 'current'
+                        ? 'Live pose'
+                        : active
+                          ? trackNote
+                          : 'Loading…'}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="axis">
+                  <Orbit size={13} />
+                  {s?.goal
+                    ? 'Alignment target'
                     : !s?.arm
                       ? 'Reference'
                       : 'SO-101'}
-              </div>
-              {pred && (
-                <button className="compare" onClick={() => trace(!showPath)}>
-                  {showPath ? 'Show current' : 'Show prediction'}
-                </button>
+                </div>
               )}
             </div>
-            {pred && showPath && (
+            {active && playback && (
               <div className="scrub">
                 <button
                   className="icon"
-                  aria-label={playing ? 'Pause preview' : 'Play preview'}
+                  aria-label={playLabel}
+                  title={playLabel}
                   onClick={() => play(!playing)}
                 >
-                  {playing ? <Pause /> : <Play />}
+                  {playing ? (
+                    <Pause />
+                  ) : fraction === 1 ? (
+                    <RotateCcw />
+                  ) : (
+                    <Play />
+                  )}
                 </button>
                 <input
                   type="range"
@@ -678,9 +748,19 @@ function App() {
                   }}
                 />
                 <span>
-                  {Math.round(fraction * pred.frames.length)} /{' '}
-                  {pred.frames.length}
+                  {track === 'taught'
+                    ? clock(seconds * fraction) + ' / ' + clock(seconds)
+                    : playback.index + ' / ' + active.frames.length}
                 </span>
+                <button
+                  className="icon loop"
+                  aria-label="Loop preview"
+                  title="Loop preview"
+                  aria-pressed={loop}
+                  onClick={() => setLoop(!loop)}
+                >
+                  <Repeat />
+                </button>
               </div>
             )}
           </section>
@@ -747,22 +827,43 @@ function App() {
                             s.ports.slice(1).join(' and ') +
                             '.'
                           : 'Start setup to connect the arm and check both objects.'
-                  : phase === 'preview'
-                    ? risky
-                      ? String(risky) +
-                        ' poses out of reach. Held at last reachable pose.'
-                      : (s.liveQuery ? 'Current scene' : 'Starting scene') +
-                        ' · ' +
-                        pred?.frames.length +
-                        ' predicted poses · preview only'
-                    : phase === 'teaching'
-                      ? String(s.samples) +
-                        ' observations · ' +
-                        clock(s.elapsed) +
-                        (hand
-                          ? ' · Motors relaxed. Keep supporting the arm.'
-                          : '')
-                      : s.message}
+                  : phase === 'processing' && s.previewId
+                    ? 'Simulating on the twin · model call ' +
+                      (s.queryNumber || 1) +
+                      ' of up to ' +
+                      s.queryLimit
+                    : phase === 'preview'
+                      ? track === 'taught'
+                        ? s.samples +
+                          ' observations · ' +
+                          clock(s.elapsed) +
+                          (simulation
+                            ? ' · Simulated example'
+                            : ' · Your demonstration')
+                        : track === 'current'
+                          ? 'Current scene · switch to Policy to watch the prediction.'
+                          : pred
+                            ? (pred.queries
+                                ? s.liveQuery && !simulation
+                                  ? 'Live start · '
+                                  : 'Simulated · '
+                                : '') +
+                              outcome(pred) +
+                              (pred.queries
+                                ? ' · ' + pred.queries + ' model calls'
+                                : '') +
+                              (risky ? ' · ' + risky + ' held' : '')
+                            : previewError
+                              ? 'Could not load this timeline. Choose Reload preview.'
+                              : 'Loading prediction…'
+                      : phase === 'teaching'
+                        ? String(s.samples) +
+                          ' observations · ' +
+                          clock(s.elapsed) +
+                          (hand
+                            ? ' · Motors relaxed. Keep supporting the arm.'
+                            : '')
+                        : s.message}
             </p>
             {release && (
               <label className="supportCheck">
@@ -820,11 +921,20 @@ function App() {
               </button>
               {phase === 'preview' && (
                 <button
-                  title="Predict again using the current scene"
+                  title="Predict again from the original starting scene"
+                  className="again"
+                  onClick={() => send('preview')}
+                >
+                  <RotateCcw /> Retry
+                </button>
+              )}
+              {phase === 'preview' && !simulation && (
+                <button
+                  title="Predict from the latest arm and object positions"
                   className="again"
                   onClick={() => send('live')}
                 >
-                  <RotateCcw /> Retry
+                  Use live
                 </button>
               )}
               {(phase === 'error' || phase === 'stopped') &&
@@ -1086,10 +1196,16 @@ function App() {
                     <p>
                       Move the block with the wearable. Use joystick Y to open
                       and close the gripper. Click once to finish. The preview
-                      shows only the next predicted movement.
+                      runs on the digital twin.
                     </p>
                   </>
                 )}
+                <p>
+                  Taught shows the demonstration. Policy simulates successive
+                  predictions on the twin and estimates when the part moves with
+                  the gripper. Current shows the latest pose. Preview controls
+                  never move the real arm.
+                </p>
                 <p className="warn">
                   <AlertCircle /> Hold the joystick for 0.7 seconds, press Esc
                   or click Stop to pause. Keep hardware power cutoff within

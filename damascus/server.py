@@ -11,6 +11,8 @@ import time
 from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Response, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import uvicorn
@@ -18,6 +20,7 @@ import uvicorn
 from .camera import marker_svg
 from .policy import BASE, Policy
 from .rig import Rig
+from .rollout import teaching
 from .session import Session, MOTION
 from .voice import Speaker
 
@@ -95,6 +98,22 @@ def app_for(simulate=False):
             "wearable": bool(s.rig and s.rig.fresh),
         }
 
+    @app.get("/api/preview/{preview_id}/{track}")
+    async def preview(preview_id: str, track: str):
+        # Large timelines are immutable per ID. Keep them off the control channel.
+        s = app.state.session
+        if s.preview_id != preview_id or s.phase not in ("processing", "preview"):
+            raise HTTPException(404)
+        samples, simulated, prediction = list(s.samples), s.sim, s.prediction
+        if track != "taught" and (track != "policy" or prediction is None):
+            raise HTTPException(404)
+
+        def encode():
+            data = teaching(samples, simulated) if track == "taught" else prediction
+            return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+        return await run_in_threadpool(encode)
+
     @app.get("/api/marker.svg")
     async def marker():
         return Response(marker_svg(), media_type="image/svg+xml")
@@ -153,7 +172,7 @@ def app_for(simulate=False):
 
         async def publish():
             while True:
-                await sock.send_json(s.view())
+                await sock.send_json(s.view(include_preview=False))
                 await asyncio.sleep(0.075)
 
         sender = asyncio.create_task(publish())

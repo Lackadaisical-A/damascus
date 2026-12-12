@@ -13,6 +13,7 @@ import {
 
 type Props = {
   twin?: boolean
+  reviewing?: boolean
   floor?: number
   workspace?: Workspace
   pose?: number[]
@@ -23,6 +24,7 @@ type Props = {
   mode?: Mode
   reset: number
   prediction?: Preview | null
+  cursor?: number
   points?: number[][] | null
 }
 const V = T.Vector3
@@ -121,18 +123,23 @@ export default function Scene(props: Props) {
     const observer = new ResizeObserver(resize)
     observer.observe(el)
     resize()
-    let reset = -1
+    let reset = -1,
+      reviewing = !!props.reviewing
     function home() {
       controls.target.set(0.125, -0.018, (twin ? 0.139 : 0.092) + tableZ * 0.49)
       const scale = 1 + Math.abs(tableZ) * 1.68
       camera.position
         .copy(controls.target)
         .add(
-          (twin
-            ? new V(0.19, -0.69, 0.224)
-            : tableZ < -0.03
-              ? new V(-0.035, -0.664, 0.42)
-              : new V(-0.035, -0.59, 0.55)
+          (reviewing
+            ? twin
+              ? new V(0.584, -0.361, 0.343)
+              : new V(0.464, -0.39, 0.486)
+            : twin
+              ? new V(0.19, -0.69, 0.224)
+              : tableZ < -0.03
+                ? new V(-0.035, -0.664, 0.42)
+                : new V(-0.035, -0.59, 0.55)
           ).multiplyScalar(scale),
         )
       controls.update()
@@ -402,9 +409,21 @@ export default function Scene(props: Props) {
     })
     const trace = new T.Group()
     scene.add(trace)
+    let traceSource: Preview | null | undefined
     let stamp = '',
-      pathKey = '',
       raf = 0
+    const cursor = new T.Mesh(
+      new T.SphereGeometry(0.0055, 12, 10),
+      new T.MeshBasicMaterial({
+        color: 0xffffff,
+        depthTest: false,
+        transparent: true,
+        fog: false,
+      }),
+    )
+    cursor.visible = false
+    cursor.renderOrder = 4
+    scene.add(cursor)
     const clearTrace = () => {
       while (trace.children.length) {
         const node = trace.children[0] as T.Line
@@ -416,8 +435,11 @@ export default function Scene(props: Props) {
     function tick() {
       raf = requestAnimationFrame(tick)
       const p = current.current
-      if (p.reset !== reset) {
+      if (p.reset !== reset || reviewing !== !!p.reviewing) {
         reset = p.reset
+        reviewing = !!p.reviewing
+        for (const cloud of clouds)
+          cloud.material.size = reviewing ? 0.007 : 0.004
         home()
       }
       const key = JSON.stringify([
@@ -428,9 +450,9 @@ export default function Scene(props: Props) {
         p.tray,
         p.mode,
         p.points,
-        p.prediction?.frames[0]?.xyz,
+        p.cursor,
       ])
-      if (key === stamp && !dirty) return
+      if (key === stamp && !dirty && traceSource === p.prediction) return
       stamp = key
       dirty = false
       if (robot) setRobotPose(robot, p.goal || p.pose || START)
@@ -445,51 +467,70 @@ export default function Scene(props: Props) {
       })
       if (block && tray) {
         block.position.fromArray(p.block ?? [0.159, -0.069, 0.019])
-        block.rotation.z = p.blockYaw ?? 0
+        if (p.block?.length === 7) block.quaternion.fromArray(p.block, 3)
+        else block.rotation.set(0, 0, p.blockYaw ?? 0)
         tray.position.set(p.tray?.[0] ?? 0.166, p.tray?.[1] ?? 0.086, tableZ)
         parts.forEach(([obj, material]) => {
           obj.material = p.mode === 'mask' ? mask : material
         })
         scene.overrideMaterial = p.mode === 'depth' ? depthMaterial : null
       }
-      if (twin && p.prediction) {
-        const k = JSON.stringify(p.prediction.frames)
-        if (k !== pathKey) {
-          clearTrace()
-          pathKey = k
-          const vertices = p.prediction.frames.map((f) =>
-            new V().fromArray(f.xyz),
-          )
+      if (twin && traceSource !== p.prediction) {
+        clearTrace()
+        traceSource = p.prediction
+        if (traceSource) {
+          const { frames, origin } = traceSource
+          const taught = frames[0]?.time !== undefined
+          const color = taught ? 0xd6a6ff : 0x84ffe5
+          const vertices = frames.map((f) => new V().fromArray(f.xyz))
           const path = new T.Line(
-            new T.BufferGeometry().setFromPoints(vertices),
+            new T.BufferGeometry().setFromPoints(
+              origin ? [new V().fromArray(origin), ...vertices] : vertices,
+            ),
             new T.LineBasicMaterial({
-              color: 0x8fffe9,
+              color,
               fog: false,
               transparent: true,
-              opacity: 0.85,
+              opacity: 0.8,
               depthTest: false,
             }),
           )
           path.renderOrder = 2
           trace.add(path)
-          vertices.forEach((v, i) => {
-            const dot = new T.Mesh(
-              new T.SphereGeometry(0.0038),
-              new T.MeshBasicMaterial({
-                color: p.prediction!.frames[i].reachable ? 0x84ffe5 : 0xff7547,
-                fog: false,
-                transparent: true,
-                depthTest: false,
-              }),
-            )
-            dot.renderOrder = 3
-            dot.position.copy(v)
-            trace.add(dot)
-          })
+          const geometry = new T.BufferGeometry().setFromPoints(vertices)
+          geometry.setAttribute(
+            'color',
+            new T.Float32BufferAttribute(
+              frames.flatMap((f) =>
+                new T.Color(
+                  f.reachable === false || f.estimated ? 0xff7547 : color,
+                ).toArray(),
+              ),
+              3,
+            ),
+          )
+          const dots = new T.Points(
+            geometry,
+            new T.PointsMaterial({
+              vertexColors: true,
+              size: taught ? 0.006 : 0.009,
+              transparent: true,
+              depthTest: false,
+              fog: false,
+            }),
+          )
+          dots.renderOrder = 3
+          trace.add(dots)
         }
-      } else if (pathKey) {
-        clearTrace()
-        pathKey = ''
+      }
+      const selected = p.prediction?.frames[(p.cursor ?? 0) - 1]
+      const position = selected?.xyz ?? p.prediction?.origin
+      cursor.visible = !!position
+      if (position) {
+        cursor.position.fromArray(position)
+        cursor.material.color.setHex(
+          selected?.reachable === false ? 0xff7547 : 0xffffff,
+        )
       }
       renderer.render(scene, camera)
     }

@@ -39,10 +39,8 @@ def load():
     return model
 
 
-def predict(model, data):
-    import torch
+def condition(data):
     from instant_policy import sample_to_cond_demo
-    from utils import subsample_pcd, transform_pcd
 
     poses, clouds, grips = data["poses"], data["clouds"], data["grips"]
     if not (10 <= len(poses) == len(clouds) == len(grips) <= 1200):
@@ -55,6 +53,17 @@ def predict(model, data):
     demo = sample_to_cond_demo(sample, 10)
     if len(demo["obs"]) != 10:
         raise ValueError("Could not extract ten waypoints")
+    return demo
+
+
+def predict(model, data, demo):
+    import torch
+    from utils import subsample_pcd, transform_pcd
+
+    if demo is None:
+        raise ValueError("Missing demonstration")
+    if not all(np.isfinite(data[k]).all() for k in ("start", "scene", "open")):
+        raise ValueError("Non-finite scene")
     start = data["start"]
     obs = transform_pcd(subsample_pcd(data["scene"]), np.linalg.inv(start))
     live = dict(obs=[obs], grips=[int(data["open"])], T_w_es=[start])
@@ -98,7 +107,8 @@ if __name__ == "__main__":
     if "--check" in sys.argv:
         import torch
 
-        out = predict(model, fixture())
+        data = fixture()
+        out = predict(model, data, condition(data))
         print(
             "Instant Policy OK",
             torch.cuda.get_device_name(),
@@ -109,15 +119,25 @@ if __name__ == "__main__":
         )
     else:
         emit(dict(ready=True))
+        # One serialized rollout per client. Reuse the ten context waypoints
+        # between queries, then discard them on a zero-length message.
+        demo = None
         while size := sys.stdin.buffer.readline():
             try:
                 length = int(size)
+                if length == 0:
+                    demo = None
+                    continue
                 if not 0 < length < 100_000_000:
                     break
                 with np.load(
                     io.BytesIO(sys.stdin.buffer.read(length)), allow_pickle=False
                 ) as data:
-                    emit(predict(model, dict(data)))
+                    if "poses" in data:
+                        demo = None
+                        demo = condition(data)
+                    emit(predict(model, data, demo))
             except Exception as exc:
+                demo = None
                 traceback.print_exc()
                 emit(dict(error=str(exc) or type(exc).__name__))

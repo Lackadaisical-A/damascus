@@ -1,3 +1,5 @@
+import { Quaternion } from 'three'
+
 export const JOINTS = [
   'shoulder_pan',
   'shoulder_lift',
@@ -60,18 +62,35 @@ export function modeShortcut(
     e.key.toLowerCase() === 'm'
   )
 }
-export type Preview = {
+type Geometry = {
   points?: number[][] | null
+  cube?: number[]
+}
+export type PreviewFrame = Geometry & {
+  pose: number[]
+  xyz: number[]
+  reachable?: boolean
+  mm?: number
+  degrees?: number
+  opened?: boolean
+  holding?: boolean
+  estimated?: boolean
+  time?: number
+  query?: number
+}
+export type Preview = Geometry & {
   start: number[]
-  frames: {
-    pose: number[]
-    xyz: number[]
-    reachable: boolean
-    mm: number
-    degrees: number
-  }[]
+  origin?: number[]
+  frames: PreviewFrame[]
+  reason?: string
+  queries?: number
+  picked?: boolean
 }
 export type Snapshot = {
+  previewId?: string | null
+  queryNumber?: number
+  queryLimit?: number
+
   method: 'paul' | 'hand'
   tracking: 'visible' | 'partial' | 'covered' | 'missing' | ''
   covered: number
@@ -170,11 +189,83 @@ export function targetHint(s: Snapshot) {
     : 'Now select the block.'
 }
 export const START = [30, -25, 17, 60, 0, 72]
-export function samplePreview(prediction: Preview, fraction: number) {
-  const index = Math.min(1, Math.max(0, fraction)) * prediction.frames.length
-  const i = Math.min(prediction.frames.length - 1, Math.floor(index))
-  const a = i === 0 ? prediction.start : prediction.frames[i - 1].pose
-  return prediction.frames[i].pose.map(
-    (v, j) => a[j] + (v - a[j]) * (index - i),
+
+// The measured track has uneven timestamps. Predictions are ordered waypoints
+// without timing, so their display speed is illustrative.
+export function duration(p: Preview) {
+  return (
+    p.frames.at(-1)?.time ??
+    (p.queries ? Math.max(2, p.frames.length * 0.125) : 3.9)
   )
+}
+
+export function sampleScene(p: Preview, fraction: number) {
+  const frames = p.frames,
+    f = Math.min(1, Math.max(0, fraction))
+  let i = Math.min(frames.length - 1, Math.floor(f * frames.length))
+  let blend = f * frames.length - i
+  if (frames.at(-1)?.time !== undefined) {
+    const seconds = duration(p) * f
+    i = frames.findIndex((frame) => frame.time! >= seconds)
+    if (i < 0) i = frames.length - 1
+    const prev = frames[i - 1]?.time ?? 0
+    blend = (seconds - prev) / Math.max(1e-9, frames[i].time! - prev)
+  }
+  const current = frames[i],
+    previous = frames[i - 1]
+  const index = i + Math.round(blend)
+  const nearest = frames[index - 1]
+  const before = previous?.pose ?? p.start
+  const lerp = (a: number[], b: number[]) =>
+    b.map((v, j) => a[j] + blend * (v - a[j]))
+  const a = previous?.cube ?? p.cube,
+    b = current.cube
+  const cube =
+    a && b
+      ? [
+          ...lerp(a.slice(0, 3), b.slice(0, 3)),
+          ...new Quaternion()
+            .fromArray(a, 3)
+            .slerp(new Quaternion().fromArray(b, 3), blend)
+            .toArray(),
+        ]
+      : undefined
+  // Only the simulated and predicted points keep vertex correspondence.
+  let points = nearest?.points ?? p.points
+  const from = previous?.points ?? p.points
+  if ((p.queries || cube) && from && current.points) {
+    points = [lerp(from[0], current.points[0]), from[1]]
+  }
+  return {
+    pose: lerp(before, current.pose),
+    points,
+    cube,
+    index,
+    frame: nearest,
+  }
+}
+
+export function samplePreview(p: Preview, fraction: number) {
+  return sampleScene(p, fraction).pose
+}
+
+export function outcome(p: Preview) {
+  switch (p.reason) {
+    case 'over_tray':
+      return 'Released over the tray'
+    case 'released':
+      return 'Released outside the tray'
+    case 'unreachable':
+      return 'Stopped at the arm’s reach limit'
+    case 'table':
+      return 'Stopped at the tabletop'
+    case 'stalled':
+      return 'Stopped after four predictions with little movement'
+    case 'limit':
+      return p.picked
+        ? 'Still holding the part at the step limit'
+        : 'No pickup before the step limit'
+    default:
+      return 'First prediction only · longer previews need the updated controller'
+  }
 }

@@ -159,24 +159,50 @@ class Policy:
             )
             self.replies.put({"error": self.message})
 
-    def infer(self, samples, current):
+    def _query(self, fields):
+        data = io.BytesIO()
+        np.savez(data, **fields)
+        buf = data.getbuffer()
+        self.proc.stdin.write(f"{len(buf)}\n".encode())
+        self.proc.stdin.write(buf)
+        self.proc.stdin.flush()
+        try:
+            result = self.replies.get(timeout=45)
+        except queue.Empty:
+            self.close()
+            raise TimeoutError("Prediction timed out. Restart Damascus.") from None
+        if "error" in result:
+            raise ValueError(result["error"])
+        return result
+
+    def infer(self, samples, current, *, simulated, floor, cancel=None, progress=None):
+        from .rollout import rollout
+
         with self.lock:
             if not self.ready:
                 raise ValueError(self.message)
-            data = io.BytesIO()
-            np.savez(data, **batch(samples, current))
-            buf = data.getbuffer()
-            self.proc.stdin.write(f"{len(buf)}\n".encode())
-            self.proc.stdin.write(buf)
-            self.proc.stdin.flush()
+            fields = batch(samples, current)
+
+            def query(start, scene, opened):
+                fields.update(start=start, scene=scene, open=int(opened))
+                result = self._query(fields)
+                fields.clear()  # Further queries only need the new observation.
+                return result
+
             try:
-                result = self.replies.get(timeout=45)
-            except queue.Empty:
-                self.close()
-                raise TimeoutError("Prediction timed out. Restart Damascus.") from None
-            if "error" in result:
-                raise ValueError(result["error"])
-            return preview(current.pose, result)
+                return rollout(
+                    samples,
+                    current,
+                    query,
+                    simulated=simulated,
+                    floor=floor,
+                    cancel=cancel,
+                    progress=progress,
+                )
+            finally:
+                if self.ready:
+                    self.proc.stdin.write(b"0\n")
+                    self.proc.stdin.flush()
 
     def close(self):
         self.closed = True
