@@ -4,7 +4,8 @@ param([switch]$Simulate,[switch]$NoBrowser,[switch]$Quiet,[int]$Port=0,
 $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
-    if (!$Port) { $Port=if($Simulate){8767}else{8765} }
+    $paired = !$Port
+    if ($paired) { $Port=if($Simulate){8767}else{8765} }
     if (!(Test-Path .venv\Scripts\python.exe) -or !(Test-Path frontend\dist\index.html)) { & .\setup.ps1 }
     if ($RobotPort) { $env:ROBOT_PORT=$RobotPort }
     if ($WroomPort) { $env:WROOM_PORT=$WroomPort }
@@ -12,13 +13,14 @@ try {
     $url="http://127.0.0.1:$Port"
     $mode=if($Simulate){"simulation"}else{"hardware"}
     $serverArgs=@("-m","damascus.server","--port",$Port)
+    if ($paired) { $serverArgs+="--paired" }
     if ($Simulate) { $serverArgs+="--simulate" }
     if ($Quiet) { $serverArgs+="--quiet" }
     $existing=$null
     try { $existing=Invoke-RestMethod -Uri "$url/api/status" -TimeoutSec 1 } catch {}
     if ($existing) {
-        if ($existing.mode -ne $mode) { throw "Port $Port is already in use." }
-        Write-Host "Already running at $url"
+        if ($existing.app -ne "damascus") { throw "Port $Port is already in use." }
+        Write-Host "Already running in $($existing.mode) mode at $url. Use Sim / Real on the page to change modes."
         if (!$NoBrowser) { Start-Process $url }
         return
     }

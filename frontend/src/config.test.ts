@@ -1,6 +1,31 @@
 import { expect, it } from 'vitest'
-import { samplePreview } from './config'
+import { modeShortcut, samplePreview } from './config'
 import { jointAngles, MODEL_JOINTS } from './robot/so101'
+
+it('only switches with a single unmodified M outside text fields and dialogs', () => {
+  const key = {
+    key: 'm',
+    repeat: false,
+    isComposing: false,
+    shiftKey: false,
+    altKey: false,
+    metaKey: false,
+    ctrlKey: false,
+  }
+  expect(modeShortcut(key, false)).toBe(true)
+  expect(modeShortcut(key, true)).toBe(false)
+  expect(modeShortcut({ ...key, key: 'x' }, false)).toBe(false)
+  for (const flag of [
+    'repeat',
+    'isComposing',
+    'shiftKey',
+    'altKey',
+    'metaKey',
+    'ctrlKey',
+  ]) {
+    expect(modeShortcut({ ...key, [flag]: true }, false)).toBe(false)
+  }
+})
 
 it('interpolates between the observed stance and each policy pose', () => {
   const frame = (n: number) => ({

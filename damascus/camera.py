@@ -1,19 +1,17 @@
 """A single Orbbec owner. Only the local operator can view the RGB-D feed."""
 
 from dataclasses import dataclass
-import os
 import threading
 import time
 
 import cv2
 import numpy as np
+from .workspace import PIVOT_X, Workspace
+from .plane import Tracker, refine_plane
 
 DICT = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
 DETECT = cv2.aruco.ArucoDetector(DICT)
 SIZE = 0.080
-# The SO-101 shoulder_pan axis and underside of the stock base, in base_link.
-PIVOT_X = 0.0388353
-TABLE_Z = -0.0024
 
 
 def marker_svg():
@@ -25,9 +23,9 @@ def marker_svg():
     return f'<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="80mm" viewBox="0 0 6 6" shape-rendering="crispEdges"><rect width="6" height="6" fill="white"/>{cells}</svg>'
 
 
-def register(bgr, k, depth):
+def register(bgr, k, depth, workspace=None):
     corners, ids, _ = DETECT.detectMarkers(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
-    if ids is None or 0 not in ids:
+    if ids is None or np.count_nonzero(ids == 0) != 1:
         return None
     image = corners[list(ids.flat).index(0)][0].astype("d")
     square = np.array([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]], dtype="d") * (
@@ -49,16 +47,11 @@ def register(bgr, k, depth):
     ):
         return None
     # Known marker pose in base coordinates, with +X to the right, +Y to the printed top.
-    offset = np.array(
-        [
-            float(os.getenv("MARKER_" + axis, default))
-            for axis, default in zip("XYZ", [PIVOT_X, -0.15, TABLE_Z])
-        ]
-    )
+    offset = np.array((workspace or Workspace.from_env()).origin)
     transform = np.eye(4)
     transform[:3, :3] = cv2.Rodrigues(r)[0].T
     transform[:3, 3] = offset - transform[:3, :3] @ t[:, 0]
-    if transform[2, 3] <= 0.10:
+    if transform[2, 3] <= offset[2] + 0.1:
         return None
     return transform
 
@@ -97,7 +90,8 @@ def draw_reference(image, k, transform):
     )
 
 
-def segment(image, depth, k, transform, hues):
+def segment(image, depth, k, transform, hues, workspace=None):
+    surface = (workspace or Workspace.from_env()).z
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     h, s, v = cv2.split(hsv)
     overlay = cv2.convertScaleAbs(image, alpha=0.30)
@@ -129,8 +123,8 @@ def segment(image, depth, k, transform, hues):
             if transform is not None:
                 points = points @ transform[:3, :3].T + transform[:3, 3]
                 good = (
-                    (points[:, 2] > 0.002)
-                    & (points[:, 2] < 0.42)
+                    (points[:, 2] > surface + 0.004)
+                    & (points[:, 2] < max(0.42, surface + 0.42))
                     & (np.linalg.norm(points[:, :2], axis=1) < 0.50)
                 )
                 if good.sum() < 50:
@@ -170,19 +164,35 @@ class Frame:
     images: dict
     color: np.ndarray
     calibrated: bool
+    alignment: str = ""
+    rms: float | None = None
+    generation: int = 0
+    angle: float | None = None
+    reach: list | None = None
 
 
 class Camera:
     def __init__(self):
+        self.request = (0, Workspace.from_env())
         self.error = "Connecting to Gemini 2"
         self.frame = None
         self.close_event = threading.Event()
         self.hues = (13, 93)
         self.thread = threading.Thread(target=self.run, name="Orbbec", daemon=True)
 
+    def configure(self, workspace):
+        self.request = (self.request[0] + 1, workspace)
+        self.frame = None
+
     def current(self):
         f = self.frame
-        return f if f and time.perf_counter() - f.stamp < 0.5 else None
+        return (
+            f
+            if f
+            and f.generation == self.request[0]
+            and time.perf_counter() - f.stamp < 0.5
+            else None
+        )
 
     def pick(self, target, x, y):
         f = self.current()
@@ -239,8 +249,10 @@ class Camera:
         align = ob.AlignFilter(align_to_stream=ob.OBStreamType.COLOR_STREAM)
         pipe.enable_frame_sync()
         pipe.start(cfg)
-        transform = None
-        seen = -10.0
+        generation = -1
+        tracker = Tracker()
+        reach = None
+        last_reach = -10.0
         checked = 0.0
         try:
             last = time.perf_counter()
@@ -280,23 +292,34 @@ class Camera:
                     [[intr.fx, 0, intr.cx], [0, intr.fy, intr.cy], [0, 0, 1.0]]
                 )
                 last = received
+                seq, workspace = self.request
+                if seq != generation:
+                    generation = seq
+                    tracker = Tracker()
+                    checked = -10
+                    last_reach = -10.0
                 if last - checked > 0.25:
-                    candidate = register(bgr, k, depth)
                     checked = last
-                    if candidate is not None:
-                        if transform is None:
-                            transform = candidate
-                        elif (
-                            np.linalg.norm(candidate[:3, 3] - transform[:3, 3]) > 0.035
-                            or np.linalg.norm(candidate[:3, :3] - transform[:3, :3])
-                            > 0.12
-                        ):
-                            transform = None
-                        if transform is not None:
-                            seen = last
-                    if last - seen > 1.5:
-                        transform = None
-                mask, cloud, labels = segment(bgr, depth, k, transform, self.hues)
+                    marker = register(bgr, k, depth, workspace)
+                    if marker is None:
+                        tracker.update(last)
+                    else:
+                        try:
+                            pose, rms = refine_plane(marker, depth, k, workspace)
+                            tracker.update(last, pose, rms)
+                        except ValueError as exc:
+                            tracker.update(last, reason=str(exc))
+                transform = tracker.pose
+                mask, cloud, labels = segment(
+                    bgr, depth, k, transform, self.hues, workspace
+                )
+                if cloud is None:
+                    reach = None
+                elif last - last_reach > 0.8:
+                    from .simulation import reachability
+
+                    reach = reachability(cloud)
+                    last_reach = last
                 if transform is not None:
                     draw_reference(mask, k, transform)
                 colored = cv2.applyColorMap(
@@ -309,7 +332,22 @@ class Camera:
                     for key, image in (("rgb", bgr), ("depth", colored), ("mask", mask))
                 }
                 self.frame = Frame(
-                    last, cloud, labels, imgs, bgr, transform is not None
+                    last,
+                    cloud,
+                    labels,
+                    imgs,
+                    bgr,
+                    transform is not None,
+                    tracker.message,
+                    tracker.rms,
+                    generation,
+                    round(
+                        float(np.rad2deg(np.arccos(np.clip(-transform[2, 2], -1, 1)))),
+                        1,
+                    )
+                    if transform is not None
+                    else None,
+                    reach,
                 )
                 self.error = ""
         finally:

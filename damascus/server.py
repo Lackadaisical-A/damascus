@@ -5,6 +5,7 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 import logging
 import os
+import socket
 import time
 
 from dotenv import load_dotenv
@@ -67,9 +68,15 @@ def app_for(simulate=False):
     async def status():
         s = app.state.session
         return {
+            "app": "damascus",
             "mode": "simulation" if s.sim else "hardware",
             "phase": s.phase,
             "policy": s.policy.ready,
+            "camera": bool(s.rig and s.rig.frame),
+            "registered": bool(s.rig and s.rig.frame and s.rig.frame.calibrated),
+            "height": s.workspace.height,
+            "arm": bool(s.rig and s.rig.online),
+            "wearable": bool(s.rig and s.rig.fresh),
         }
 
     @app.get("/api/marker.svg")
@@ -90,7 +97,7 @@ def app_for(simulate=False):
 
         async def frames():
             last = None
-            while True:
+            while app.state.session.rig is rig:
                 f = rig.camera.current()
                 if f and f.stamp != last:
                     last = f.stamp
@@ -135,6 +142,8 @@ def app_for(simulate=False):
                 elif action == "stop":
                     s.command("stop")
                 elif msg.get("revision") == s.revision and action in (
+                    "mode",
+                    "workspace",
                     "voice",
                     "confirm",
                     "prepare",
@@ -150,7 +159,16 @@ def app_for(simulate=False):
                         **{
                             k: v
                             for k, v in msg.items()
-                            if k in ("text", "target", "x", "y")
+                            if k
+                            in (
+                                "text",
+                                "target",
+                                "x",
+                                "y",
+                                "height",
+                                "forward",
+                                "right",
+                            )
                         },
                     )
         except (WebSocketDisconnect, ValueError):
@@ -169,11 +187,12 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--simulate", action="store_true")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--paired", action="store_true")
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
     if args.quiet:
         os.environ["PAUL_SPEECH"] = "0"
-    uvicorn.run(
+    config = uvicorn.Config(
         app_for(args.simulate),
         host="127.0.0.1",
         port=args.port,
@@ -181,3 +200,11 @@ if __name__ == "__main__":
         access_log=False,
         ws="websockets-sansio",
     )
+    if args.paired:
+        # Retain both local bookmarks with one session, camera owner and GPU process.
+        with socket.socket() as first, socket.socket() as second:
+            first.bind(("127.0.0.1", 8765))
+            second.bind(("127.0.0.1", 8767))
+            uvicorn.Server(config).run(sockets=[first, second])
+    else:
+        uvicorn.Server(config).run()

@@ -33,7 +33,14 @@ import {
   Radio,
 } from 'lucide-react'
 import Scene from './Scene'
-import { type Snapshot, type Mode, samplePreview, START } from './config'
+import {
+  type Snapshot,
+  type Mode,
+  samplePreview,
+  START,
+  modeShortcut,
+} from './config'
+import Calibration from './Calibration'
 import './styles.css'
 
 const stages = ['Setup', 'Calibrate', 'Teach', 'Preview']
@@ -48,6 +55,7 @@ const stageOf: Record<string, number> = {
   preview: 3,
 }
 const phaseName: Record<string, string> = {
+  switching: 'Switching modes',
   idle: 'Ready to teach',
   preparing: 'Checking devices',
   ready: 'Ready to calibrate',
@@ -146,8 +154,22 @@ function App() {
   const waiting = !online || !s
   const main = actions[phase]
   const isVoice = !!s?.voice
+  const canRetryArm =
+    !simulation && phase === 'preparing' && !s?.arm && !isVoice
   const pred = s?.prediction
   const [showPath, trace] = useState(true)
+  const canChange = !!s?.changeable && online
+  const changeMode = (target: 'simulation' | 'hardware') => {
+    if (canChange && target !== s?.mode) send('mode', { target })
+  }
+  useEffect(() => {
+    choose('')
+    open('')
+    zoom('')
+    setView('rgb')
+    type('')
+    home((value) => value + 1)
+  }, [s?.mode])
   const end = () => {
     send('stop')
     open('')
@@ -160,7 +182,15 @@ function App() {
         e.preventDefault()
         end()
       }
-      if (e.key === '/' && document.activeElement !== input.current) {
+      const editing =
+        !!dialog ||
+        (e.target instanceof HTMLElement &&
+          !!e.target.closest('input,textarea,select,[contenteditable]'))
+      if (modeShortcut(e, editing || !!pick)) {
+        e.preventDefault()
+        changeMode(simulation ? 'hardware' : 'simulation')
+      }
+      if (e.key === '/' && !editing) {
         e.preventDefault()
         input.current?.focus()
       }
@@ -209,7 +239,12 @@ function App() {
           ? 'Orbbec · 1280 × 720'
           : s?.cameraError,
     },
-    { name: 'SO-ARM101', status: s?.arm, icon: Move3D, info: s?.armStatus },
+    {
+      name: 'SO-ARM101',
+      status: s?.arm,
+      icon: Move3D,
+      info: s && !simulation ? s.ports[0] + ' · ' + s.armStatus : s?.armStatus,
+    },
     {
       name: 'PAUL IMU',
       status: s?.wearable,
@@ -226,10 +261,11 @@ function App() {
   const maximize = (which: string) => (
     <button
       className="icon"
-      aria-label={expanded ? 'Collapse' : 'Expand ' + which}
-      onClick={() => zoom(expanded ? '' : which)}
+      aria-label={(expand === which ? 'Collapse ' : 'Expand ') + which}
+      aria-expanded={expand === which}
+      onClick={() => zoom(expand === which ? '' : which)}
     >
-      {expanded ? <Minimize2 /> : <Maximize2 />}
+      {expand === which ? <Minimize2 /> : <Maximize2 />}
     </button>
   )
   const assistantText = waiting
@@ -250,13 +286,36 @@ function App() {
           <span className="studio">PAUL Studio</span>
         </div>
         <div className="flex items-center tools">
-          <button
-            className={'mode ' + (!online ? 'down' : '')}
-            onClick={() => open('devices')}
+          <div
+            className="modeSwitch"
+            role="group"
+            aria-label="Controller mode"
+            aria-keyshortcuts="m"
+            title={
+              canChange
+                ? 'Switch mode (M) · Clears the current take'
+                : 'Stop the session before switching modes'
+            }
           >
-            <span className="dot" />
-            {waiting ? 'Connecting' : simulation ? 'Simulation' : 'Hardware'}
-          </button>
+            <button
+              aria-label="Simulation"
+              aria-pressed={online && simulation}
+              disabled={!canChange}
+              onClick={() => changeMode('simulation')}
+            >
+              Sim
+            </button>
+            <button
+              aria-label="Real hardware"
+              aria-pressed={online && !simulation}
+              disabled={!canChange}
+              onClick={() => changeMode('hardware')}
+            >
+              <i className="dot" />
+              Real
+            </button>
+            <kbd>M</kbd>
+          </div>
           <button
             className="icon sound"
             aria-label={s?.sound ? 'Mute voice' : 'Enable voice'}
@@ -301,6 +360,7 @@ function App() {
         </div>
         <div className="desk">
           <section
+            inert={!!dialog || expand === 'arm'}
             className={
               'panel workspace ' + (expand === 'camera' ? 'large' : '')
             }
@@ -331,14 +391,17 @@ function App() {
             <div className="picture">
               {simulation ? (
                 <Scene
+                  floor={s.floor}
+                  workspace={s.workspace}
                   pose={s.pose}
                   block={s.block}
                   tray={s.tray}
                   reset={0}
                   mode={view}
                 />
-              ) : s?.camera ? (
+              ) : online && s?.camera ? (
                 <img
+                  key={view}
                   src={'/api/view/' + view}
                   onClick={cameraClick}
                   alt="Local Orbbec tabletop feed"
@@ -361,7 +424,7 @@ function App() {
                   ? 'TEACHING'
                   : simulation
                     ? 'SIMULATED'
-                    : s?.camera
+                    : online && s?.camera
                       ? 'LIVE'
                       : 'OFFLINE'}
               </div>
@@ -379,9 +442,38 @@ function App() {
                   <Camera size={14} />
                   {simulation ? 'Virtual camera' : 'Orbbec Gemini 2'}
                 </span>
-                <span>{simulation ? 'SO-101 scene' : '1280 × 720'}</span>
+                <span>
+                  {simulation
+                    ? s.floor === 0 && s.workspace.height !== 0
+                      ? 'Flat fixture'
+                      : s.workspace.height
+                        ? s.workspace.height + ' mm drop'
+                        : 'SO-101 scene'
+                    : '1280 × 720'}
+                </span>
               </div>
             </div>
+            {s && !simulation && (
+              <div className="alignmentStrip">
+                <i
+                  className={
+                    'dot ' + (online && s.registered ? 'green' : 'pendingDot')
+                  }
+                />
+                <span>{s.workspace.height} mm drop</span>
+                <span className="alignmentNote" role="status">
+                  {waiting
+                    ? 'Reconnecting…'
+                    : s.registered
+                      ? 'Aligned · ' + s.planeRms + ' mm plane fit'
+                      : s.alignment || 'Waiting for camera'}
+                </span>
+                <button onClick={() => open('workspace')}>
+                  <Focus />
+                  Calibrate workspace
+                </button>
+              </div>
+            )}
             <div className="devices">
               {devices.map((d) => (
                 <button
@@ -398,6 +490,7 @@ function App() {
             </div>
           </section>
           <section
+            inert={!!dialog || expand === 'camera'}
             className={'panel twin ' + (expand === 'arm' ? 'large' : '')}
           >
             <div className="bar">
@@ -420,6 +513,8 @@ function App() {
             <div className="armScene">
               <Scene
                 twin
+                floor={s?.floor}
+                workspace={s?.workspace}
                 pose={armPose}
                 reset={reset}
                 goal={s?.goal}
@@ -470,7 +565,7 @@ function App() {
               </div>
             )}
           </section>
-          <section className="panel training">
+          <section className="panel training" inert={!!dialog || expanded}>
             <div className="trainHeading">
               <span className="kicker">SESSION</span>
               <button
@@ -483,14 +578,26 @@ function App() {
               </button>
             </div>
             <h3>
-              {waiting ? 'Connecting' : phaseName[phase]}
+              {waiting
+                ? 'Connecting'
+                : !simulation && phase === 'idle'
+                  ? 'Hardware setup'
+                  : phaseName[phase]}
               {s?.remaining ? <span> · {Math.ceil(s.remaining)}s</span> : null}
             </h3>
             <p>
               {waiting
                 ? 'Waiting for Damascus…'
                 : phase === 'idle'
-                  ? 'Guide PAUL with the wearable and preview what it learns.'
+                  ? simulation
+                    ? 'Guide PAUL with the wearable and preview what it learns.'
+                    : !s.registered
+                      ? 'Place the 80 mm marker on the work surface, then open Calibrate workspace.'
+                      : !s.wearable
+                        ? 'Connect the PAUL boards on ' +
+                          s.ports.slice(1).join(' and ') +
+                          '.'
+                        : 'Start setup to connect the arm and check both objects.'
                   : phase === 'preview'
                     ? risky
                       ? String(risky) +
@@ -507,12 +614,24 @@ function App() {
             </p>
             <div className="row">
               <button
-                disabled={waiting || !main}
+                disabled={waiting || (!main && !canRetryArm)}
                 className="primary"
-                onClick={() => main && send(main[0])}
+                onClick={() =>
+                  canRetryArm ? send('prepare') : main && send(main[0])
+                }
               >
-                {main ? main[1] : phaseName[phase]}
-                {!main ? <LoaderCircle className="spin" /> : <ArrowRight />}
+                {canRetryArm
+                  ? 'Retry arm connection'
+                  : main
+                    ? main[1]
+                    : phaseName[phase]}
+                {canRetryArm ? (
+                  <RotateCcw />
+                ) : !main ? (
+                  <LoaderCircle className="spin" />
+                ) : (
+                  <ArrowRight />
+                )}
               </button>
               {phase === 'preview' && (
                 <button
@@ -532,7 +651,10 @@ function App() {
             </div>
           </section>
         </div>
-        <section className={'panel agent ' + (isVoice ? 'hearing' : '')}>
+        <section
+          inert={!!dialog || expanded}
+          className={'panel agent ' + (isVoice ? 'hearing' : '')}
+        >
           <button
             aria-label="Talk to PAUL"
             title="Talk to PAUL"
@@ -602,7 +724,11 @@ function App() {
           >
             <div className="flex justify-between items-center">
               <h2>
-                {dialog === 'devices' ? 'Devices & settings' : 'Teaching PAUL'}
+                {dialog === 'devices'
+                  ? 'Devices & settings'
+                  : dialog === 'workspace'
+                    ? 'Workspace calibration'
+                    : 'Teaching PAUL'}
               </h2>
               <button
                 className="icon"
@@ -612,7 +738,23 @@ function App() {
                 <X />
               </button>
             </div>
-            {dialog === 'devices' ? (
+            {dialog === 'workspace' && s ? (
+              <Calibration
+                s={s}
+                enabled={canChange}
+                apply={(measurements) => {
+                  send('workspace', measurements)
+                  choose('')
+                  setView('mask')
+                  open('')
+                }}
+                sample={(target) => {
+                  choose(target)
+                  setView('rgb')
+                  open('')
+                }}
+              />
+            ) : dialog === 'devices' ? (
               <>
                 {[
                   ...devices,
@@ -636,11 +778,11 @@ function App() {
                 ))}
                 <p>
                   {simulation
-                    ? 'Simulation uses generated observations and the local policy. Run .\\demo.ps1 to use hardware.'
+                    ? 'Simulation uses generated observations and the local policy. Switch to Real with M to open the Orbbec camera.'
                     : s?.registered
                       ? 'Marker located. Check the pivot crosshair in Mask. Detected ' +
                         (s.labels.join(', ') || 'none')
-                      : 'Place the printed marker beside the robot base.'}
+                      : 'Place the printed marker flat on the same surface as the block and tray.'}
                 </p>
                 <a
                   className="option"
@@ -654,19 +796,18 @@ function App() {
                 </a>
                 {!simulation && (
                   <>
+                    <button
+                      className="option"
+                      onClick={() => open('workspace')}
+                    >
+                      <Focus />
+                      Calibrate workspace
+                      <ChevronRight />
+                    </button>
                     {['block', 'tray'].map((target) => (
                       <button
                         key={target}
-                        disabled={
-                          ![
-                            'idle',
-                            'preparing',
-                            'ready',
-                            'error',
-                            'stopped',
-                            'preview',
-                          ].includes(phase)
-                        }
+                        disabled={!canChange || !s?.camera}
                         className="option"
                         onClick={() => {
                           choose(target)

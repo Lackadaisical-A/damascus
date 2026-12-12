@@ -114,14 +114,172 @@ header {
 .tools {
   gap: 10px;
 }
-.mode {
+.modeSwitch {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: #0d0d11;
+  padding: 3px;
+  border-radius: 11px;
+  border: 1px solid #32313c;
   font-size: 12px;
-  border: 1px solid #3a304d;
-  border-radius: 24px;
-  background: #231c30;
-  padding: 6px 12px;
-  color: #d7bafc;
-  margin-right: 8px;
+  color: #a7a4b6;
+}
+.modeSwitch button {
+  padding: 6px 13px;
+  border-radius: 8px;
+  gap: 6px;
+}
+.modeSwitch button[aria-pressed='true'] {
+  background: #322442;
+  color: #e2c0ff;
+  box-shadow: inset 0 0 0 1px #65467c;
+  opacity: 1;
+}
+.modeSwitch button[aria-pressed='true']:last-of-type {
+  background: #15312c;
+  color: #91edcb;
+  box-shadow: inset 0 0 0 1px #275349;
+}
+.modeSwitch kbd {
+  color: #aca4bb;
+  border-color: #3e3946;
+  margin: 0 5px;
+}
+.modeSwitch button:enabled:hover,
+.alignmentStrip button:hover,
+.target button:hover {
+  background: #362945;
+  color: white;
+}
+.alignmentStrip,
+.alignmentStrip button,
+.target,
+.fit > div,
+.measurements label div,
+.survey small {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.alignmentStrip {
+  font-size: 12px;
+  flex-shrink: 0;
+  margin: 9px 13px 0;
+  padding: 0 9px;
+  min-height: 36px;
+  color: #c9c3d6;
+  border-bottom: 1px solid #2e2c37;
+  padding-bottom: 7px;
+}
+.alignmentStrip span:first-of-type {
+  font: 500 12px var(--mono);
+  white-space: nowrap;
+}
+.pendingDot {
+  background: #efb269;
+}
+.alignmentNote {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #b5afc1;
+  font-size: 11.5px;
+}
+.alignmentStrip button,
+.target button {
+  margin-left: auto;
+  font-size: 12px;
+  white-space: nowrap;
+  border: 1px solid #463a56;
+  border-radius: 7px;
+  padding: 7px 10px;
+  color: #e0bfff;
+  background: #2a2138;
+}
+.alignmentStrip button svg,
+.target button svg,
+.survey small svg {
+  width: 14px;
+  height: 14px;
+}
+.calibration {
+  padding-top: 12px;
+}
+.calibration .fit {
+  background: #221e2d;
+  border-radius: 12px;
+  padding: 13px 15px;
+  border: 1px solid #3c324c;
+}
+.calibration .fit p,
+.calibration > p {
+  margin-bottom: 3px;
+}
+.calibration .fit p {
+  margin-top: 4px;
+}
+.calibration .option {
+  color: #d9b7f7;
+  font-size: 13px;
+}
+.survey {
+  display: block;
+  width: 100%;
+  background: none;
+  padding: 18px 0;
+  margin: 6px 0 19px;
+  border: 1px solid var(--edge);
+  border-width: 1px 0;
+  border-radius: 0;
+}
+.survey p {
+  margin: 6px 0 12px;
+}
+.measurements {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+  margin-bottom: 10px;
+}
+.measurements label {
+  font: 500 12px 'Inter Variable';
+  color: #ddd8e6;
+}
+.measurements label div {
+  background: #0f0e14;
+  border-radius: 9px;
+  padding: 9px 8px;
+  margin-top: 6px;
+  gap: 3px;
+  border: 1px solid #3a3744;
+}
+.measurements label div:focus-within {
+  border-color: #bf87fc;
+}
+.measurements input {
+  font: 14px var(--mono);
+  width: 100%;
+  color: #faf7ff;
+  padding: 0;
+  appearance: textfield;
+}
+.measurements input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.survey .primary {
+  width: 100%;
+  margin: 15px 0 7px;
+}
+.target {
+  margin: 10px 0;
+}
+.target > svg {
+  color: var(--plum);
+  width: 16px;
+}
+.target > span {
+  font-size: 13px;
 }
 .dot {
   width: 6px;
@@ -852,10 +1010,34 @@ article p {
   .tools {
     gap: 3px;
   }
-  .mode {
-    padding: 4px 7px;
-    font-size: 10px;
-    margin: 0;
+  .modeSwitch button {
+    padding: 5px 8px;
+    font-size: 11px;
+  }
+  .alignmentNote {
+    order: 1;
+    width: 100%;
+    white-space: normal;
+    line-height: 1.4;
+  }
+  .alignmentStrip {
+    flex-wrap: wrap;
+    gap: 5px;
+    margin: 7px 7px 0;
+    padding: 0 3px 6px;
+  }
+  .alignmentStrip button {
+    padding: 6px 7px;
+    font-size: 11px;
+  }
+  .measurements label div {
+    padding: 9px 4px;
+  }
+  .measurements label div small {
+    display: none;
+  }
+  .calibration .fit {
+    padding: 9px;
   }
   .sound,
   kbd {

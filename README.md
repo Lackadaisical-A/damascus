@@ -15,26 +15,36 @@ cd damascus
 .\demo.ps1 -Simulate
 ```
 
-Open [the simulation](http://127.0.0.1:8767/) if the browser does not open automatically. The simulation leaves the camera and serial ports closed. It generates a block transfer and runs the actual local checkpoint. Use **Start setup**, then **Calibrate & follow**. A simulated take ends after about ten seconds. Watch the short prediction, drag the timeline and switch between the predicted and current poses.
+Open [PAUL Studio](http://127.0.0.1:8767/) if the browser does not open automatically. Select **Sim** or **Real** in the header, or press **M** with focus outside text fields and dialogs. Switching clears the current example. Stop an active take first. Both default URLs (ports 8765 and 8767) share the same session and mode across all tabs. The launch flag sets the starting mode only when a new server starts.
+
+**Sim** leaves the camera and serial ports closed. It generates a block transfer and runs the actual local checkpoint. Use **Start setup**, then **Calibrate & follow**. A simulated take ends after about ten seconds. Watch the short prediction, drag the timeline and switch between the predicted and current poses.
 
 Setup uses a locked Windows Python 3.12 environment, installs the frontend, and provisions Instant Policy under `~/.local/share/damascus` in WSL. It verifies the checkpoint's SHA-256, runs a GPU prediction and runs the tests. The upstream binary needs Linux and Python 3.10.15. For another distribution, pass `-Distribution` to setup and set `PAUL_WSL` in the local `.env`. The `-SkipPolicy` flag allows an interface build and unit tests without WSL. Teaching waits for an available worker.
 
 ## Set up the table
 
-1. Secure the arm to the worktable. Keep the physical power cutoff accessible. Clear the arm's reach, including the path to its alignment pose. Software Stop requests a powered hold. It does not remove motor power.
+1. Secure the arm and work surface so neither shifts. If using a raised LeSlider, keep the carriage fixed and the work surface parallel to the underside of the arm base. The twin illustrates the support. No rail travel is modeled or commanded. Keep the physical power cutoff accessible. Clear the arm's reach, including the path to its alignment pose. Software Stop requests a powered hold. It does not remove motor power.
 2. Print the [US Letter sheet](output/pdf/PAUL-table-marker.pdf) at **100% / Actual size**. Verify the 50 mm scale and the 80 mm outer black square. Use one copy. The upper outline illustrates the base and the crosshair marks the rotating shoulder axis.
-3. Looking along the arm's straight-ahead direction, place the marker center **150 mm to the robot's right of the shoulder pivot**. The +X arrow points forward. Lay the marker flat at the level of the feet of the stock base. Leave the white border intact. A raised mounting plate or different marker location needs the measured `MARKER_X`, `MARKER_Y` and `MARKER_Z` values in metres relative to the URDF's `base_link`. The default center is (0.0388353, -0.150, -0.0024).
+3. Tape the marker flat on the **same surface as the block and tray**. Point +X in the straight-ahead direction of the arm. Leave the white border intact. The sheet shows a center 150 mm right of the pivot with zero forward offset. If this position is obstructed or off the work surface, use another visible spot and measure its offsets.
 4. Fix the Orbbec Gemini 2 above or beside the table. Include all four marker corners, the gripper, a saturated orange block and a cyan tray. Keep similarly colored items out of view. Avoid occluding the block completely during the grasp.
 5. Wear the S3 sensors on the upper arm (IMU 1) and forearm (IMU 2). The WROOM sensor and joystick go on the hand. The included [WROOM](firmware/wroom_io) and [S3](firmware/bno085_reader_s3) firmware sources match PAUL's serial protocols. Already configured boards need no flashing.
 6. Use an existing LeRobot calibration from **this follower**. The default location is `~/.cache/huggingface/lerobot/calibration/robots/so_follower/my_so101_follower.json`. Override `ARM_CALIBRATION` locally if needed. The controller checks motor IDs, modes, offsets and bounds. Recheck the wrist trim and direction settings in [wearable_config.json](robot_control/wearable_config.json) for a different assembly.
 
-Run hardware mode in the repo with the three attached ports. The example shows the defaults.
+Choose **Real** on the page to open the camera and wearable connections. The arm connects read-only when you start setup. To start directly in Real with specific ports, launch a new server with the following command. The example uses the defaults.
 
 ```powershell
 .\demo.ps1 -RobotPort COM6 -WroomPort COM7 -S3Port COM8
 ```
 
-In the [hardware console](http://127.0.0.1:8765/), select **Mask**. Check the pivot crosshair and the +X arrow against the base. Check both objects on the overlay and in the twin. Use **Settings → Sample block color** or **Sample tray color** if needed. If the crosshair is offset, recheck print scale, marker position and mounting height before confirming. The marker aligns the camera to the base. Joint readings determine the live arm pose, and the wearable has its own calibration.
+### Calibrate the workspace
+
+1. In [PAUL Studio](http://127.0.0.1:8765/), select **Real**. Check the live **RGB** and **Depth** views. Open **Calibrate workspace** beneath the image.
+2. Enter **Base drop** in millimeters, measured down from the underside of the stock SO-101 base to the work surface. Include the carriage in that distance. For 7¼ inches, enter **184.15**. This puts the surface at −0.18655 m in `base_link`, including the model’s 2.4 mm offset. Leave the LeRobot motor calibration unchanged.
+3. Measure the horizontal displacement from the shoulder pivot to the marker center. Enter **Forward** and **Right** in millimeters, using negative values for back or left. Save to restart alignment and open **Mask**. The console looks for three consistent marker and depth fits. Workspace calibration clears the current take and never starts following.
+4. Check the projected pivot crosshair and +X arrow against the physical base. A good depth fit alone cannot verify horizontal offsets, yaw or parallel mounting. Recheck print size, orientation, measurements and stability if they disagree. If the camera, base, slider or surface moves, repeat this check before teaching.
+5. Check that **Mask** identifies both objects. Use **Sample color** for each in **Calibrate workspace** and click on the object in RGB if needed. The reach estimate checks for a vertical pose using the arm model. It does not model collisions or prove the physical path is clear.
+
+The app saves measurements locally in `.runtime/workspace.local.json`. This overrides the initial `.env` defaults `BASE_HEIGHT_MM`, `MARKER_X` and `MARKER_Y` (the latter two in meters in `base_link`). A legacy `MARKER_Z` is read if the drop is unset. Simulation uses the same height for the virtual block transfer when reachable. **Flat fixture** indicates a fallback to the flat example.
 
 ## Teach a demonstration
 
@@ -62,7 +72,7 @@ The server binds to loopback. Camera frames, masks, joint telemetry and object g
 
 ## Checks and troubleshooting
 
-- The **Devices & settings** panel reports camera, serial, Gemini and checkpoint status. Close other camera viewers and serial monitors before connecting. After reconnecting an arm, use Stop and retry setup.
+- The **Devices & settings** panel reports camera, serial, Gemini and checkpoint status. Close other camera viewers and serial monitors before connecting. If you plug in the arm during setup, select **Retry arm connection**. If a take was interrupted, start setup again.
 - If the policy stays offline, check `.runtime/policy-worker.log` and rerun `.\setup.ps1`. A cold start can take several seconds.
 - The console requires fresh sensor data, a registered camera, a live browser heartbeat and a centered joystick for alignment. Stale telemetry, a board restart or sustained tracking loss interrupts the take. Recheck the scene and repeat setup.
 - Use `Ctrl+C` in the launch terminal to shut down. Use `-NoBrowser` to suppress automatic browser launch or `-Port` to choose another loopback port.

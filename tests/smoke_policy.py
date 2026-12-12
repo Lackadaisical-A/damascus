@@ -3,6 +3,7 @@
 import time
 from damascus.policy import Policy
 from damascus.simulation import observe
+from damascus.workspace import Workspace
 
 if __name__ == "__main__":
     p = Policy()
@@ -16,7 +17,9 @@ if __name__ == "__main__":
         ):
             time.sleep(0.2)
         print(p.message, flush=True)
-        demo = [observe(i / 10) for i in range(96)]
+        height = Workspace.load().height
+        print(f"Testing {height} mm drop", flush=True)
+        demo = [observe(i / 10, height) for i in range(96)]
         out = p.infer(demo, demo[0])
         print(out, flush=True)
         assert len(out["frames"]) == 8

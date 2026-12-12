@@ -5,6 +5,8 @@ import threading
 import time
 
 from . import voice, simulation as sim
+from .workspace import Workspace
+from dataclasses import asdict
 
 
 def table_points(cloud, simulated):
@@ -32,6 +34,10 @@ class Session:
     def __init__(self, rig, policy, speaker):
         self.rig, self.policy, self.speaker = rig, policy, speaker
         self.sim = rig is None
+        self.workspace = Workspace.load()
+        if rig:
+            rig.camera.configure(self.workspace)
+        self.releasing = None
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.now = time.monotonic()
         self.phase, self.entered, self.revision = "idle", self.now, 0
@@ -49,6 +55,71 @@ class Session:
         self.cached_key = bool(voice.key())
         self.last_sample = 0
         self.live_query = False
+
+    def reset_take(self):
+        self.hold()
+        self.cancel_input()
+        self.samples.clear()
+        self.job = self.prediction = None
+        self.elapsed = 0
+        self.capture_stage = self.transcript = ""
+        self.live_query = self.use_mounts = False
+
+    def switch_mode(self, target):
+        if (
+            target not in ("simulation", "hardware")
+            or (target == "simulation") == self.sim
+        ):
+            return
+        if (
+            self.phase not in IDLE | {"preparing", "ready"}
+            or self.voice_state
+            or self.releasing
+        ):
+            self.notice = "Stop the current session before switching modes."
+            return
+        self.reset_take()
+        if target == "hardware":
+            from .rig import Rig
+
+            replacement = Rig()
+            try:
+                replacement.camera.configure(self.workspace)
+                replacement.start()
+            except Exception:
+                replacement.close()
+                raise
+            self.rig = replacement
+            self.sim = False
+            self.set(
+                "idle",
+                "Real camera selected. Check workspace calibration before teaching.",
+                "",
+            )
+        else:
+            retired = self.rig
+            self.rig = None
+            self.sim = True
+            self.set("switching", "Releasing the camera and serial ports…", "")
+            self.releasing = self.pool.submit(retired.close)
+
+    def calibrate_table(self, height, forward, right):
+        if (
+            not self.rig
+            or self.phase not in IDLE | {"preparing", "ready"}
+            or self.voice_state
+        ):
+            self.notice = (
+                "Select Real and stop the current demonstration before calibration."
+            )
+            return
+        workspace = Workspace(height, forward, right)
+        workspace.save()
+        self.reset_take()
+        self.workspace = workspace
+        self.rig.camera.configure(workspace)
+        self.rig.frame = None
+        self.set("idle", "Checking the printed marker against the depth image.", "")
 
     def set(self, phase, message, prompt=None):
         self.phase, self.message = phase, message
@@ -111,7 +182,11 @@ class Session:
         # First preview conditions on the scene at the beginning of the take.
         current = self.samples[0]
         if live:
-            current = sim.observe(0) if self.sim else self.rig.observe()
+            current = (
+                sim.observe(0, self.workspace.height)
+                if self.sim
+                else self.rig.observe()
+            )
             if current is None or (self.rig and not self.rig.online):
                 raise ValueError(
                     "Need a fresh view of the block, tray and measured robot pose."
@@ -191,6 +266,16 @@ class Session:
             if action == "stop":
                 self.stop()
                 return
+            if self.releasing:
+                return
+            if action == "mode":
+                self.switch_mode(args.get("target"))
+                return
+            if action == "workspace":
+                self.calibrate_table(
+                    args.get("height"), args.get("forward"), args.get("right")
+                )
+                return
             if action == "sound":
                 self.speaker.enabled = not self.speaker.enabled
                 self.speaker.say(self.message)
@@ -233,6 +318,18 @@ class Session:
 
     def tick(self, now):
         self.now = now
+        if self.releasing:
+            if not self.releasing.done():
+                return
+            job, self.releasing = self.releasing, None
+            job.result()
+            if self.phase == "switching":
+                self.set(
+                    "idle",
+                    "Simulation ready. Use Start setup to run the virtual demonstration.",
+                    "",
+                )
+            return
         if self.rig:
             action = self.rig.poll()
             if self.rig.reset_detected and self.phase in MOTION:
@@ -325,7 +422,11 @@ class Session:
             if self.rig and not self.rig.aligned():
                 raise ValueError("Following stopped. Recheck calibration.")
             if now - self.last_sample >= 0.097:
-                obs = sim.observe(age) if self.sim else self.rig.observe()
+                obs = (
+                    sim.observe(age, self.workspace.height)
+                    if self.sim
+                    else self.rig.observe()
+                )
                 if obs is not None and (
                     not self.samples or obs.stamp > self.samples[-1].stamp
                 ):
@@ -353,11 +454,24 @@ class Session:
     def view(self):
         rig = self.rig
         f = rig.frame if rig else None
-        pose = rig.pose if rig else sim.pose_at(self.elapsed)
+        height = self.workspace.height
+        pose = rig.pose if rig else sim.pose_at(self.elapsed, height)
         cloud = (
-            sim.observe(self.elapsed).cloud if self.sim else (f.cloud if f else None)
+            sim.observe(self.elapsed, height).cloud
+            if self.sim
+            else (f.cloud if f else None)
         )
+        simulated_floor = sim.layout(height)[3] if self.sim else None
         return dict(
+            workspace=asdict(self.workspace),
+            floor=simulated_floor if self.sim else self.workspace.z,
+            alignment=f.alignment if f else "",
+            planeRms=f.rms if f else None,
+            viewAngle=f.angle if f else None,
+            reach=f.reach if f else None,
+            changeable=self.phase in IDLE | {"preparing", "ready"}
+            and not self.voice_state
+            and not self.releasing,
             points=table_points(cloud, self.sim),
             phase=self.phase,
             revision=self.revision,
@@ -370,8 +484,8 @@ class Session:
             samples=len(self.samples),
             pose=pose,
             goal=rig.preview if rig and self.phase == "countdown" else None,
-            block=None if rig else list(sim.block_at(self.elapsed, pose)),
-            tray=list(sim.TRAY),
+            block=None if rig else list(sim.block_at(self.elapsed, pose, height)),
+            tray=list(sim.layout(height)[2]) if self.sim else None,
             prediction=self.prediction if self.phase == "preview" else None,
             liveQuery=self.live_query,
             voice=self.voice_state,
@@ -395,6 +509,8 @@ class Session:
     def close(self):
         self.hold()
         self.voice_cancel.set()
+        if self.releasing:
+            self.releasing.result(timeout=10)
         self.pool.shutdown(wait=False, cancel_futures=True)
         if self.rig:
             self.rig.close()

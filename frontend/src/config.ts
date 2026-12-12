@@ -7,6 +7,31 @@ export const JOINTS = [
   'gripper',
 ].map((key) => ({ key }))
 export type Mode = 'rgb' | 'depth' | 'mask'
+export type Workspace = { height: number; forward: number; right: number }
+export function modeShortcut(
+  e: Pick<
+    KeyboardEvent,
+    | 'key'
+    | 'repeat'
+    | 'ctrlKey'
+    | 'altKey'
+    | 'metaKey'
+    | 'shiftKey'
+    | 'isComposing'
+  >,
+  editing: boolean,
+) {
+  return (
+    !editing &&
+    !e.repeat &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    !e.shiftKey &&
+    !e.isComposing &&
+    e.key.toLowerCase() === 'm'
+  )
+}
 export type Preview = {
   points?: number[][] | null
   start: number[]
@@ -19,6 +44,13 @@ export type Preview = {
   }[]
 }
 export type Snapshot = {
+  workspace: Workspace
+  floor: number
+  alignment: string
+  planeRms: number | null
+  viewAngle: number | null
+  reach: boolean[] | null
+  changeable: boolean
   points: number[][] | null
   phase: string
   revision: number

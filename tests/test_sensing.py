@@ -9,6 +9,7 @@ from damascus.simulation import observe
 
 
 def test_overhead_marker_and_objects(monkeypatch):
+    monkeypatch.delenv("BASE_HEIGHT_MM", raising=False)
     for axis in "XYZ":
         monkeypatch.delenv("MARKER_" + axis, raising=False)
     k = np.array([[500.0, 0, 320], [0, 500.0, 240], [0, 0, 1]])
@@ -38,6 +39,7 @@ def test_overhead_marker_and_objects(monkeypatch):
 
 
 def test_oblique_view(monkeypatch):
+    monkeypatch.delenv("BASE_HEIGHT_MM", raising=False)
     for axis in "XYZ":
         monkeypatch.delenv("MARKER_" + axis, raising=False)
     k = np.array([[950.0, 0, 640], [0, 950.0, 360], [0, 0, 1.0]])

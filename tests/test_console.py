@@ -29,6 +29,8 @@ def test_local_control_channel_and_revision(monkeypatch, tmp_path):
             initial = ws.receive_json()
             assert initial["phase"] == "idle"
             assert not initial["gemini"]
+            ws.send_json({"action": "mode", "target": "hardware", "revision": -1})
+            assert ws.receive_json()["mode"] == "simulation"
             ws.send_json({"action": "prepare", "revision": -1})
             assert ws.receive_json()["phase"] == "idle"
             ws.send_json({"action": "prepare", "revision": initial["revision"]})

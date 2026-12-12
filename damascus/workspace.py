@@ -1,0 +1,63 @@
+"""Workspace distances are in millimetres at the UI, metres in base_link."""
+
+from dataclasses import dataclass, asdict
+import json
+import math
+import os
+from pathlib import Path
+
+PIVOT_X = 0.0388353
+BASE_BOTTOM = -0.0024
+FILE = Path(__file__).resolve().parents[1] / ".runtime/workspace.local.json"
+
+
+@dataclass(frozen=True)
+class Workspace:
+    height: float = 0.0
+    forward: float = 0.0
+    right: float = 150.0
+
+    def __post_init__(self):
+        if any(
+            type(v) not in (int, float) or not math.isfinite(v)
+            for v in (self.height, self.forward, self.right)
+        ):
+            raise ValueError("Use millimetres for all three measurements.")
+        if (
+            not -300 <= self.height <= 600
+            or max(abs(self.forward), abs(self.right)) > 1000
+        ):
+            raise ValueError(
+                "Check the measurements in mm. Height must be between -300 and 600."
+            )
+
+    @property
+    def z(self):
+        return BASE_BOTTOM - self.height / 1000
+
+    @property
+    def origin(self):
+        return (PIVOT_X + self.forward / 1000, -self.right / 1000, self.z)
+
+    @classmethod
+    def from_env(cls):
+        legacy_z = float(os.getenv("MARKER_Z", BASE_BOTTOM))
+        return cls(
+            round(
+                float(os.getenv("BASE_HEIGHT_MM", 1000 * (BASE_BOTTOM - legacy_z))), 3
+            ),
+            round((float(os.getenv("MARKER_X", PIVOT_X)) - PIVOT_X) * 1000, 3),
+            round(-float(os.getenv("MARKER_Y", -0.15)) * 1000, 3),
+        )
+
+    @classmethod
+    def load(cls):
+        if FILE.is_file():
+            return cls(**json.loads(FILE.read_text(encoding="utf-8")))
+        return cls.from_env()
+
+    def save(self):
+        FILE.parent.mkdir(exist_ok=True, parents=True)
+        tmp = FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(self), allow_nan=False), encoding="utf-8")
+        tmp.replace(FILE)

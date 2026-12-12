@@ -3,10 +3,12 @@ import * as T from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { loadSO101, setRobotPose, disposeModel } from './robot/so101'
-import { START, type Mode, type Preview } from './config'
+import { START, type Mode, type Preview, type Workspace } from './config'
 
 type Props = {
   twin?: boolean
+  floor?: number
+  workspace?: Workspace
   pose?: number[]
   goal?: number[] | null
   block?: number[]
@@ -56,6 +58,9 @@ export default function Scene(props: Props) {
     current.current = props
   }, [props])
   const twin = !!props.twin
+  const tableZ = props.floor ?? 0
+  const markerX = 0.0388353 + (props.workspace?.forward ?? 0) / 1000
+  const markerY = -(props.workspace?.right ?? 150) / 1000
   useEffect(() => {
     const el = container.current!
     const abort = new AbortController()
@@ -104,10 +109,18 @@ export default function Scene(props: Props) {
     resize()
     let reset = -1
     function home() {
-      controls.target.set(0.125, -0.018, twin ? 0.139 : 0.092)
+      controls.target.set(0.125, -0.018, (twin ? 0.139 : 0.092) + tableZ * 0.49)
+      const scale = 1 + Math.abs(tableZ) * 1.68
       camera.position
         .copy(controls.target)
-        .add(twin ? new V(0.19, -0.69, 0.224) : new V(-0.28, -0.59, 0.55))
+        .add(
+          (twin
+            ? new V(0.19, -0.69, 0.224)
+            : tableZ < -0.03
+              ? new V(0.24, -0.664, 0.42)
+              : new V(-0.28, -0.59, 0.55)
+          ).multiplyScalar(scale),
+        )
       controls.update()
       dirty = true
     }
@@ -190,6 +203,7 @@ export default function Scene(props: Props) {
       grid.material.transparent = true
       grid.material.opacity = 0.46
       grid.rotation.x = Math.PI / 2
+      grid.position.z = tableZ
       scene.add(grid)
       scene.fog = new T.FogExp2(0x1a1524, 1.32)
       const base = new T.Mesh(
@@ -209,7 +223,7 @@ export default function Scene(props: Props) {
         new T.MeshStandardMaterial({ map: texture, roughness: 0.86 }),
       )
       floor.receiveShadow = true
-      floor.position.z = -0.002
+      floor.position.z = tableZ - 0.0002
       scene.add(floor)
       const box = (size: number[], color: number, r = 0.002) => {
         const m = new T.Mesh(
@@ -250,7 +264,7 @@ export default function Scene(props: Props) {
           scene.add(bolt)
         }
       const label = box([0.1, 0.1, 0.001], 0xffffff, 0.0002)
-      label.position.set(0.0388353, -0.15, -0.001)
+      label.position.set(markerX, markerY, tableZ + 0.00035)
       const marker = new T.TextureLoader().load('/api/marker.svg', () => {
         dirty = true
       })
@@ -259,12 +273,54 @@ export default function Scene(props: Props) {
         new T.PlaneGeometry(0.08, 0.08),
         new T.MeshBasicMaterial({ map: marker, transparent: true }),
       )
-      print.position.set(0.0388353, -0.15, 0)
+      print.position.set(markerX, markerY, tableZ + 0.00095)
       scene.add(label, print)
       scene.traverse((obj) => {
         if (obj instanceof T.Mesh && obj !== block && obj.parent !== tray)
           parts.push([obj, obj.material])
       })
+    }
+    // Fixed carriage illustration only. Camera and policy use the measured base height.
+    if (tableZ < -0.045) {
+      const support = (
+        size: [number, number, number],
+        pos: [number, number, number],
+        color: number,
+      ) => {
+        const material = new T.MeshStandardMaterial({
+          color,
+          roughness: 0.48,
+          metalness: 0.39,
+          transparent: twin,
+          opacity: twin ? 0.38 : 1,
+          fog: false,
+        })
+        const mesh = new T.Mesh(
+          new RoundedBoxGeometry(...size, 2, 0.0016),
+          material,
+        )
+        mesh.position.set(...pos)
+        mesh.castShadow = mesh.receiveShadow = !twin
+        if (!twin) parts.push([mesh, material])
+        scene.add(mesh)
+      }
+      const steel = twin ? 0x755897 : 0x333844
+      const accent = twin ? 0xa688e9 : 0x3ab1b5
+      support([0.11, 0.138, 0.011], [0.016, 0, -0.008], steel)
+      support([0.032, 0.5, 0.024], [-0.028, 0, -0.026], steel)
+      support([0.003, 0.5, 0.004], [-0.012, 0, -0.024], accent)
+      for (const sign of [-1, 1]) {
+        support(
+          [0.041, 0.027, -tableZ - 0.036],
+          [-0.028, sign * 0.235, (tableZ - 0.036) / 2],
+          steel,
+        )
+        support(
+          [0.076, 0.043, 0.009],
+          [-0.028, sign * 0.235, tableZ + 0.004],
+          accent,
+        )
+      }
     }
     let robot: Awaited<ReturnType<typeof loadSO101>> | undefined
     loadSO101(abort.signal)
@@ -363,7 +419,7 @@ export default function Scene(props: Props) {
       })
       if (block && tray) {
         block.position.fromArray(p.block ?? [0.159, -0.069, 0.019])
-        tray.position.set(p.tray?.[0] ?? 0.166, p.tray?.[1] ?? 0.086, 0)
+        tray.position.set(p.tray?.[0] ?? 0.166, p.tray?.[1] ?? 0.086, tableZ)
         parts.forEach(([obj, material]) => {
           obj.material = p.mode === 'mask' ? mask : material
         })
@@ -441,7 +497,7 @@ export default function Scene(props: Props) {
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [twin])
+  }, [twin, tableZ, markerX, markerY])
   return (
     <div className="scene" ref={container}>
       {issue && <p className="sceneError">{issue}</p>}
