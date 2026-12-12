@@ -148,14 +148,14 @@ class Arm:
             if self.commanded and self.bus.is_connected:
                 self.move_raw(self.positions())
 
-    def hold_enabled(self):
+    def hold_enabled(self, *, body_only=False):
         """Hold only already-powered joints; never re-enable a released servo.
 
         Used by the wearable physical controller. An exact measured hold also
         avoids commanding a correction back into saved limits during a stop.
         """
         names = list(BODY) if self.commanded else []
-        if self.gripper_commanded: names.append("gripper")
+        if self.gripper_commanded and not body_only: names.append("gripper")
         if not names or not self.bus.is_connected: return
         torque = self.bus.sync_read("Torque_Enable",names,normalize=False,num_retry=0)
         enabled = [name for name in names if torque[name]==1]

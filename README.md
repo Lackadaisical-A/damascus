@@ -63,6 +63,17 @@ With the SO-101 connected, stationary and idle or stopped, open **Real → Align
 
 The browser runs a small landmark detector on red masks near the projected gripper. It can miss or confuse the jaws with poor lighting, occlusion, a large projection error or other red objects. The detector is independent of Instant Policy and the part tracker. Its training data comes from the local SO-101 mesh. To retrain in the CUDA policy environment, run `python tools/train_pad.py`. This writes a candidate to `.runtime/pad.f32`. Check its synthetic results and validate new weights on stationary poses before replacing `frontend/src/robot/pad.f32` and rebuilding the frontend. The numerical regression test references the shipped weights.
 
+### Run a supervised multi-pose calibration
+
+Use **Real → Multi-pose** with the arm stationary, the empty gripper raised and the table marker visible. Keep the rail and camera fixed, with alignment unlocked. The console needs the existing [SO-101 motor calibration](https://huggingface.co/docs/lerobot/en/so101). The scan does not change the motor offsets. You can use it before selecting the part or tray.
+
+1. **Connect arm** reads the servos. **Check path** uses the current pose, saved motor ranges, joint limits, measured table drop and projected field of view. The plum dots show the planned stops. The clearance estimate samples the model. It cannot detect obstacles, moving people or cable snags.
+2. Secure the base and parked carriage. Clear the entire sweep, including the space beside the table. Check wrist cable slack. Stay outside the arm’s reach with the power switch accessible. Confirm readiness on the local console, then choose **Power & start**. If the check has expired or the arm moved, use **Recheck path**.
+3. Keep the tab visible through the five-second countdown and roughly one-minute scan. The arm starts at its measured angles and moves through 13 predefined positions. The extended pair has some elbow bend and rolls the wrist from 55° to 145° so the fixed finger is above the moving jaw in the model. Only the five arm joints are commanded. **Stop** or **Esc** requests an immediate hold. A hold can leave motors powered. Keep clear and supervise the arm until it is safely supported. A software stop depends on a working connection.
+4. Mint rings mark stable camera observations. At least seven well-spaced matches must agree. The console fits the marker's forward and right offsets and yaw with the measured table height held fixed. It re-fits without each accepted pose to estimate the error on that pose. A weak result leaves the previous calibration in place. Review the pixel gaps before choosing **Apply alignment**, then verify the yellow overlay at rest before locking the camera. A large residual can also indicate joint or height errors.
+
+The last completed scan's numeric measurements and previous workspace settings are local in `.runtime/pad-scan.local.json`. Images are processed in memory. The scan works independently of Gemini, the IMU, block and tray tracking, and Instant Policy.
+
 ### Lock a fixed camera
 
 Mark the carriage home position and two corners of the paper on the table so you can restore both the position and angle of the square. A known square and depth tell the camera where the paper is. They cannot tell whether it slid relative to the arm.

@@ -130,6 +130,33 @@ export type Preview = Geometry & {
   picked?: boolean
 }
 export type Snapshot = {
+  scan?: {
+    state:
+      | 'idle'
+      | 'ready'
+      | 'countdown'
+      | 'moving'
+      | 'sampling'
+      | 'review'
+      | 'rejected'
+    path?: number[][]
+    clearance?: number
+    index?: number
+    accepted?: number
+    observations?: (number[] | null)[]
+    start?: number[]
+    poses?: { name: string; angles: number[] }[]
+    report?: {
+      used: number
+      before: number
+      after: number
+      held: number
+      worst: number
+      forward: number
+      right: number
+      yaw: number
+    }
+  }
   savedSkill?: { state: 'saving' | 'saved' | 'error'; id?: string } | null
   previewId?: string | null
   queryNumber?: number

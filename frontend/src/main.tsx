@@ -57,6 +57,7 @@ import {
 } from './config'
 import Calibration, { MarkerSwitch } from './Calibration'
 import Survey from './Survey'
+import PadScan from './PadScan'
 import LiveFeed from './LiveFeed'
 import './styles.css'
 import './skills.css'
@@ -74,6 +75,7 @@ const stageOf: Record<string, number> = {
   preview: 3,
 }
 const phaseName: Record<string, string> = {
+  pad_scan: 'Calibrating fixed pad',
   switching: 'Switching modes',
   idle: 'Ready to teach',
   preparing: 'Checking devices',
@@ -189,6 +191,7 @@ function App() {
     ? ['hand_begin', 'Release motors & teach']
     : actions[phase]
   const isVoice = !!s?.voice
+  const scanOpen = dialog === 'scan'
   const canRetryArm =
     !simulation && phase === 'preparing' && !s?.arm && !isVoice
   const reviewing = !!s?.previewId || !!pred
@@ -369,7 +372,7 @@ function App() {
             className="libraryLink"
             aria-label="Saved skills"
             title="Saved skills"
-            disabled={!!drawing || expanded || !canChange}
+            disabled={!!drawing || expanded || !canChange || scanOpen}
             onClick={() => open('skills')}
           >
             <Library />
@@ -389,7 +392,7 @@ function App() {
             <button
               aria-label="Simulation"
               aria-pressed={online && simulation}
-              disabled={!canChange || !!drawing}
+              disabled={!canChange || !!drawing || scanOpen}
               onClick={() => changeMode('simulation')}
             >
               Sim
@@ -397,7 +400,7 @@ function App() {
             <button
               aria-label="Real hardware"
               aria-pressed={online && !simulation}
-              disabled={!canChange || !!drawing}
+              disabled={!canChange || !!drawing || scanOpen}
               onClick={() => changeMode('hardware')}
             >
               <i className="dot" />
@@ -416,7 +419,7 @@ function App() {
           <button
             className="icon"
             aria-label="Settings"
-            disabled={!!drawing}
+            disabled={!!drawing || scanOpen}
             title="Settings"
             onClick={() => open('devices')}
           >
@@ -428,7 +431,7 @@ function App() {
           </button>
         </div>
       </header>
-      <main inert={!!drawing}>
+      <main inert={!!drawing || scanOpen}>
         <div className="topline">
           <div>
             <div className="kicker">
@@ -655,7 +658,26 @@ function App() {
                 >
                   <Crosshair /> Align base
                 </button>
-                <button disabled={s.locked} onClick={() => calibration()}>
+                {s.scan && (
+                  <button
+                    disabled={
+                      !canChange ||
+                      !['idle', 'stopped', 'error'].includes(phase) ||
+                      !!s.samples
+                    }
+                    title="Check camera alignment using a supervised motorized scan"
+                    onClick={() => {
+                      choose('')
+                      open('scan')
+                    }}
+                  >
+                    <Move3D /> Multi-pose
+                  </button>
+                )}
+                <button
+                  disabled={s.locked || !canChange}
+                  onClick={() => calibration()}
+                >
                   <Focus />
                   Calibrate workspace
                 </button>
@@ -1054,7 +1076,10 @@ function App() {
       {dialog === 'skills' && s && (
         <Skills station={s} online={online} close={() => open('')} />
       )}
-      {dialog && dialog !== 'skills' && (
+      {scanOpen && s && (
+        <PadScan s={s} online={online} send={send} close={() => open('')} />
+      )}
+      {dialog && dialog !== 'skills' && !scanOpen && (
         <div className="backdrop" onClick={() => open('')}>
           <article
             role="dialog"

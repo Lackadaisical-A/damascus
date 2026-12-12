@@ -1,0 +1,335 @@
+import { useEffect, useRef, useState } from 'react'
+import { Move3D, Check, Square, X, Radar } from 'lucide-react'
+import type { Snapshot } from './config'
+import LiveFeed from './LiveFeed'
+import './padScan.css'
+
+type Props = {
+  s: Snapshot
+  online: boolean
+  send: (action: string, extra?: object) => void
+  close: () => void
+}
+
+export default function PadScan({ s, online, send, close }: Props) {
+  const scan = s.scan
+  const [confirmed, confirm] = useState<number | null>(null)
+  const [submitted, submit] = useState(false)
+  const sending = useRef(send)
+  const [live, ready] = useState(false)
+  const active = s.phase === 'pad_scan'
+  const checked = confirmed === s.revision && online && live
+  const path = scan?.path ?? []
+  const current = scan?.index ?? 0
+  const observations = scan?.observations ?? []
+  const report = scan?.report
+  const prepared = scan?.state === 'ready'
+  const canCheck =
+    online && s.camera && s.registered && !s.locked && s.arm && live && !s.voice
+  const digits = (value: number) => Math.round(value * 10) / 10
+  useEffect(() => {
+    sending.current = send
+  }, [send])
+  useEffect(() => {
+    if (!online || !live || !prepared) confirm(null)
+  }, [online, live, prepared])
+  useEffect(() => {
+    if (!active) return
+    const watch = () => {
+      if (!online || !live || document.hidden) sending.current('stop')
+      else sending.current('scan_watch')
+    }
+    watch()
+    const interval = window.setInterval(watch, 180)
+    document.addEventListener('visibilitychange', watch)
+    return () => {
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', watch)
+    }
+  }, [active, online, live])
+  const info = !online
+    ? 'Controller disconnected. Check the arm.'
+    : s.notice ||
+      (active || report || scan?.state === 'rejected' || s.phase === 'error'
+        ? s.message
+        : s.locked
+          ? 'Replace the marker and unlock alignment first.'
+          : !s.arm
+            ? 'Connect for measurements. This step leaves motor power unchanged.'
+            : !s.registered
+              ? 'Show all four marker corners and wait for table alignment.'
+              : prepared
+                ? 'Only the five arm joints move. The jaw and LeSlider receive no commands.'
+                : 'Keep the arm at rest with the gripper raised. Check the path before enabling motor power.')
+  const plan = () => {
+    confirm(null)
+    submit(false)
+    send('scan_plan')
+  }
+  return (
+    <section
+      className="tracer poseScan"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Multi-pose calibration"
+    >
+      <div className="traceBar">
+        <h2>
+          <Move3D /> Multi-pose calibration
+        </h2>
+        <span className="scanBadge">
+          {active
+            ? 'POWERED ROUTINE'
+            : report
+              ? 'CHECK RESULTS'
+              : 'SO-101 · REAL'}
+        </span>
+        {!active && (
+          <button
+            className="icon"
+            aria-label="Close calibration"
+            onClick={close}
+          >
+            <X />
+          </button>
+        )}
+      </div>
+      <div className="scanGrid">
+        <div className="scanFeed">
+          <LiveFeed
+            mode="rgb"
+            alt="Live Orbbec for pose calibration"
+            onLive={ready}
+            draggable={false}
+          />
+          {!!path.length && (
+            <svg
+              viewBox="0 0 1280 720"
+              aria-label="Planned pad locations and accepted detections"
+            >
+              <polyline
+                points={path.map((p) => p.join(',')).join(' ')}
+                stroke="#dfb7ff"
+                strokeDasharray="6 7"
+                fill="none"
+                strokeWidth="2"
+              />
+              {path.map(([x, y], i) => (
+                <circle
+                  key={i}
+                  cx={x}
+                  cy={y}
+                  r={active && i === current ? 12 : 6}
+                  fill={active && i === current ? '#ffcd65' : '#dfb7ff'}
+                  stroke="#18121e"
+                  strokeWidth="2.5"
+                />
+              ))}
+              {observations.map(
+                (p, i) =>
+                  p && (
+                    <circle
+                      key={i}
+                      cx={p[0]}
+                      cy={p[1]}
+                      r="8"
+                      fill="none"
+                      stroke="#53f1c6"
+                      strokeWidth="3"
+                    />
+                  ),
+              )}
+            </svg>
+          )}
+          {scan?.state === 'countdown' && (
+            <strong>{Math.ceil(s.remaining)}</strong>
+          )}
+          <div className="scanLegend">
+            {path.length
+              ? 'Plum · projected stops     Mint · measured pad'
+              : 'RGB  /  1280 × 720'}
+          </div>
+        </div>
+        <div className="scanDetails">
+          <div className="kicker">
+            {report
+              ? 'Validation'
+              : active
+                ? 'Automatic scan'
+                : 'Route preview'}
+          </div>
+          <h3>
+            {report
+              ? 'Proposed alignment'
+              : active
+                ? scan?.state === 'countdown'
+                  ? 'Stand clear'
+                  : scan?.poses?.[current]?.name
+                : scan?.state === 'rejected'
+                  ? 'No change saved'
+                  : '13 stops · about 1 min'}
+          </h3>
+          {report ? (
+            <div className="scanStats">
+              <span>
+                Median gap{' '}
+                <b>
+                  {report.before} → {report.after} px
+                </b>
+              </span>
+              <span>
+                Held-out median <b>{report.held} px</b>
+              </span>
+              <span>
+                Worst held-out gap <b>{report.worst} px</b>
+              </span>
+              <span>
+                Reliable poses <b>{report.used} / 13</b>
+              </span>
+              <span>
+                Forward{' '}
+                <b>
+                  {digits(s.workspace.forward)} → {digits(report.forward)} mm
+                </b>
+              </span>
+              <span>
+                Right{' '}
+                <b>
+                  {digits(s.workspace.right)} → {digits(report.right)} mm
+                </b>
+              </span>
+              <span>
+                Yaw{' '}
+                <b>
+                  {digits(s.workspace.yaw)}° → {digits(report.yaw)}°
+                </b>
+              </span>
+            </div>
+          ) : (
+            <>
+              {active || scan?.state === 'rejected' ? (
+                <>
+                  <p>
+                    {active ? 'Pose ' + (current + 1) + ' of 13 · ' : ''}
+                    {scan?.accepted} reliable measurements
+                  </p>
+                  <div className="scanTicks">
+                    {scan?.poses?.map((p, i) => (
+                      <i
+                        key={p.name}
+                        title={p.name}
+                        className={
+                          observations[i]
+                            ? 'ok'
+                            : observations[i] === null
+                              ? 'skipped'
+                              : active && current === i
+                                ? 'here'
+                                : ''
+                        }
+                      />
+                    ))}
+                  </div>
+                  <p>{info}</p>
+                  <p>
+                    Keep this tab visible. Stop holds the arm. Keep the power
+                    switch within reach.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p>
+                    The arm sweeps left and right, extends, rolls from 55° to
+                    145°, then holds at center. Speed is limited to 12°/s.
+                  </p>
+                  {!!scan?.clearance && (
+                    <p className="scanClearance">
+                      Modeled table clearance ≥ {scan.clearance} mm
+                    </p>
+                  )}
+                  <p>
+                    No obstacle detection. Clear the full sweep, including loose
+                    cables. Keep hands out and the power switch within reach.
+                  </p>
+                  {prepared && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={!canCheck}
+                        onChange={(e) =>
+                          confirm(e.target.checked ? s.revision : null)
+                        }
+                      />{' '}
+                      <span>
+                        Rail secured, gripper empty, path clear. I’m here to
+                        stop the arm.
+                      </span>
+                    </label>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          {report && (
+            <p>
+              Apply updates the marker offsets and heading. Table height and
+              motor calibration stay unchanged.
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="traceBar traceActions">
+        <small role="status">
+          {active ? 'Stay clear until the arm stops.' : info}
+        </small>
+        {active ? (
+          <button className="scanStop" onClick={() => send('stop')}>
+            <Square fill="currentColor" /> Stop & hold
+          </button>
+        ) : (
+          <>
+            {s.arm && (
+              <button disabled={!canCheck} onClick={plan}>
+                <Radar />
+                {prepared || report ? 'Recheck path' : 'Check path'}
+              </button>
+            )}
+            {!s.arm ? (
+              <button
+                className="traceApply"
+                disabled={!online}
+                onClick={() => send('scan_connect')}
+              >
+                Connect arm
+              </button>
+            ) : report ? (
+              <button
+                className="traceApply"
+                disabled={!canCheck}
+                onClick={() => {
+                  send('scan_apply')
+                  close()
+                }}
+              >
+                <Check />
+                Apply alignment
+              </button>
+            ) : (
+              <button
+                className="traceApply"
+                disabled={!checked || !canCheck || !prepared || submitted}
+                onClick={() => {
+                  submit(true)
+                  send('scan_begin', { clear: true })
+                }}
+              >
+                Power & start
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  )
+}

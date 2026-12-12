@@ -83,6 +83,8 @@ def app_for(simulate=False):
             "app": "damascus",
             "mode": "simulation" if s.sim else "hardware",
             "phase": s.phase,
+            "scanMessage": s.message if s.pad_scan or s.phase == "error" else "",
+            "scan": s.pad_scan.data if s.pad_scan else None,
             "method": "hand" if s.hand else "paul",
             "policy": s.policy.ready,
             "camera": bool(s.rig and s.rig.frame),
@@ -166,6 +168,7 @@ def app_for(simulate=False):
             return
         await sock.accept()
         s = app.state.session
+        owner = object()
 
         async def publish():
             while True:
@@ -181,9 +184,20 @@ def app_for(simulate=False):
                 action = msg.get("action")
                 if action == "heartbeat":
                     s.last_heartbeat = time.monotonic()
+                elif action == "scan_watch":
+                    if (
+                        s.phase == "pad_scan"
+                        and s.pad_scan
+                        and s.pad_scan.owner is owner
+                    ):
+                        s.pad_scan.watch = time.monotonic()
                 elif action == "stop":
                     s.command("stop")
                 elif msg.get("revision") == s.revision and action in (
+                    "scan_connect",
+                    "scan_plan",
+                    "scan_begin",
+                    "scan_apply",
                     "mode",
                     "method",
                     "hand_begin",
@@ -202,12 +216,14 @@ def app_for(simulate=False):
                 ):
                     s.command(
                         action,
+                        owner=owner,
                         **{
                             k: v
                             for k, v in msg.items()
                             if k
                             in (
                                 "text",
+                                "clear",
                                 "target",
                                 "supported",
                                 "outline",
@@ -228,7 +244,9 @@ def app_for(simulate=False):
             pass
         finally:
             sender.cancel()
-            if s.phase in MOTION or s.voice_state:
+            if s.phase == "pad_scan" and s.pad_scan and s.pad_scan.owner is owner:
+                s.stop("Calibration console disconnected. Check the arm.")
+            elif (s.phase in MOTION and s.phase != "pad_scan") or s.voice_state:
                 s.stop("Console disconnected. Start setup again.")
 
     app.mount("/", StaticFiles(directory=BASE / "frontend/dist", html=True))

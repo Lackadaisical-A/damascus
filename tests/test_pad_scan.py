@@ -1,0 +1,269 @@
+"""No hardware. Exercise a full fixed route through the serial owner and Session."""
+
+import math
+from collections import deque
+from concurrent.futures import Future
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from bno085_reader.joystick_calibration import JoystickCalibration
+from damascus import pad_scan, session
+from damascus.pad_detector import heatmap, project
+from damascus.policy import tool
+from damascus.scan_fit import adjust, path_check, solve
+from damascus.workspace import Workspace
+from robot_control.arm import BODY
+from robot_control.pose_scan import POSES
+from robot_control.urdf_mapping import TICKS_PER_DEGREE
+from robot_control.wearable import WearableRobot
+
+W = Workspace(184.15, 130, -272.2, 0, 75, 0, 172.7, "paper")
+P = {
+    "eye": [0.257, 0.589, 0.398],
+    "rays": [[-1.695, 0.288, 0.399], [0.766, 0.716, -1.348], [0.086, -0.709, -0.423]],
+}
+START = (14, -36, 19, 62, 32)
+
+
+def fake_bus():
+    timer = SimpleNamespace(now=10.0)
+    robot = WearableRobot(
+        "fake", JoystickCalibration(), clock=lambda: timer.now, timer=lambda: timer.now
+    )
+    limits = {n: (600, 3500) for n in BODY}
+    limits["wrist_roll"] = (0, 4095)
+    raw = robot.joint_mapping.raw_targets(
+        dict(zip(BODY, map(math.radians, START))), limits, robot.config["raw_direction"]
+    )
+    bus = SimpleNamespace(
+        position={**raw, "gripper": 2000}, load={}, torque={}, writes=[], holds=0
+    )
+    arm = Mock()
+
+    def read(key, joints, **kwargs):
+        source = {
+            "Present_Position": bus.position,
+            "Present_Load": bus.load,
+            "Torque_Enable": bus.torque,
+        }[key]
+        return {n: source.get(n, 0) for n in joints}
+
+    def latch(values):
+        assert values == {n: bus.position[n] for n in BODY}
+        bus.torque.update(dict.fromkeys(BODY, 1))
+
+    def move(values):
+        assert set(values) == set(BODY)
+        bus.writes.append(values.copy())
+        bus.position.update({n: round(v) for n, v in values.items()})
+
+    arm.limits.side_effect = limits.__getitem__
+    arm.positions.side_effect = lambda: {n: bus.position[n] for n in BODY}
+    arm.bus.sync_read.side_effect = read
+    arm.latch_and_enable.side_effect = latch
+    arm.move_raw.side_effect = move
+    robot.cycle(arm, 0.01)
+    return robot, arm, bus, timer
+
+
+def test_detector_reference():
+    a = np.zeros((2, 96, 96), bool)
+    a[1, 30:70, 30:65] = True
+    h = heatmap(a)
+    assert h[0].max() == pytest.approx(-7.3466, abs=0.002)
+    assert h[1].max() == pytest.approx(0.16597, abs=0.002)
+    assert h[1, 12, 10] == pytest.approx(-3.4354, abs=0.002)
+
+
+def test_path_check_and_wrist():
+    path, gap = path_check(START, W, P)
+    assert len(path) == 13 and gap >= 90
+    a, b = POSES[5][1], POSES[6][1]
+    assert a[:4] == b[:4] and b[-1] - a[-1] == 90
+    assert tool(b)[2, 0] > 0.72 and tool(a)[2, 0] < -0.5
+    with pytest.raises(ValueError, match="clearance"):
+        path_check(START, Workspace(), P)
+    with pytest.raises(ValueError):
+        path_check([0, 62, 10, 60, 0], W, P)
+    with pytest.raises(ValueError):
+        path_check(START, W, {**P, "eye": [0, 0, -1]})
+
+
+def test_fit_rejects_outliers_and_weak_geometry():
+    obs = [
+        (pose, project(P, adjust(tool(pose)[:3, 3], W, [12, -9, 3]))[0])
+        for _, pose in POSES
+    ]
+    obs[6][1][:] += 60
+    proposal, report = solve(obs, W, P)
+    assert report["used"] == 12 and report["held"] < 1
+    assert proposal.forward == 142 and proposal.right == -281.2
+    assert proposal.yaw == 175.7 and proposal.height == W.height
+    with pytest.raises(ValueError):
+        solve(obs[:6], W, P)
+    with pytest.raises(ValueError):
+        solve([obs[0]] * 9, W, P)
+    for i in [0, 1, 2, 4]:
+        obs[i][1][:] += [65, -50]
+    with pytest.raises(ValueError):
+        solve(obs, W, P)
+
+
+@pytest.mark.parametrize(
+    "fault", ["pause", "stale", "load", "torque", "lag", "skip", "freeze"]
+)
+def test_stops(fault):
+    robot, arm, bus, timer = fake_bus()
+    robot.begin_scan("t", START)
+    robot.cycle(arm, 0.01)
+    arm.latch_and_enable.assert_called_once()
+    for _ in range(14):
+        timer.now += 0.01
+        robot.refresh_scan("t", 0)
+        robot.cycle(arm, 0.01)
+    count = len(bus.writes)
+    if fault == "pause":
+        robot.pause()
+    if fault == "stale":
+        timer.now += 0.33
+    if fault == "load":
+        bus.load["shoulder_lift"] = 601
+    if fault == "torque":
+        bus.torque["elbow_flex"] = 0
+    if fault == "lag":
+        bus.position["wrist_roll"] += 120
+    if fault == "skip":
+        robot.refresh_scan("t", 2)
+    robot.cycle(arm, 0.2 if fault == "freeze" else 0.01)
+    robot.cycle(arm, 0.01)
+    assert robot.scan is None and len(bus.writes) == count
+    arm.hold_enabled.assert_called_once_with(body_only=True)
+    arm.move_gripper.assert_not_called()
+    arm.release_for_teaching.assert_not_called()
+
+
+def test_no_enable_after_cancel_or_drift():
+    robot, arm, bus, _ = fake_bus()
+    robot.begin_scan("t", START)
+    robot.pause()
+    robot.cycle(arm, 0.01)
+    arm.latch_and_enable.assert_not_called()
+    robot.begin_scan("t2", START)
+    bus.position["elbow_flex"] += 55
+    robot.cycle(arm, 0.01)
+    arm.latch_and_enable.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "interruption", [None, "camera", "watch", "stop", "marker", "shift"]
+)
+def test_supervised_route(monkeypatch, tmp_path, interruption):
+    robot, arm, bus, timer = fake_bus()
+    frame = SimpleNamespace(
+        stamp=timer.now,
+        calibrated=True,
+        color=SimpleNamespace(shape=(720, 1280, 3)),
+        projection=P,
+        generation=1,
+        lock_data=(1,),
+        rms=2.0,
+    )
+    rig = SimpleNamespace(
+        online=True,
+        robot=robot,
+        camera=Mock(fixed=None),
+        frame=frame,
+        reset_detected=False,
+        stop=lambda: robot.pause(),
+        history=deque(maxlen=60),
+        close=Mock(),
+    )
+    clock = SimpleNamespace(monotonic=lambda: timer.now, perf_counter=lambda: timer.now)
+    monkeypatch.setattr(pad_scan, "time", clock)
+    monkeypatch.setattr(pad_scan, "BASE", tmp_path)
+    monkeypatch.setattr(session, "time", clock)
+    monkeypatch.setattr(session.Workspace, "load_pair", lambda: (W, None))
+
+    def sample(frame, pose):
+        return project(P, adjust(tool(pose)[:3, 3], W, [15, -11, 2]))[0]
+
+    monkeypatch.setattr(pad_scan, "detect_pad", sample)
+
+    def poll():
+        rig.state = robot.snapshot()
+        rig.pose = [rig.state["matching"][n]["actual_deg"] for n in BODY] + [42.0]
+        rig.history.append((timer.now, rig.pose, True))
+        frame.stamp = timer.now
+
+    rig.poll = poll
+
+    def submit(f, *args):
+        job = Future()
+        job.set_result(f(*args))
+        return job
+
+    s = session.Session(rig, Mock(), Mock())
+    monkeypatch.setattr(s.pool, "submit", submit)
+    for _ in range(30):
+        timer.now += 0.02
+        s.tick(timer.now)
+    s.command("scan_plan", owner="one")
+    assert s.pad_scan and s.pad_scan.data["state"] == "ready", s.notice
+    for args in [{"owner": "two", "clear": True}, {"owner": "one", "clear": False}]:
+        s.command("scan_begin", **args)
+        assert s.phase == "idle"
+    s.command("scan_begin", owner="one", clear=True)
+    assert s.phase == "pad_scan"
+    entered = timer.now
+    for i in range(5400):
+        timer.now += 0.02
+        if interruption != "watch":
+            s.pad_scan.watch = timer.now
+        if i == 30 and interruption:
+            if interruption == "camera":
+                frame.calibrated = False
+            elif interruption == "marker":
+                frame.projection = {**P, "eye": [0.12, 0.2, 0.4]}
+            elif interruption == "shift":
+                bus.position["shoulder_pan"] += 60
+            elif interruption == "stop":
+                s.command("stop")
+        robot.cycle(arm, 0.02)
+        s.tick(timer.now)
+        if timer.now - entered < 5:
+            arm.latch_and_enable.assert_not_called()
+        if s.phase != "pad_scan":
+            break
+    robot.cycle(arm, 0.02)
+    if interruption:
+        assert s.phase in {"stopped", "error"} and s.pad_scan is None
+        arm.latch_and_enable.assert_not_called()
+        arm.move_raw.assert_not_called()
+        s.close()
+        return
+    assert s.phase == "stopped", s.message
+    assert s.pad_scan.data["accepted"] == 13, s.message
+    assert s.pad_scan.proposal.forward == pytest.approx(145, abs=0.1)
+    assert s.workspace == W
+    assert s.pad_scan.proposal.height == W.height
+    assert robot.scan is None
+    arm.hold_enabled.assert_called_once_with(body_only=True)
+    arm.move_gripper.assert_not_called()
+    assert all(
+        abs(a[k] - b[k]) <= TICKS_PER_DEGREE * 12 * 0.02001
+        for a, b in zip(bus.writes, bus.writes[1:])
+        for k in BODY
+    )
+    assert 45 < timer.now - entered < 65
+    poll()
+    monkeypatch.setattr(session.Workspace, "save", Mock())
+    s.command("scan_apply", owner="another")
+    assert s.workspace == W
+    s.command("scan_apply", owner="one")
+    assert s.workspace.forward == pytest.approx(145, abs=0.1), s.notice
+    assert s.workspace.height == W.height
+    assert s.pad_scan is None
+    s.close()

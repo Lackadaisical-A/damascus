@@ -1,21 +1,31 @@
 """One state machine for the browser and wearable. No AI output can authorize alignment."""
 
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+import logging
 import threading
 import time
 import uuid
-import logging
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+
 import numpy as np
 
-from . import voice, simulation as sim
-from .workspace import Workspace
+from . import simulation as sim
+from . import voice
 from .grasp_check import hand_states, live_opening
+from .pad_scan import IDLE_SCAN, PadScan
 from .policy import MAX_SAMPLES, validate_samples
-from .rollout import geometry, table_points, MAX_QUERIES
+from .rollout import MAX_QUERIES, geometry, table_points
+from .workspace import Workspace
 
-
-MOTION = {"capture", "return", "countdown", "aligning", "relaxing", "teaching"}
+MOTION = {
+    "capture",
+    "return",
+    "countdown",
+    "aligning",
+    "relaxing",
+    "teaching",
+    "pad_scan",
+}
 IDLE = {"idle", "stopped", "error", "preview"}
 MAX_COVER_SECONDS = 2.0
 
@@ -54,8 +64,10 @@ class Session:
         self.last_sample = 0
         self.live_query = False
         self.hand = False
+        self.pad_scan = None
 
     def reset_take(self):
+        self.pad_scan = None
         self.hold()
         self.cancel_input()
         self.save_job = None
@@ -160,6 +172,7 @@ class Session:
             self.rig.stop()
 
     def stop(self, reason="Stopped. The arm is on hold.", error=False):
+        self.pad_scan = None
         if self.hand and self.phase in {"relaxing", "teaching"}:
             reason = (
                 reason if error else "Recording stopped."
@@ -420,6 +433,49 @@ class Session:
                 return
             if self.releasing:
                 return
+            if self.phase == "pad_scan":
+                if action in ("voice", "click"):
+                    self.stop(
+                        "Calibration interrupted. Check the arm before starting again."
+                    )
+                return
+            if action in ("scan_connect", "scan_plan", "scan_begin", "scan_apply"):
+                if (
+                    self.sim
+                    or not self.rig
+                    or self.phase not in ("idle", "stopped", "error")
+                    or self.voice_state
+                    or self.library_run is not None
+                    or self.samples
+                ):
+                    raise ValueError(
+                        "Use Real with no active take, voice request or prediction."
+                    )
+                owner = args.get("owner")
+                if action == "scan_connect":
+                    self.rig.connect()
+                    self.notice = "Connecting to the SO-101 for read-only measurements."
+                elif action == "scan_plan":
+                    self.pad_scan = None
+                    self.pad_scan = PadScan(self.rig, self.workspace, owner)
+                    self.revision += 1
+                elif not self.pad_scan:
+                    raise ValueError("Check the route first.")
+                elif action == "scan_begin":
+                    self.pad_scan.arm(
+                        self.rig, self.workspace, owner, args.get("clear")
+                    )
+                    self.set(
+                        "pad_scan",
+                        "Stay clear. Motor power starts after the countdown.",
+                        "",
+                    )
+                    self.remaining = 5
+                else:
+                    self.pad_scan.apply(self, owner)
+                return
+            if action != "sound":
+                self.pad_scan = None
             if action == "reference":
                 if (
                     not self.rig
@@ -582,6 +638,12 @@ class Session:
                 return
             if action:
                 self.command(action)
+        if self.phase == "pad_scan":
+            try:
+                self.pad_scan.tick(self)
+            except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+                self.stop(str(exc), True)
+            return
         if self.voice_job and self.voice_job.done():
             try:
                 self.handle_reply()
@@ -726,6 +788,7 @@ class Session:
             pose, cloud = rig.pose, f.cloud if f else None
             floor = self.workspace.z
         return dict(
+            scan=self.pad_scan.data if self.pad_scan else IDLE_SCAN,
             workspace=asdict(self.workspace),
             locked=bool(rig and getattr(rig.camera, "fixed", None) is not None),
             lockable=bool(f and getattr(f, "lock_data", None) is not None),

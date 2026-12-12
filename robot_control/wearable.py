@@ -4,31 +4,33 @@ Only the worker thread owns COM6. UI updates replace a single latest input;
 there is no motion queue. Connecting is read-only; motion needs manual enable.
 """
 
-from copy import deepcopy
-from collections import deque
 import json
 import logging
 import math
-from pathlib import Path
 import queue
 import threading
 import time
+from collections import deque
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
 
-from robot_control.gestures import ClickGestures
-from robot_control.arm import Arm, BODY, JOINTS
-from robot_control.joystick import JoystickClaw
-from robot_control.urdf_mapping import JointMapping
 from robot_control.alignment import Alignment
+from robot_control.arm import BODY, JOINTS, Arm
+from robot_control.gestures import ClickGestures
+from robot_control.joystick import JoystickClaw
+from robot_control.pose_scan import ScanDrive, ScanPermit, check_load, require_permit
 from robot_control.tuning import (
+    LEAD_RANGE,
+    RANGES,
     apply_values,
-    tuning_values,
     control_values,
     lead_degrees,
-    RANGES,
-    LEAD_RANGE,
+    tuning_values,
 )
-from wearable_test.retarget import Retargeter
+from robot_control.urdf_mapping import JointMapping
 from wearable_test.io import fresh_frame
+from wearable_test.retarget import Retargeter
 
 HERE = Path(__file__).resolve().parent
 URDF = HERE.parent / "so101_sim/model/so101_new_calib.urdf"
@@ -235,6 +237,7 @@ class WearableRobot:
         self.source_hub = None
         self.reference_state = None
         self.generation = 0
+        self.scan = self.scan_permit = None
         self.pause_pending = None
         self.pending_reply = None
         self.enabled = False
@@ -289,6 +292,7 @@ class WearableRobot:
             self.generation += 1
             self.commands = queue.Queue()
             self.pause_pending = None
+            self.scan = self.scan_permit = None
             self.enabled = self.aligning = False
             self.alignment = None
             self.claw.pause("Reconnect requires manual enable")
@@ -399,6 +403,28 @@ class WearableRobot:
             generation = self.generation
         self.commands.put((command, generation, self.clock(), request_id))
 
+    def begin_scan(self, ticket, start):
+        with self.lock:
+            if self.closed.is_set() or self.pause_pending or self.scan_permit:
+                raise ValueError("Wait for the arm to stop before scanning.")
+            now = self.clock()
+            self.scan_permit = ScanPermit(ticket, self.generation, now, 0, tuple(start))
+            self.commands.put(("scan", self.generation, now, ticket))
+
+    def refresh_scan(self, ticket, index):
+        with self.lock:
+            now = self.clock()
+            permit = require_permit(self.scan_permit, ticket, self.generation, now)
+            self.scan_permit = replace(permit, seen=now, index=index)
+
+    def scan_guard(self, ticket, started):
+        with self.lock:
+            if self.closed.is_set() or self.timer() - started >= 0.15:
+                raise ValueError("Stale servo data. Calibration stopped.")
+            return require_permit(
+                self.scan_permit, ticket, self.generation, self.clock()
+            )
+
     def pause(self, reason="operator pause"):
         if self.haptics is not None:
             self.haptics.stop(reason)
@@ -407,6 +433,7 @@ class WearableRobot:
                 1  # Invalidates queued enables, including one being checked.
             )
             self.pause_pending = reason
+            self.scan_permit = None
 
     def snapshot(self):
         with self.lock:
@@ -536,13 +563,19 @@ class WearableRobot:
     def pause_motion(self, arm, reason):
         if self.haptics is not None:
             self.haptics.stop(reason)
+        scanning = self.scan is not None
+        self.scan = None
+        with self.lock:
+            self.scan_permit = None
         had_control = self.enabled or self.claw.enabled
         self.clicks.reset()
         self.enabled = False
         self.aligning = False
         self.alignment = None
         self.claw.pause(reason)
-        if had_control:
+        if scanning:
+            arm.hold_enabled(body_only=True)
+        elif had_control:
             arm.hold_enabled()
         self.note("PAUSED: " + reason + ". Manual enable required.")
 
@@ -616,6 +649,36 @@ class WearableRobot:
                 )
                 continue
             try:
+                if self.scan is not None:
+                    raise ValueError("Stop the pose scan first.")
+                if command == "scan":
+                    if self.enabled or self.claw.enabled or self.aligning:
+                        raise ValueError("Stop following before calibration.")
+                    self.scan_guard(request_id, telemetry_started)
+                    check_load(loads, self.config)
+                    arm.validate_gripper()
+                    arm.validate_motion()
+                    measured = arm.positions()
+                    permit = self.scan_guard(request_id, telemetry_started)
+                    if any(
+                        not arm.limits(n)[0] <= measured[n] <= arm.limits(n)[1]
+                        for n in BODY
+                    ):
+                        raise ValueError("Start pose outside servo limits.")
+                    self.scan = ScanDrive(
+                        permit,
+                        measured,
+                        self.joint_mapping,
+                        {n: arm.limits(n) for n in BODY},
+                        self.config,
+                        self.clock(),
+                    )
+                    self.scan_guard(request_id, telemetry_started)
+                    arm.latch_and_enable(measured)
+                    new_arm = True
+                    self.note("Camera calibration. Stop holds the arm.")
+                    self.enable_reply(request_id, True, "Calibration powered.")
+                    continue
                 if command == "release_for_teaching":
                     if self.enabled or self.claw.enabled or self.aligning:
                         raise ValueError("Stop following before hand teaching.")
@@ -623,7 +686,9 @@ class WearableRobot:
                     arm.validate_motion()
                     arm.validate_gripper()
                     with self.lock:
-                        cancelled = self.closed.is_set() or generation != self.generation
+                        cancelled = (
+                            self.closed.is_set() or generation != self.generation
+                        )
                     if cancelled or self.clock() - requested_at > 0.5:
                         raise ValueError("Motor release cancelled.")
                     torque = arm.release_for_teaching()
@@ -725,6 +790,13 @@ class WearableRobot:
         limited = []
         flags = {}
         try:
+            if self.scan is not None and not new_arm:
+                permit = self.scan_guard(self.scan.ticket, telemetry_started)
+                targets = self.scan.step(
+                    permit.index, positions, loads, torque, dt, self.clock()
+                )
+                self.scan_guard(self.scan.ticket, telemetry_started)
+                arm.move_raw(targets)
             if self.enabled and not new_arm:
                 if self.timer() - telemetry_started >= 0.25:
                     raise ValueError("robot telemetry too slow/stale")
@@ -809,6 +881,9 @@ class WearableRobot:
                 self.pending_reply = None
             self.status.update(
                 sample_time=telemetry_started,
+                scan_index=self.scan.index if self.scan is not None else None,
+                scan_settled=bool(self.scan and self.scan.settled),
+                raw_limits={n: arm.limits(n) for n in BODY},
                 connected=True,
                 enabled=self.enabled,
                 claw_enabled=self.claw.enabled,
@@ -956,13 +1031,18 @@ class WearableRobot:
         finally:
             if self.haptics is not None:
                 self.haptics.stop("robot controller stopped")
+            scanning = self.scan is not None
+            self.scan = self.scan_permit = None
             self.enabled = False
             self.aligning = False
             self.claw.pause("controller stopped")
             self.clicks.reset()
             if arm is not None:
                 try:
-                    arm.hold_enabled()
+                    if scanning:
+                        arm.hold_enabled(body_only=True)
+                    else:
+                        arm.hold_enabled()
                 except Exception:
                     logging.getLogger("wearable").exception("Could not send robot hold")
                 try:
