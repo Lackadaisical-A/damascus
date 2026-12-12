@@ -18,6 +18,24 @@ from damascus.workspace import Workspace
 DROP = 184.15
 
 
+def test_parked_rail_displacement_keeps_table_marker_fixed(monkeypatch, tmp_path):
+    monkeypatch.setattr(workspace, "FILE", tmp_path / "workspace.json")
+    workspace.FILE.write_text('{"height":184.15,"forward":80,"right":150}')
+    home = Workspace.load()
+    assert home.travel == 0
+    for travel in (40, -40, 150, 215):
+        parked = Workspace(DROP, home.forward, home.right, travel)
+        parked.save()
+        assert Workspace.load() == parked
+        assert parked.origin[1] == pytest.approx((travel - 150) / 1000)
+        np.testing.assert_allclose(
+            np.array(parked.origin) + [0, -travel / 1000, 0], home.origin
+        )
+    for travel in (float("nan"), True, 1001, -905):
+        with pytest.raises(ValueError):
+            Workspace(DROP, 80, 150, travel)
+
+
 def test_measurement_and_local_override(monkeypatch, tmp_path):
     monkeypatch.setattr(workspace, "FILE", tmp_path / "settings.json")
     monkeypatch.setenv("BASE_HEIGHT_MM", "184.15")
@@ -38,7 +56,7 @@ def test_measurement_and_local_override(monkeypatch, tmp_path):
 
 
 def test_raised_marker_and_object_cloud():
-    ws = Workspace(DROP, 70, 125)
+    ws = Workspace(DROP, 70, 165, 40)
     k = np.array([[500.0, 0, 320], [0, 500.0, 240], [0, 0, 1]])
     image = np.full((480, 640, 3), 255, np.uint8)
     depth = np.full((480, 640), 0.5, "f")
@@ -109,7 +127,7 @@ def test_raised_simulation_reaches_targets_at_actual_height():
     _, block, tray, floor = layout(DROP)
     assert floor == pytest.approx(Workspace(DROP).z)
     assert block[2] == pytest.approx(floor + 0.018, abs=0.0001)
-    assert tray[2] == pytest.approx(floor + 0.024, abs=0.0001)
+    assert tray[2] == pytest.approx(floor + 0.026, abs=0.0001)
     assert reachability(np.stack([block, tray])) == [True, True]
     assert observe(0, DROP).cloud[:, 2].min() == pytest.approx(floor, abs=0.0001)
 
@@ -146,8 +164,8 @@ def test_mode_switch_invalidates_take_without_arming(monkeypatch, tmp_path):
             generation=device.camera.request[0],
         )
         device.frame = device.camera.frame = stale
-        s.command("workspace", height=DROP, forward=118, right=-30)
-        assert Workspace.load() == Workspace(DROP, 118, -30)
+        s.command("workspace", height=DROP, forward=118, right=-30, travel=25)
+        assert Workspace.load() == Workspace(DROP, 118, -30, 25)
         assert device.frame is None and device.camera.current() is None
         device.camera.frame = stale
         assert device.camera.current() is None
@@ -157,9 +175,9 @@ def test_mode_switch_invalidates_take_without_arming(monkeypatch, tmp_path):
         s.tick(s.now + 2)
         s.command("confirm")
         assert s.authorized
-        s.command("workspace", height=1, forward=0, right=0)
+        s.command("workspace", height=1, forward=0, right=0, travel=0)
         s.command("mode", target="simulation")
-        assert s.workspace.height == DROP and not s.sim
+        assert s.workspace.height == DROP and s.workspace.travel == 25 and not s.sim
         s.command("stop")
         s.command("mode", target="simulation")
         s.releasing.result(timeout=2)

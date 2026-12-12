@@ -43,7 +43,7 @@ y = 211
 my = y - 150
 text(14, 260, "DAMASCUS   /   PAUL STUDIO", 9, True, ACCENT)
 text(14, 245, "Table marker", 24, True)
-text(14, 236, "SO-ARM101    /    Gemini 2", 10, False, MUTED)
+text(14, 236, "SO-101    /    LeSlider    /    Gemini 2", 10, False, MUTED)
 line(14, 229, 76, 229)
 sections = [
     (
@@ -57,35 +57,46 @@ sections = [
         ],
     ),
     (
-        168,
-        "02   Align with the base",
+        177,
+        "02   Mark rail home",
         [
-            "Look down at the table. Align",
-            "the crosshair with the vertical",
-            "axis of the rotating shoulder.",
-            "Point +X along the arm's",
-            "straight-ahead direction.",
+            "Pick a repeatable parking spot.",
+            "Line up two marks on the fixed",
+            "rail and the carriage. Use pen",
+            "or the tabs above, clear of",
+            "the moving parts. This is 0 mm.",
         ],
     ),
     (
-        113,
-        "03   Secure the marker",
+        134,
+        "03   Fix the marker to the table",
         [
-            "Measure 150 mm from the",
-            "pivot to the robot's right.",
-            "Center the marker there.",
-            "Trim on the dashed line and",
-            "tape the white border flat.",
+            "Cut along the dashed outline.",
+            "Tape the white border flat on",
+            "the block and tray surface.",
+            "Point +X straight ahead. Keep",
+            "all four corners in view.",
         ],
     ),
     (
-        60,
-        "04   Check the view",
+        92,
+        "04   Measure at home",
         [
-            "Use Mask in PAUL Studio.",
-            "Keep the four corners, block",
-            "and tray in view. Use one",
-            "copy of this marker.",
+            "Measure from the shoulder",
+            "axis to the marker center.",
+            "Enter Forward, Right and",
+            "Base drop in PAUL Studio.",
+            "Check the pivot in Mask.",
+        ],
+    ),
+    (
+        51,
+        "05   After a sideways move",
+        [
+            "Enter From home in mm.",
+            "Use + for right and - for left.",
+            "Recheck Mask. Keep the",
+            "carriage still during each take.",
         ],
     ),
 ]
@@ -118,7 +129,17 @@ c.setStrokeColor(HexColor(FAINT))
 c.setFillColor(HexColor("#f7f5f9"))
 c.drawPath(p, stroke=1, fill=1)
 text(124, 244, "SO-101 BASE", 10, True, MUTED, True)
-text(124, 238, "Top view", 9, False, MUTED, True)
+text(124, 238, "Home / top view", 9, False, MUTED, True)
+
+# Optional paired index tabs. Only the large square below is a fiducial.
+text(188, 266, "HOME TABS", 8, True, ACCENT, True)
+for label, bottom in (("CARRIAGE", 253), ("RAIL", 243)):
+    c.setDash(3, 2)
+    c.setStrokeColor(HexColor(FAINT))
+    c.rect(175 * mm, bottom * mm, 26 * mm, 10 * mm, stroke=1, fill=0)
+    c.setDash()
+    text(188, bottom + (6 if label == "CARRIAGE" else 2), label, 7, True, MUTED, True)
+    line(188, 253, 188, 257 if label == "CARRIAGE" else 249, ACCENT, 1.4)
 c.setStrokeColor(HexColor(ACCENT))
 c.circle(x * mm, y * mm, 7 * mm, fill=0, stroke=1)
 line(x - 11, y, x + 11, y, ACCENT, 1.2)
@@ -130,16 +151,16 @@ c.setDash(3, 3)
 line(x, y - 22, x, 154)
 line(x, 128, x, my + 53)
 c.setDash()
-text(x, 146, "150 mm", 16, True, ACCENT, True)
-text(x, 139, "Pivot center to marker center", 9, False, MUTED, True)
+text(x, 146, "150 mm example", 14, True, ACCENT, True)
+text(x, 139, "Measure your actual center-to-center offsets", 9, False, MUTED, True)
 text(x, 132, "Robot's right (-Y)", 9, True, MUTED, True)
 c.setDash(4, 3)
 c.setStrokeColor(HexColor(FAINT))
 c.rect((x - 53) * mm, (my - 53) * mm, 106 * mm, 106 * mm, stroke=1, fill=0)
 c.setDash()
 text(91, 118, "ArUco 4x4   /   ID 0", 8, True, MUTED)
-text(184, 118, "+X", 8, True, ACCENT, True)
-arrow(188, 119, 197, 119)
+text(172, 110, "+X", 8, True, ACCENT, True)
+arrow(177, 111, 193, 111)
 # Short center ticks stay outside the quiet zone.
 for sign in [-1, 1]:
     line(x, my + 50 * sign, x, my + 55 * sign, ACCENT, 1)

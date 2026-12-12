@@ -16,19 +16,28 @@ class Workspace:
     height: float = 0.0
     forward: float = 0.0
     right: float = 150.0
+    # Signed manual displacement from a marked home on a side-to-side rail.
+    # The marker stays on the table. Positive values move the arm right.
+    travel: float = 0.0
 
     def __post_init__(self):
         if any(
             type(v) not in (int, float) or not math.isfinite(v)
-            for v in (self.height, self.forward, self.right)
+            for v in (self.height, self.forward, self.right, self.travel)
         ):
-            raise ValueError("Use millimetres for all three measurements.")
+            raise ValueError("Use millimetres for all workspace measurements.")
         if (
             not -300 <= self.height <= 600
-            or max(abs(self.forward), abs(self.right)) > 1000
+            or max(
+                abs(self.forward),
+                abs(self.right),
+                abs(self.travel),
+                abs(self.right - self.travel),
+            )
+            > 1000
         ):
             raise ValueError(
-                "Check the measurements in mm. Height must be between -300 and 600."
+                "Use a drop of −300 to 600 mm and offsets within ±1000 mm."
             )
 
     @property
@@ -37,7 +46,11 @@ class Workspace:
 
     @property
     def origin(self):
-        return (PIVOT_X + self.forward / 1000, -self.right / 1000, self.z)
+        return (
+            PIVOT_X + self.forward / 1000,
+            (self.travel - self.right) / 1000,
+            self.z,
+        )
 
     @classmethod
     def from_env(cls):

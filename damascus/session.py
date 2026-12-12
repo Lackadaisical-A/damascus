@@ -103,7 +103,7 @@ class Session:
             self.set("switching", "Releasing the camera and serial ports…", "")
             self.releasing = self.pool.submit(retired.close)
 
-    def calibrate_table(self, height, forward, right):
+    def calibrate_table(self, height, forward, right, travel):
         if (
             not self.rig
             or self.phase not in IDLE | {"preparing", "ready"}
@@ -113,7 +113,7 @@ class Session:
                 "Select Real and stop the current demonstration before calibration."
             )
             return
-        workspace = Workspace(height, forward, right)
+        workspace = Workspace(height, forward, right, travel)
         workspace.save()
         self.reset_take()
         self.workspace = workspace
@@ -273,7 +273,10 @@ class Session:
                 return
             if action == "workspace":
                 self.calibrate_table(
-                    args.get("height"), args.get("forward"), args.get("right")
+                    args.get("height"),
+                    args.get("forward"),
+                    args.get("right"),
+                    args.get("travel", self.workspace.travel),
                 )
                 return
             if action == "sound":
@@ -455,16 +458,18 @@ class Session:
         rig = self.rig
         f = rig.frame if rig else None
         height = self.workspace.height
-        pose = rig.pose if rig else sim.pose_at(self.elapsed, height)
-        cloud = (
-            sim.observe(self.elapsed, height).cloud
-            if self.sim
-            else (f.cloud if f else None)
-        )
-        simulated_floor = sim.layout(height)[3] if self.sim else None
+        if self.sim:
+            scene, block, yaw = sim.scene_at(self.elapsed, height)
+            pose, cloud = scene.pose, scene.cloud
+            _, _, tray, floor = sim.layout(height)
+        else:
+            block, tray, yaw = None, None, 0
+            pose, cloud = rig.pose, f.cloud if f else None
+            floor = self.workspace.z
         return dict(
             workspace=asdict(self.workspace),
-            floor=simulated_floor if self.sim else self.workspace.z,
+            floor=floor,
+            flatFallback=self.sim and floor != self.workspace.z,
             alignment=f.alignment if f else "",
             planeRms=f.rms if f else None,
             viewAngle=f.angle if f else None,
@@ -484,8 +489,9 @@ class Session:
             samples=len(self.samples),
             pose=pose,
             goal=rig.preview if rig and self.phase == "countdown" else None,
-            block=None if rig else list(sim.block_at(self.elapsed, pose, height)),
-            tray=list(sim.layout(height)[2]) if self.sim else None,
+            block=block,
+            blockYaw=yaw,
+            tray=list(tray) if self.sim else None,
             prediction=self.prediction if self.phase == "preview" else None,
             liveQuery=self.live_query,
             voice=self.voice_state,

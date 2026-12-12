@@ -7,7 +7,18 @@ export const JOINTS = [
   'gripper',
 ].map((key) => ({ key }))
 export type Mode = 'rgb' | 'depth' | 'mask'
-export type Workspace = { height: number; forward: number; right: number }
+export type Workspace = {
+  height: number
+  forward: number
+  right: number
+  travel: number
+}
+export function markerRight({
+  right,
+  travel,
+}: Pick<Workspace, 'right' | 'travel'>) {
+  return right - (travel ?? 0)
+}
 export function modeShortcut(
   e: Pick<
     KeyboardEvent,
@@ -46,6 +57,8 @@ export type Preview = {
 export type Snapshot = {
   workspace: Workspace
   floor: number
+  flatFallback: boolean
+  blockYaw: number
   alignment: string
   planeRms: number | null
   viewAngle: number | null

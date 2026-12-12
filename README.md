@@ -17,13 +17,13 @@ cd damascus
 
 Open [PAUL Studio](http://127.0.0.1:8767/) if the browser does not open automatically. Select **Sim** or **Real** in the header, or press **M** with focus outside text fields and dialogs. Switching clears the current example. Stop an active take first. Both default URLs (ports 8765 and 8767) share the same session and mode across all tabs. The launch flag sets the starting mode only when a new server starts.
 
-**Sim** leaves the camera and serial ports closed. It generates a block transfer and runs the actual local checkpoint. Use **Start setup**, then **Calibrate & follow**. A simulated take ends after about ten seconds. Watch the short prediction, drag the timeline and switch between the predicted and current poses.
+**Sim** leaves the camera and serial ports closed. It generates a block transfer and runs the actual local checkpoint. Use **Start setup**, then **Calibrate & follow**. Drag the virtual camera to orbit, scroll to zoom toward the block and double-click to reset the view. The scripted pickup uses the SO-101 finger geometry and a 36 mm cube. The point cloud and visible cube use the same pose. A take ends after about ten seconds. Watch the short prediction, drag the timeline and switch between the predicted and current poses.
 
 Setup uses a locked Windows Python 3.12 environment, installs the frontend, and provisions Instant Policy under `~/.local/share/damascus` in WSL. It verifies the checkpoint's SHA-256, runs a GPU prediction and runs the tests. The upstream binary needs Linux and Python 3.10.15. For another distribution, pass `-Distribution` to setup and set `PAUL_WSL` in the local `.env`. The `-SkipPolicy` flag allows an interface build and unit tests without WSL. Teaching waits for an available worker.
 
 ## Set up the table
 
-1. Secure the arm and work surface so neither shifts. If using a raised LeSlider, keep the carriage fixed and the work surface parallel to the underside of the arm base. The twin illustrates the support. No rail travel is modeled or commanded. Keep the physical power cutoff accessible. Clear the arm's reach, including the path to its alignment pose. Software Stop requests a powered hold. It does not remove motor power.
+1. Secure the arm and work surface so neither shifts. If using a raised LeSlider, keep the carriage parked and the work surface parallel to the underside of the arm base. The support in the twin is illustrative. Keep the physical power cutoff accessible. Clear the arm's reach, including the path to its alignment pose. Software Stop requests a powered hold. It does not remove motor power.
 2. Print the [US Letter sheet](output/pdf/PAUL-table-marker.pdf) at **100% / Actual size**. Verify the 50 mm scale and the 80 mm outer black square. Use one copy. The upper outline illustrates the base and the crosshair marks the rotating shoulder axis.
 3. Tape the marker flat on the **same surface as the block and tray**. Point +X in the straight-ahead direction of the arm. Leave the white border intact. The sheet shows a center 150 mm right of the pivot with zero forward offset. If this position is obstructed or off the work surface, use another visible spot and measure its offsets.
 4. Fix the Orbbec Gemini 2 above or beside the table. Include all four marker corners, the gripper, a saturated orange block and a cyan tray. Keep similarly colored items out of view. Avoid occluding the block completely during the grasp.
@@ -45,6 +45,14 @@ Choose **Real** on the page to open the camera and wearable connections. The arm
 5. Check that **Mask** identifies both objects. Use **Sample color** for each in **Calibrate workspace** and click on the object in RGB if needed. The reach estimate checks for a vertical pose using the arm model. It does not model collisions or prove the physical path is clear.
 
 The app saves measurements locally in `.runtime/workspace.local.json`. This overrides the initial `.env` defaults `BASE_HEIGHT_MM`, `MARKER_X` and `MARKER_Y` (the latter two in meters in `base_link`). A legacy `MARKER_Z` is read if the drop is unset. Simulation uses the same height for the virtual block transfer when reachable. **Flat fixture** indicates a fallback to the flat example.
+
+### LeSlider and a fixed table marker
+
+Tape the single 80 mm marker to the work surface. At a repeatable parking spot, line up two index marks on the fixed rail and the nonrotating carriage. The optional tabs on the printed sheet are visual guides for you. Keep them clear of moving parts. Measure **Forward** and **Right** at this home position. Leave **From home** at 0 mm.
+
+For a rail running left to right, stop the session before repositioning. In **Real → Calibrate workspace → LeSlider position**, enter the signed displacement from home. A shift 40 mm to the robot's right is +40. If the marker started 150 mm right of the pivot, the new separation is 110 mm. A move to 40 mm left of home is −40. Save, then verify the pivot in **Mask**. The saved offset persists until changed. At home, select **Use 0 mm** and save again.
+
+PAUL Studio neither drives nor senses rail movement. Keep the carriage stationary throughout each demonstration. For a diagonal or front-to-back rail, keep the offset at zero and remeasure both horizontal distances at the selected position. The camera cannot detect a moved base from the fixed marker alone.
 
 ## Teach a demonstration
 

@@ -75,6 +75,7 @@ def app_for(simulate=False):
             "camera": bool(s.rig and s.rig.frame),
             "registered": bool(s.rig and s.rig.frame and s.rig.frame.calibrated),
             "height": s.workspace.height,
+            "travel": s.workspace.travel,
             "arm": bool(s.rig and s.rig.online),
             "wearable": bool(s.rig and s.rig.fresh),
         }
@@ -168,6 +169,7 @@ def app_for(simulate=False):
                                 "height",
                                 "forward",
                                 "right",
+                                "travel",
                             )
                         },
                     )

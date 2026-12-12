@@ -7,7 +7,7 @@ import {
   MousePointer2,
   ScanLine,
 } from 'lucide-react'
-import type { Snapshot, Workspace } from './config'
+import { markerRight, type Snapshot, type Workspace } from './config'
 type Props = {
   s: Snapshot
   enabled: boolean
@@ -20,7 +20,13 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
     height: String(s.workspace.height),
     forward: String(s.workspace.forward),
     right: String(s.workspace.right),
+    travel: String(s.workspace.travel ?? 0),
   })
+  const effective = markerRight({
+    right: Number(values.right),
+    travel: Number(values.travel),
+  })
+  const invalid = Math.abs(effective) > 1000
   const changed = (Object.keys(values) as (keyof Workspace)[]).some(
     (k) => !values[k].trim() || Number(values[k]) !== s.workspace[k],
   )
@@ -83,14 +89,15 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
               height: Number(values.height),
               forward: Number(values.forward),
               right: Number(values.right),
+              travel: Number(values.travel),
             })
         }}
       >
         <div className="kicker">Table & marker</div>
         <p>
-          Measure the drop from the underside of the SO-101 base. Measure
-          forward and right from the shoulder pivot to the marker center. Use
-          negative values for back or left.
+          Measure the drop from the underside of the SO-101 base. At your marked
+          home position, measure from the shoulder pivot to the marker center.
+          Use negative values for back or left.
         </p>
         <div className="measurements">
           {input('height', 'Base drop', -300, 600)}
@@ -102,7 +109,44 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
           {(Number(values.height) / 25.4).toFixed(2)} in drop · Keep the table
           parallel to the base
         </small>
-        <button type="submit" className="primary" disabled={!enabled}>
+        <details className="railSettings" open={s.workspace.travel !== 0}>
+          <summary>
+            LeSlider position <span>{Number(values.travel) || 0} mm</span>
+          </summary>
+          <p>
+            Mark one home position on the fixed rail. For a side-to-side rail,
+            enter the parked carriage’s distance from home. Right is positive,
+            left is negative. Keep the carriage still throughout each take.
+          </p>
+          <div className="measurements">
+            {input('travel', 'From home')}
+            <button
+              type="button"
+              onClick={() => set({ ...values, travel: '0' })}
+            >
+              Use 0 mm
+            </button>
+          </div>
+          <small role="status">
+            {invalid
+              ? 'Effective offset must be within ±1000 mm.'
+              : !values.travel || !values.right
+                ? 'Enter both distances.'
+                : 'Marker center · ' +
+                  Math.abs(Number(effective.toFixed(2))) +
+                  ' mm ' +
+                  (effective < 0 ? 'left' : 'right') +
+                  ' of the current pivot'}
+          </small>
+          <small>
+            Manual measurement only. This does not move or track the rail.
+          </small>
+        </details>
+        <button
+          type="submit"
+          className="primary"
+          disabled={!enabled || invalid}
+        >
           <ScanLine />
           {changed ? 'Save & calibrate' : 'Calibrate workspace'}
         </button>

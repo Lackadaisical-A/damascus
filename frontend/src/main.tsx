@@ -395,6 +395,7 @@ function App() {
                   workspace={s.workspace}
                   pose={s.pose}
                   block={s.block}
+                  blockYaw={s.blockYaw}
                   tray={s.tray}
                   reset={0}
                   mode={view}
@@ -439,12 +440,12 @@ function App() {
               )}
               <div className="feedFoot">
                 <span>
-                  <Camera size={14} />
-                  {simulation ? 'Virtual camera' : 'Orbbec Gemini 2'}
+                  {simulation ? <Orbit size={14} /> : <Camera size={14} />}
+                  {simulation ? 'Drag to orbit' : 'Orbbec Gemini 2'}
                 </span>
                 <span>
                   {simulation
-                    ? s.floor === 0 && s.workspace.height !== 0
+                    ? s.flatFallback
                       ? 'Flat fixture'
                       : s.workspace.height
                         ? s.workspace.height + ' mm drop'
@@ -460,7 +461,15 @@ function App() {
                     'dot ' + (online && s.registered ? 'green' : 'pendingDot')
                   }
                 />
-                <span>{s.workspace.height} mm drop</span>
+                <span>
+                  {s.workspace.height} mm drop
+                  {s.workspace.travel
+                    ? ' · Rail ' +
+                      (s.workspace.travel > 0 ? '+' : '') +
+                      s.workspace.travel +
+                      ' mm'
+                    : ''}
+                </span>
                 <span className="alignmentNote" role="status">
                   {waiting
                     ? 'Reconnecting…'

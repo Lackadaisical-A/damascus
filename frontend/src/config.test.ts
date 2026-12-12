@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest'
-import { modeShortcut, samplePreview } from './config'
+import { markerRight, modeShortcut, samplePreview } from './config'
+
+it('keeps the marker fixed when the carriage parks right or left of home', () => {
+  expect(markerRight({ right: 150, travel: 40 })).toBe(110)
+  expect(markerRight({ right: 150, travel: -40 })).toBe(190)
+  expect(markerRight({ right: 50, travel: 90 })).toBe(-40)
+})
 import { jointAngles, MODEL_JOINTS } from './robot/so101'
 
 it('only switches with a single unmodified M outside text fields and dialogs', () => {

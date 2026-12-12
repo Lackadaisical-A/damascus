@@ -3,7 +3,13 @@ import * as T from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { loadSO101, setRobotPose, disposeModel } from './robot/so101'
-import { START, type Mode, type Preview, type Workspace } from './config'
+import {
+  START,
+  markerRight,
+  type Mode,
+  type Preview,
+  type Workspace,
+} from './config'
 
 type Props = {
   twin?: boolean
@@ -12,6 +18,7 @@ type Props = {
   pose?: number[]
   goal?: number[] | null
   block?: number[]
+  blockYaw?: number
   tray?: number[]
   mode?: Mode
   reset: number
@@ -59,8 +66,9 @@ export default function Scene(props: Props) {
   }, [props])
   const twin = !!props.twin
   const tableZ = props.floor ?? 0
+  const railHomeY = (props.workspace?.travel ?? 0) / 1000
   const markerX = 0.0388353 + (props.workspace?.forward ?? 0) / 1000
-  const markerY = -(props.workspace?.right ?? 150) / 1000
+  const markerY = -(props.workspace ? markerRight(props.workspace) : 150) / 1000
   useEffect(() => {
     const el = container.current!
     const abort = new AbortController()
@@ -87,11 +95,14 @@ export default function Scene(props: Props) {
     const camera = new T.PerspectiveCamera(twin ? 32 : 33, 1, 0.004, 5)
     camera.up.set(0, 0, 1)
     const controls = new OrbitControls(camera, renderer.domElement)
-    controls.enablePan = false
+    controls.enablePan = !twin
+    controls.zoomToCursor = !twin
     controls.maxPolarAngle = 1.51
-    controls.minDistance = 0.27
+    controls.minDistance = twin ? 0.27 : 0.14
     controls.maxDistance = 1.75
-    controls.enabled = twin
+    if (!twin)
+      renderer.domElement.title =
+        'Drag to orbit · Scroll to zoom · Double-click to reset'
     let dirty = true
     const resize = () => {
       const { clientWidth: w, clientHeight: h } = el
@@ -117,14 +128,17 @@ export default function Scene(props: Props) {
           (twin
             ? new V(0.19, -0.69, 0.224)
             : tableZ < -0.03
-              ? new V(0.24, -0.664, 0.42)
-              : new V(-0.28, -0.59, 0.55)
+              ? new V(-0.035, -0.664, 0.42)
+              : new V(-0.035, -0.59, 0.55)
           ).multiplyScalar(scale),
         )
       controls.update()
       dirty = true
     }
     home()
+    renderer.domElement.addEventListener('dblclick', home, {
+      signal: abort.signal,
+    })
     controls.addEventListener('change', () => {
       dirty = true
     })
@@ -238,16 +252,15 @@ export default function Scene(props: Props) {
         return m
       }
       block = box([0.036, 0.036, 0.036], 0xff6c13, 0.0022)
-      block.rotation.z = -0.25
       tray = new T.Group()
-      const bottom = box([0.118, 0.105, 0.007], 0x1b9dae, 0.003)
-      bottom.position.z = 0.002
+      const bottom = box([0.115, 0.1, 0.008], 0x1b9dae, 0.002)
+      bottom.position.z = 0.004
       tray.add(bottom)
       for (const side of [-1, 1]) {
-        const a = box([0.006, 0.104, 0.023], 0x32bfcc),
-          b = box([0.112, 0.006, 0.023], 0x32bfcc)
-        a.position.set(0.056 * side, 0, 0.012)
-        b.position.set(0, 0.049 * side, 0.012)
+        const a = box([0.005, 0.1, 0.024], 0x32bfcc),
+          b = box([0.115, 0.005, 0.024], 0x32bfcc)
+        a.position.set(0.055 * side, 0, 0.012)
+        b.position.set(0, 0.048 * side, 0.012)
         tray.add(a, b)
       }
       const base = box([0.13, 0.14, 0.005], 0x373943)
@@ -307,19 +320,20 @@ export default function Scene(props: Props) {
       const steel = twin ? 0x755897 : 0x333844
       const accent = twin ? 0xa688e9 : 0x3ab1b5
       support([0.11, 0.138, 0.011], [0.016, 0, -0.008], steel)
-      support([0.032, 0.5, 0.024], [-0.028, 0, -0.026], steel)
-      support([0.003, 0.5, 0.004], [-0.012, 0, -0.024], accent)
+      // The camera is in the arm frame. The fixed rail and table marker
+      // therefore shift together when the parked offset changes.
+      const halfSpan = Math.max(0.25, Math.abs(railHomeY) + 0.1)
+      support([0.032, halfSpan * 2, 0.024], [-0.028, railHomeY, -0.026], steel)
+      support([0.003, halfSpan * 2, 0.004], [-0.012, railHomeY, -0.024], accent)
+      support([0.004, 0.003, 0.022], [-0.011, railHomeY, -0.026], 0xe4b8ff)
       for (const sign of [-1, 1]) {
+        const footY = railHomeY + sign * (halfSpan - 0.015)
         support(
           [0.041, 0.027, -tableZ - 0.036],
-          [-0.028, sign * 0.235, (tableZ - 0.036) / 2],
+          [-0.028, footY, (tableZ - 0.036) / 2],
           steel,
         )
-        support(
-          [0.076, 0.043, 0.009],
-          [-0.028, sign * 0.235, tableZ + 0.004],
-          accent,
-        )
+        support([0.076, 0.043, 0.009], [-0.028, footY, tableZ + 0.004], accent)
       }
     }
     let robot: Awaited<ReturnType<typeof loadSO101>> | undefined
@@ -400,6 +414,8 @@ export default function Scene(props: Props) {
         p.pose,
         p.goal,
         p.block,
+        p.blockYaw,
+        p.tray,
         p.mode,
         p.points,
         p.prediction?.frames[0]?.xyz,
@@ -419,6 +435,7 @@ export default function Scene(props: Props) {
       })
       if (block && tray) {
         block.position.fromArray(p.block ?? [0.159, -0.069, 0.019])
+        block.rotation.z = p.blockYaw ?? 0
         tray.position.set(p.tray?.[0] ?? 0.166, p.tray?.[1] ?? 0.086, tableZ)
         parts.forEach(([obj, material]) => {
           obj.material = p.mode === 'mask' ? mask : material
@@ -497,7 +514,7 @@ export default function Scene(props: Props) {
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [twin, tableZ, markerX, markerY])
+  }, [twin, tableZ, markerX, markerY, railHomeY])
   return (
     <div className="scene" ref={container}>
       {issue && <p className="sceneError">{issue}</p>}
