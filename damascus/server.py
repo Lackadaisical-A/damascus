@@ -2,29 +2,32 @@
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager, suppress
 import logging
 import os
 import socket
 import time
+from contextlib import asynccontextmanager, suppress
 
-from dotenv import load_dotenv
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Response, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
-from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 import uvicorn
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import JSONResponse
 
 from .camera import marker_svg
 from .library_api import library
-from .skills import Skills
+from .live import stream_frames
 from .policy import BASE, Policy
 from .rig import Rig
 from .rollout import teaching
-from .session import Session, MOTION
+from .session import MOTION, Session
+from .skills import Skills
 from .voice import Speaker
+
+logger = logging.getLogger(__name__)
 
 
 def app_for(simulate=False):
@@ -46,7 +49,7 @@ def app_for(simulate=False):
                 try:
                     session.tick(time.monotonic())
                 except Exception as exc:
-                    logging.exception("Session held")
+                    logger.exception("Session held")
                     session.stop(str(exc), True)
                     await asyncio.sleep(0.2)
                 await asyncio.sleep(0.016)
@@ -147,21 +150,8 @@ def app_for(simulate=False):
         if not rig or mode not in ("rgb", "depth", "mask"):
             raise HTTPException(404)
 
-        async def frames():
-            last = None
-            while app.state.session.rig is rig:
-                f = rig.camera.current()
-                if f and f.stamp != last:
-                    last = f.stamp
-                    yield (
-                        b"--paul\r\nContent-Type: image/jpeg\r\n\r\n"
-                        + f.images[mode]
-                        + b"\r\n"
-                    )
-                await asyncio.sleep(0.04)
-
         return StreamingResponse(
-            frames(),
+            stream_frames(rig.camera, mode, lambda: app.state.session.rig is rig),
             media_type="multipart/x-mixed-replace; boundary=paul",
             headers={
                 "Cache-Control": "no-store",

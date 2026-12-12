@@ -10,6 +10,11 @@ import numpy as np
 TRAY_TOLERANCE = 0.014
 
 
+def minimum_pixels(area):
+    """Scale support for deliberately selected small parts, never for auto-detection."""
+    return int(np.clip(area * 0.4, 32, 60))
+
+
 def measured(rows, cols, depth, k, transform, surface):
     z = depth[rows, cols]
     xyz = np.column_stack(
@@ -37,7 +42,7 @@ class BlockMemory:
         rows, cols, _ = region
         pts, good = measured(rows, cols, depth, k, transform, surface)
         indices = np.flatnonzero(good)
-        if len(indices) < 50:
+        if len(indices) < min(50, minimum_pixels(len(rows))):
             return
         if len(indices) > 4096:
             indices = indices[np.linspace(0, len(indices) - 1, 4096, dtype=int)]
@@ -99,17 +104,18 @@ class BlockMemory:
         # never evidence that something is covering the block.
         self.covered = nearer.mean() >= 0.55
         self.obstructed = nearer.mean() >= 0.06
-        if same.sum() >= max(60, len(same) * 0.16):
+        support = minimum_pixels(len(self.points))
+        if same.sum() >= max(support, len(same) * 0.16):
             pixels = np.unique(v[same] * w + u[same])
             rows, cols = np.divmod(pixels, w)
             pts, good = measured(rows, cols, depth, k, transform, surface)
-            if good.sum() >= max(50, len(same) * 0.15):
+            if good.sum() >= max(min(50, support), len(same) * 0.15):
                 self.matched = (rows[good], cols[good], pts[good])
                 # Count unique measured pixels against the entire reference,
                 # including invalid and out-of-frame samples in the denominator.
                 # A split silhouette can still show both sides of the part.
                 if not self.obstructed and good.sum() >= max(
-                    60, len(self.points) * 0.72
+                    support, len(self.points) * 0.72
                 ):
                     span = np.ptp(np.column_stack((cols[good], rows[good])), axis=0)
                     self.intact = bool(np.all(span >= np.ptp(xy, axis=0) * 0.75))

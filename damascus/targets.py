@@ -1,11 +1,12 @@
 """Select a stationary tray and follow a separate object in aligned RGB-D."""
 
 from dataclasses import dataclass
+from time import monotonic
 
 import cv2
 import numpy as np
 
-from .occlusion import TRAY_TOLERANCE, BlockMemory, measured
+from .occlusion import TRAY_TOLERANCE, BlockMemory, measured, minimum_pixels
 from .tracking import Appearance, SurfaceTrack
 
 NAMES = ("Block", "Tray")
@@ -79,9 +80,9 @@ def appearance(hsv, gray, pick, default):
     ) * 255
 
 
-def metric_points(rows, cols, depth, k, transform, surface, limit):
+def metric_points(rows, cols, depth, k, transform, surface, limit, minimum=50):
     pts, good = measured(rows, cols, depth, k, transform, surface)
-    if good.sum() < 50:
+    if good.sum() < minimum:
         return (
             None,
             "Outside workspace or too close to the table. Check the pivot and offsets.",
@@ -105,11 +106,70 @@ class Targets:
     def __init__(self, picks=(None, None)):
         self.picks = picks
         self.tray_depth = None
+        self.tray_pixels = None
         self.track = None
         self.memory = BlockMemory()
+        self.start_surface = BlockMemory()
+        self.lost_since = None
+        self.return_matches = 0
         self.tracking = "missing"
         self.estimate = None
         self.issues = {}
+
+    def returned_part(self, image, depth, k, transform, surface):
+        """Reacquire a reset part only on its original measured surface."""
+        now = monotonic()
+        if self.lost_since is None:
+            self.lost_since = now
+        # The take rejects a missing interval >0.5 s. Never bridge a carry
+        # with a jump back to the starting pose or search the entire room.
+        if now - self.lost_since < 0.6:
+            return None
+        self.start_surface.inspect(
+            image, depth, k, transform, surface, None, self.track.model, self.tray_depth
+        )
+        self.return_matches = (
+            self.return_matches + 1 if self.start_surface.intact else 0
+        )
+        if self.return_matches < 2:
+            return None
+        region = self.start_surface.matched
+        self.memory = BlockMemory()
+        self.track = SurfaceTrack(region, depth, self.track.model)
+        return region
+
+    def stationary_tray(self, image, depth, k, transform, surface, overlay):
+        """Recheck the selected support at its original pixels, never the whole room."""
+        pick = self.picks[1]
+        rows, cols = self.tray_pixels
+        if pick.polygon:
+            cv2.polylines(
+                overlay, [np.int32(pick.polygon)], True, COLORS[1], 2, cv2.LINE_AA
+            )
+        z = depth[rows, cols]
+        good = (
+            (z > 0.09)
+            & (z < 1.7)
+            & (np.abs(z - self.tray_depth[rows, cols]) <= TRAY_TOLERANCE)
+        )
+        if not pick.polygon:
+            # A point pick used the local hue/brightness, including dark trays.
+            pixels = image[rows, cols][None, :]
+            hsv = cv2.split(cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV))
+            gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+            good &= appearance(hsv, gray, pick, 0)[0] != 0
+        if good.sum() < max(60, len(rows) // 6):
+            return None, "Tray moved or hidden."
+        rows, cols = rows[good], cols[good]
+        if transform is None:
+            return (rows, cols, None), ""
+        # Render the full mask, but bound the cost of projecting a large tray.
+        # Use live depth and spread the sample uniformly across the visible pixels.
+        step = max(1, len(rows) // 4096)
+        points, reason = metric_points(
+            rows[::step], cols[::step], depth, k, transform, surface, 0.35
+        )
+        return ((rows, cols, points), "") if points is not None else (None, reason)
 
     def outlined(self, index, image, depth, valid, k, transform, surface, overlay):
         pick = self.picks[index]
@@ -118,7 +178,8 @@ class Targets:
         mask = np.zeros_like(valid, dtype=np.uint8)
         cv2.fillPoly(mask, [contour], 255)
         mask = cv2.erode(mask, KERNEL)
-        minimum = max(60, cv2.countNonZero(mask) // 6)
+        area = cv2.countNonZero(mask)
+        minimum = max(minimum_pixels(area) if not index else 60, area // 6)
         mask[~valid] = 0
         if cv2.countNonZero(mask) < minimum:
             return None, "Too little depth inside the outline. Try light matte tape."
@@ -128,17 +189,13 @@ class Targets:
             mask[roi] &= pick.model.mask(image[roi]).astype(np.uint8) * 255
             if cv2.countNonZero(mask) < minimum:
                 return None, "The part moved. Outline it again in the live view."
-        if self.tray_depth is not None:
-            if index:
-                mask[
-                    (self.tray_depth == 0)
-                    | (np.abs(self.tray_depth - depth) > TRAY_TOLERANCE)
-                ] = 0
-            else:
-                mask[
-                    (self.tray_depth > 0) & (depth >= self.tray_depth - TRAY_TOLERANCE)
-                ] = 0
+        if self.tray_depth is not None and not index:
+            mask[
+                (self.tray_depth > 0) & (depth >= self.tray_depth - TRAY_TOLERANCE)
+            ] = 0
         rows, cols = np.nonzero(mask)
+        if 0 < len(rows) < 60 and min(np.ptp(rows), np.ptp(cols)) < 4:
+            return None, "Too little depth across the part. Trace the solid face."
         if len(rows) < minimum:
             return (
                 None,
@@ -149,7 +206,14 @@ class Targets:
         if transform is None:
             return (rows, cols, None), ""
         points, reason = metric_points(
-            rows, cols, depth, k, transform, surface, (0.12, 0.35)[index]
+            rows,
+            cols,
+            depth,
+            k,
+            transform,
+            surface,
+            (0.12, 0.35)[index],
+            min(minimum, 50),
         )
         if points is None:
             return None, reason
@@ -159,6 +223,7 @@ class Targets:
             # The eroded interior is good for policy observations. Also
             # exclude the stationary rim when the part crosses the edge.
             self.tray_depth = np.zeros_like(depth)
+            self.tray_pixels = (rows, cols)
             cv2.fillPoly(mask, [contour], 255)
             np.copyto(self.tray_depth, depth, where=(mask != 0) & valid)
         return (rows, cols, points), ""
@@ -173,20 +238,16 @@ class Targets:
             mask[
                 (self.tray_depth > 0) & (depth >= self.tray_depth - TRAY_TOLERANCE)
             ] = 0
-        if index == 1 and self.tray_depth is not None:
-            mask[
-                (self.tray_depth == 0)
-                | (np.abs(self.tray_depth - depth) > TRAY_TOLERANCE)
-            ] = 0
         mask[~valid] = 0
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, KERNEL)
         _, regions, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
-        candidates = np.flatnonzero(stats[1:, 4] >= 60) + 1
+        minimum = 32 if pick and index == 0 else 60
+        candidates = np.flatnonzero(stats[1:, 4] >= minimum) + 1
         candidates = candidates[np.argsort(-stats[candidates, 4])]
         reason = "No match. Click the object in RGB."
         if not pick:
             candidates = candidates[:4]
-        elif index == 0 or self.tray_depth is None:
+        else:
             patch = np.s_[
                 max(0, pick.y - 2) : pick.y + 3, max(0, pick.x - 2) : pick.x + 3
             ]
@@ -203,17 +264,24 @@ class Targets:
             reason = (
                 "Too few matching depth pixels. Click a solid patch or use matte tape."
             )
-        else:
-            reason = "Tray moved or hidden. Uncover it or select again."
         for i in candidates:
             x, y, w, h, _ = stats[i]
+            if stats[i, 4] < 60 and min(w, h) < 5:
+                continue
             rows, cols = np.nonzero(regions[y : y + h, x : x + w] == i)
             rows += y
             cols += x
             points = None
             if transform is not None:
                 points, reason = metric_points(
-                    rows, cols, depth, k, transform, surface, (0.12, 0.35)[index]
+                    rows,
+                    cols,
+                    depth,
+                    k,
+                    transform,
+                    surface,
+                    (0.12, 0.35)[index],
+                    min(minimum, 50),
                 )
                 if points is None:
                     continue
@@ -224,20 +292,21 @@ class Targets:
                 and self.tray_depth is None
             ):
                 self.tray_depth = np.zeros_like(depth)
+                self.tray_pixels = (rows, cols)
                 self.tray_depth[rows, cols] = depth[rows, cols]
             return (rows, cols, points), ""
         return None, reason
 
     def segment(self, image, depth, k, transform, surface, hues=(13, 93), gripper=None):
-        hsv = cv2.split(cv2.cvtColor(image, cv2.COLOR_BGR2HSV))
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if any(self.picks) else None
-        valid = (depth > 0.09) & (depth < 1.7)
+        hsv = gray = valid = None
         overlay = cv2.convertScaleAbs(image, alpha=0.30)
         self.issues = {}
         self.estimate = None
         self.tracking = "missing"
         if transform is None:
             self.memory = BlockMemory()
+            self.lost_since = None
+            self.return_matches = 0
         prediction = self.memory.inspect(
             image,
             depth,
@@ -268,23 +337,55 @@ class Targets:
                     self.memory.matched if self.memory.intact else None,
                 )
                 why = "Lost the selected part. Check Mask and reselect it if needed."
+                if (
+                    region is None
+                    and not self.memory.covered
+                    and self.memory.matched is None
+                ):
+                    region = self.returned_part(image, depth, k, transform, surface)
+                if (
+                    region is not None
+                    or self.memory.covered
+                    or self.memory.matched is not None
+                ):
+                    self.lost_since = None
+                    self.return_matches = 0
                 if partial:
                     self.tracking = "partial"
             elif i == 0 and self.memory.obstructed:
                 region, why = None, "Block obscured. Uncover it to resume tracking."
-            elif pick and pick.polygon:
-                region, why = self.outlined(
-                    i, image, depth, valid, k, transform, surface, overlay
+            elif i == 1 and self.tray_pixels is not None:
+                region, why = self.stationary_tray(
+                    image, depth, k, transform, surface, overlay
                 )
             else:
-                mask = appearance(hsv, gray, pick, int(hues[i]))
-                if i == 0 and pick and pick.model is not None:
-                    mask[~pick.model.mask(image)] = 0
-                region, why = self.locate(i, mask, depth, valid, k, transform, surface)
+                if valid is None:
+                    valid = (depth > 0.09) & (depth < 1.7)
+                if pick and pick.polygon:
+                    region, why = self.outlined(
+                        i, image, depth, valid, k, transform, surface, overlay
+                    )
+                else:
+                    if hsv is None:
+                        hsv = cv2.split(cv2.cvtColor(image, cv2.COLOR_BGR2HSV))
+                        gray = (
+                            cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+                            if any(self.picks)
+                            else None
+                        )
+                    mask = appearance(hsv, gray, pick, int(hues[i]))
+                    if i == 0 and pick and pick.model is not None:
+                        mask[~pick.model.mask(image)] = 0
+                    region, why = self.locate(
+                        i, mask, depth, valid, k, transform, surface
+                    )
             if i == 0 and transform is not None:
                 if region is not None and self.tracking != "partial":
                     if self.track is None and pick and pick.model is not None:
                         self.track = SurfaceTrack(region, depth, pick.model)
+                        self.start_surface.remember(
+                            region, image, depth, k, transform, surface
+                        )
                     # Never shrink the saved reference by learning from a
                     # subset of itself. Refresh it only from a new detection.
                     if region is not self.memory.matched:

@@ -159,3 +159,100 @@ def test_depth_holes_do_not_shrink_the_reference_or_hide_real_cover():
     depth[:, 48:95] = 0
     assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is None
     assert tracker.tracking == "missing"
+
+
+@pytest.mark.parametrize("outline", [True, False])
+def test_small_manual_part_keeps_measured_support(outline):
+    def tiny(x, hole=False):
+        image, depth = printed_part(missing=True)
+        image[121:128, x : x + 10] = NAVY
+        depth[121:128, x : x + 10] = 0.445
+        if hole:
+            depth[121:128, x : x + 2] = 0
+        return image, depth
+
+    image, depth = tiny(68)
+    pick = (
+        Pick.trace(image, box(68, 121, 10, 7))
+        if outline
+        else Pick.sample(image, 72 / 320, 124 / 240)
+    )
+    tracker = Targets((pick, Pick.trace(image, box(178, 94, 115, 79))))
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is not None
+    for x in range(71, 103, 4):
+        image, depth = tiny(x, hole=True)
+        _, cloud, _ = tracker.segment(image, depth, K, POSE, TABLE.z)
+        assert cloud is not None and tracker.tracking == "visible"
+        np.testing.assert_allclose(cloud[:1024, 2], 0.055, atol=1e-5)
+    depth[121:128, x : x + 10] = 0
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is None
+
+
+def test_touching_similar_finger_is_excluded_by_depth_step():
+    tracker = selected(True)
+    image, depth = printed_part()
+    # The touching strip is similar in colour and well inside the previous
+    # broad depth gate, but belongs to a nearer finger.
+    image[110:147, 95:110] = NAVY
+    depth[110:147, 95:110] = 0.406
+    _, cloud, _ = tracker.segment(image, depth, K, POSE, TABLE.z)
+    assert tracker.tracking == "visible"
+    np.testing.assert_allclose(cloud[:1024, 2], 0.055, atol=1e-5)
+
+
+def test_single_frame_jump_cannot_replace_part():
+    tracker = selected(True)
+    image, depth = printed_part(z=0.375)
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is None
+    _, cloud, _ = tracker.segment(*printed_part(), K, POSE, TABLE.z)
+    np.testing.assert_allclose(cloud[:1024, 2], 0.055, atol=1e-5)
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is None
+    _, cloud, _ = tracker.segment(image, depth, K, POSE, TABLE.z)
+    np.testing.assert_allclose(cloud[:1024, 2], 0.125, atol=1e-5)
+
+
+def test_shadow_needs_nearby_matching_shape_and_depth():
+    native = (140, 130, 115)
+    darker = (77, 71, 63)
+    image, depth = printed_part(color=native)
+    block = Pick.trace(image, box(50, 117, 44, 26))
+    tracker = Targets((block, Pick.trace(image, box(178, 94, 115, 79))))
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is not None
+
+    # A similarly dark surface 40 mm nearer the camera cannot stand in for it.
+    def track(**kw):
+        return tracker.segment(*printed_part(color=darker, **kw), K, POSE, TABLE.z)[1]
+
+    assert track(z=0.405) is None
+    assert track(z=0.405) is None
+    assert track(x=105) is None
+    for x in (75, 80, 85):
+        cloud = track(x=x)
+        assert cloud is not None
+        np.testing.assert_allclose(cloud[:1024, 2], 0.055, atol=1e-5)
+    assert (
+        tracker.segment(*printed_part(x=90, color=native), K, POSE, TABLE.z)[1]
+        is not None
+    )
+
+
+def test_return_to_start_requires_two_full_matches_after_loss(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("damascus.targets.monotonic", lambda: clock[0])
+    tracker = selected(True)
+
+    def track(**kw):
+        return tracker.segment(*printed_part(**kw), K, POSE, TABLE.z)[1]
+
+    for x in range(80, 225, 8):
+        assert track(x=x) is not None
+    assert track() is None
+    clock[0] += 0.7
+    assert track(z=0.409) is None
+    assert track(z=0.409) is None
+    assert track() is None
+    assert track(missing=True) is None
+    assert track() is None
+    assert track() is not None
+    assert tracker.tracking == "visible" and tracker.estimate is None
+    assert track(x=80) is not None

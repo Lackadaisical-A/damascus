@@ -72,6 +72,8 @@ After either manual selection PAUL needs both objects selected. The mask shows t
 
 Each manual block selection fits a small color model to the selected pixels and nearby background. The tracker keeps this model fixed until you select another part. It searches near the last observation and the projected grip position, checking current depth and apparent size as the part turns and rises. The camera must still measure enough of the surface. Deep shadows, depth holes, nearby objects with a similar appearance and long occlusions can break tracking. Select again in the current lighting if necessary. This runs locally before Instant Policy processes the demonstration and leaves the policy weights unchanged.
 
+For a small part, trace a solid face with measurable depth. PAUL scales the minimum pixel count to the selection and separates touching surfaces across sharp depth changes. A sudden large jump needs a second measured match. If the part goes missing between takes, return it to the original spot in the same orientation. PAUL checks the original surface twice before reacquiring it. This does not repair a gap in an interrupted take.
+
 Keep the tray still, move the block slowly and leave part of it visible to the camera while gripping. Keeping the tray fixed lets PAUL distinguish a dark block above a dark tray by depth. If depth is missing, try a broad strip of light matte tape on the visible face and select it again. Re-select both objects after moving the camera, restarting the server or changing modes. Selections are held in memory.
 
 **Partial match** means some of the part’s color and depth measurements agree, but the match is too weak for setup. If this persists, clear the gripper from the view, check **Depth** for gaps and redraw the outline close to the edge. When the shape splits or merges with nearby pixels, PAUL can verify it against the last clear surface. A strong match across that surface still counts for setup.
@@ -158,6 +160,9 @@ The backend uses `GEMINI_API_KEY` or the existing PAUL key in `~/Documents/HackP
 The server binds to loopback. Camera frames, masks, joint telemetry and object geometry stay on this machine. Teaching holds up to two minutes of measurements in memory. Completed skills persist locally without camera video, audio or transcripts. Recordings, calibration and diagnostic files are excluded from Git. Instant Policy conditions on one demonstration at inference time. The console never plays a recording or a prediction back to the hardware.
 
 ## Checks and troubleshooting
+
+- The camera and tracker run on Windows. The local HTTP feed sends the latest frame and only encodes a mask or depth image when requested. Each multipart image carries `X-Frame-Age-Ms`, the time from receiving the sensor pair in Python to preparing the HTTP response. It excludes camera, USB, network and browser delay. WebSockets carry controls and telemetry. WSL handles Instant Policy inference.
+- Both teaching modes use the same measured joints and fixed finger geometry. The wearable can use gripper load to help detect contact. If the cross is off, check the pivot and rail direction first, then compare the stationary wrist and fixed finger in more than one pose. An error in one view is insufficient to set joint offsets.
 
 - The **Devices & settings** panel reports camera, serial, Gemini and checkpoint status. Close other camera viewers and serial monitors before connecting. If you plug in the arm during setup, select **Retry arm connection**. If a take was interrupted, start setup again.
 - If the policy stays offline, check `.runtime/policy-worker.log` and rerun `.\setup.ps1`. A cold start can take several seconds.

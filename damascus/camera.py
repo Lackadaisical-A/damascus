@@ -1,16 +1,20 @@
 """A single Orbbec owner. Only the local operator can view the RGB-D feed."""
 
-from dataclasses import dataclass
+import logging
 import threading
 import time
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
-from .workspace import PIVOT_X, PIVOT_Z, Workspace
-from .plane import Tracker, desk_width_hint, refine_plane
-from .fixed_camera import FixedCamera
-from .targets import Pick, Targets
 
+from .fixed_camera import FixedCamera
+from .live import FrameImages, FrameSignal
+from .plane import Tracker, desk_width_hint, refine_plane
+from .targets import Pick, Targets
+from .workspace import PIVOT_X, PIVOT_Z, Workspace
+
+logger = logging.getLogger(__name__)
 DICT = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
 DETECT = cv2.aruco.ArucoDetector(DICT)
 # A phone marker can be only 20 pixels tall from an oblique camera. Sample
@@ -149,14 +153,14 @@ def check_table(bgr, k, depth, workspace):
 
 def base_projection(transform, k, width, height):
     """Map a normalized RGB pixel (x, y, 1) to a ray in base_link."""
-    return dict(
-        eye=transform[:3, 3].tolist(),
-        rays=(
+    return {
+        "eye": transform[:3, 3].tolist(),
+        "rays": (
             transform[:3, :3] @ np.linalg.inv(k) @ np.diag([width, height, 1])
         ).tolist(),
-        pivotX=PIVOT_X,
-        pivotZ=PIVOT_Z,
-    )
+        "pivotX": PIVOT_X,
+        "pivotZ": PIVOT_Z,
+    }
 
 
 def draw_reference(image, k, transform, tcp=None, part=None):
@@ -241,7 +245,7 @@ class Frame:
     stamp: float
     cloud: np.ndarray | None
     labels: list
-    images: dict
+    images: FrameImages | dict
     color: np.ndarray
     calibrated: bool
     alignment: str = ""
@@ -265,6 +269,7 @@ class Camera:
         self.error = "Connecting to Gemini 2"
         self.frame = None
         self.close_event = threading.Event()
+        self.updates = FrameSignal()
         self.picks = (None, None)
         self.gripper = None
         self.fixed = None
@@ -321,6 +326,7 @@ class Camera:
             try:
                 self.stream(ob)
             except Exception as exc:
+                logger.debug("Camera stream interrupted", exc_info=True)
                 self.error = "Orbbec unavailable · " + str(exc)[:150]
                 fixed = self.fixed
                 if fixed is not None:
@@ -384,9 +390,10 @@ class Camera:
                     or abs(c.get_timestamp_us() - d.get_timestamp_us()) > 50000
                 ):
                     continue
-                bgr = cv2.imdecode(
-                    np.frombuffer(c.get_data(), np.uint8), cv2.IMREAD_COLOR
-                )
+                # The SDK owns the buffer. Copy the compressed bytes before
+                # the next acquisition so the HTTP reader can reuse them.
+                jpeg = bytes(c.get_data())
+                bgr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
                 if bgr is None:
                     continue
                 depth = (
@@ -456,20 +463,11 @@ class Camera:
                         if cloud is not None and targets.tracking == "visible"
                         else None,
                     )
-                colored = cv2.applyColorMap(
-                    np.clip(depth * 200, 0, 255).astype("uint8"), cv2.COLORMAP_MAGMA
-                )
-                imgs = {
-                    key: cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 82])[
-                        1
-                    ].tobytes()
-                    for key, image in (("rgb", bgr), ("depth", colored), ("mask", mask))
-                }
                 self.frame = Frame(
                     last,
                     cloud,
                     labels,
-                    imgs,
+                    FrameImages(jpeg, bgr, depth, mask),
                     bgr,
                     transform is not None,
                     message,
@@ -499,10 +497,12 @@ class Camera:
                     fixed,
                 )
                 self.error = ""
+                self.updates.notify()
         finally:
             pipe.stop()
 
     def close(self):
         self.close_event.set()
+        self.updates.notify()
         if self.thread.is_alive():
             self.thread.join(2)
