@@ -20,11 +20,9 @@ import {
   Mic,
   Minimize2,
   Move3D,
-  Pause,
-  Play,
+  Library,
   RotateCcw,
   RefreshCw,
-  Repeat,
   Scan,
   SendHorizontal,
   Settings2,
@@ -39,6 +37,8 @@ import {
   QrCode,
 } from 'lucide-react'
 import Scene from './Scene'
+import Skills from './Skills'
+import Timeline, { clock } from './Timeline'
 import { usePreview } from './usePreview'
 import {
   type Snapshot,
@@ -54,6 +54,7 @@ import Calibration from './Calibration'
 import Survey from './Survey'
 import LiveFeed from './LiveFeed'
 import './styles.css'
+import './skills.css'
 
 const stages = ['Setup', 'Calibrate', 'Teach', 'Preview']
 const stageOf: Record<string, number> = {
@@ -92,11 +93,6 @@ const actions: Record<string, [string, string]> = {
   preview: ['prepare', 'New demo'],
 }
 const views: Mode[] = ['rgb', 'depth', 'mask']
-function clock(seconds: number) {
-  return [Math.floor(seconds / 60), Math.floor(seconds % 60)]
-    .map((t) => String(t).padStart(2, '0'))
-    .join(':')
-}
 function useStation() {
   const [s, set] = useState<Snapshot>()
   const [online, connected] = useState(false)
@@ -161,22 +157,18 @@ function App() {
   const [refresh, setRefresh] = useState(0)
   const [drawing, setDrawing] = useState<SurveyKind | null>(null)
   const [miss, setMiss] = useState(false)
+  const player = usePreview(s, dialog === 'skills')
   const {
     policy: pred,
     active,
     scene: playback,
     track,
     select,
-    playing,
-    loop,
-    setLoop,
-    play,
-    seek,
     fraction,
     seconds,
     error: previewError,
     reload,
-  } = usePreview(s)
+  } = player
   const input = useRef<HTMLInputElement>(null)
   const expanded = expand !== ''
   const simulation = s?.mode === 'simulation'
@@ -252,11 +244,6 @@ function App() {
   const armPose = playback?.pose ?? s?.pose ?? START
   const frame = playback?.frame
   const risky = pred?.frames.filter((f) => f.reachable === false).length ?? 0
-  const playLabel = playing
-    ? 'Pause preview'
-    : fraction === 1
-      ? 'Replay preview'
-      : 'Play preview'
   const sceneLabel =
     track === 'taught' ? 'Taught' : track === 'policy' ? 'Policy' : 'Current'
   const trackNote =
@@ -353,6 +340,16 @@ function App() {
           <span className="studio">PAUL Studio</span>
         </div>
         <div className="flex items-center tools">
+          <button
+            className="libraryLink"
+            aria-label="Saved skills"
+            title="Saved skills"
+            disabled={!!drawing || expanded || !canChange}
+            onClick={() => open('skills')}
+          >
+            <Library />
+            <span>Skills</span>
+          </button>
           <div
             className="modeSwitch"
             role="group"
@@ -719,50 +716,7 @@ function App() {
                 </div>
               )}
             </div>
-            {active && playback && (
-              <div className="scrub">
-                <button
-                  className="icon"
-                  aria-label={playLabel}
-                  title={playLabel}
-                  onClick={() => play(!playing)}
-                >
-                  {playing ? (
-                    <Pause />
-                  ) : fraction === 1 ? (
-                    <RotateCcw />
-                  ) : (
-                    <Play />
-                  )}
-                </button>
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.001"
-                  aria-label="Preview timeline"
-                  value={fraction}
-                  onChange={(e) => {
-                    play(false)
-                    seek(e.target.valueAsNumber)
-                  }}
-                />
-                <span>
-                  {track === 'taught'
-                    ? clock(seconds * fraction) + ' / ' + clock(seconds)
-                    : playback.index + ' / ' + active.frames.length}
-                </span>
-                <button
-                  className="icon loop"
-                  aria-label="Loop preview"
-                  title="Loop preview"
-                  aria-pressed={loop}
-                  onClick={() => setLoop(!loop)}
-                >
-                  <Repeat />
-                </button>
-              </div>
-            )}
+            <Timeline player={player} taught={track === 'taught'} />
           </section>
           <section className="panel training" inert={!!dialog || expanded}>
             <div className="trainHeading">
@@ -865,6 +819,27 @@ function App() {
                             : '')
                         : s.message}
             </p>
+            {s?.savedSkill && (
+              <div className="savedNote">
+                {s.savedSkill.state === 'saving' ? (
+                  <span role="status">Saving demo…</span>
+                ) : s.savedSkill.state === 'saved' ? (
+                  <button disabled={!canChange} onClick={() => open('skills')}>
+                    <Check />
+                    Saved to Skills <ChevronRight />
+                  </button>
+                ) : (
+                  <button
+                    className="saveFailure"
+                    disabled={!canChange}
+                    onClick={() => send('save_again')}
+                  >
+                    <AlertCircle />
+                    Save failed · Retry save
+                  </button>
+                )}
+              </div>
+            )}
             {release && (
               <label className="supportCheck">
                 <input
@@ -1022,7 +997,10 @@ function App() {
           }}
         />
       )}
-      {dialog && (
+      {dialog === 'skills' && s && (
+        <Skills station={s} online={online} close={() => open('')} />
+      )}
+      {dialog && dialog !== 'skills' && (
         <div className="backdrop" onClick={() => open('')}>
           <article
             role="dialog"

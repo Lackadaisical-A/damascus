@@ -22,6 +22,7 @@ BASE = Path(__file__).resolve().parents[1]
 KIN = Kinematics(BASE / "so101_sim/model/so101_new_calib.urdf")
 BOUNDS = np.array([KIN.limits[j] for j in BODY]).T
 HOME = [30, -25, 17, 60, 0, 72]
+MAX_SAMPLES = 1200
 
 
 def tool(pose):
@@ -54,12 +55,18 @@ class Observation:
             raise ValueError("Invalid camera or joint sample")
 
 
-def batch(samples, current):
+def validate_samples(samples):
     if len(samples) < 10:
         raise ValueError("Show the whole movement for at least one second.")
+    if len(samples) > MAX_SAMPLES or samples[0].estimated or samples[-1].estimated:
+        raise ValueError("Incomplete or oversized demonstration.")
     gaps = np.diff([s.stamp for s in samples])
     if (gaps <= 0).any() or (gaps > 0.5).any():
         raise ValueError("Interrupted example. Try again with both objects visible.")
+
+
+def batch(samples, current):
+    validate_samples(samples)
     return dict(
         poses=np.stack([tool(s.pose) for s in samples]),
         clouds=np.stack([s.cloud for s in samples]).astype(np.float32),

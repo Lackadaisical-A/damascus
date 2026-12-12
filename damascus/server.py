@@ -18,6 +18,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 import uvicorn
 
 from .camera import marker_svg
+from .library_api import library
+from .skills import Skills
 from .policy import BASE, Policy
 from .rig import Rig
 from .rollout import teaching
@@ -31,7 +33,9 @@ def app_for(simulate=False):
         (BASE / ".runtime").mkdir(exist_ok=True)
         policy = Policy()
         rig = None if simulate else Rig()
-        session = Session(rig, policy, Speaker())
+        session = Session(
+            rig, policy, Speaker(), Skills(BASE / "recordings" / "skills")
+        )
         app.state.session = session
         policy.start()
         if rig:
@@ -58,6 +62,7 @@ def app_for(simulate=False):
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+    app.include_router(library)
 
     @app.middleware("http")
     async def local_only(request, call_next):
@@ -197,6 +202,7 @@ def app_for(simulate=False):
                     "remount",
                     "finish",
                     "preview",
+                    "save_again",
                     "live",
                     "sound",
                     "pick",

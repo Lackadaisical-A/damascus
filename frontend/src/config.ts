@@ -87,6 +87,7 @@ export type Preview = Geometry & {
   picked?: boolean
 }
 export type Snapshot = {
+  savedSkill?: { state: 'saving' | 'saved' | 'error'; id?: string } | null
   previewId?: string | null
   queryNumber?: number
   queryLimit?: number

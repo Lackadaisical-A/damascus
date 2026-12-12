@@ -118,17 +118,29 @@ Following starts after a three-second countdown and alignment. Keep your arm sti
 
 **Taught** plays the complete example using the original joint measurements, jaw opening, timestamps and segmented surfaces. During inference this view opens first. **Policy** starts automatically once the model finishes. **Current** shows the latest pose. Use the timeline to pause or scrub and the loop icon to toggle repeat. In Real mode the camera feed stays live throughout. Playback runs entirely on the digital twin.
 
-**Retry** runs Instant Policy again from the original starting observation. In Real mode, **Use live** starts a new prediction from the current measured pose and the latest visible part and tray. Both keep the same teaching example. **New demo**, changing Sim/Real, saving workspace calibration and restarting the controller clear the example.
+**Retry** runs Instant Policy again from the original starting observation. In Real mode, **Use live** starts a new prediction from the current measured pose and the latest visible part and tray. Both keep the same teaching example. **New demo**, mode changes, calibration changes and restarts clear the current session. Saved skills remain available.
 
 As in the [upstream simulation](https://github.com/vv19/instant_policy/blob/72281736672a555e9c9834eb15c225e2f1baaf93/sim_utils.py), each model call receives an updated scene. The console projects targets onto the SO-101, then feeds the resulting pose and object points back to the model. It asks for another prediction at a jaw transition or the end of the current group of actions. Orange targets show a rejected pose. The arm holds its last valid pose and the model gets another chance to replan.
 
 The preview approximates a grasp when enough part points lie between the jaws at closure. It moves those points rigidly with the simulated gripper and estimates a vertical drop at release. “Released over the tray” means the projected part center fell within the tray's estimated footprint. This simplified check cannot verify real contact, clearance or a successful placement. The simulation ends on release, a predicted tool position below the table, four calls with little progress or 30 calls. Policy playback uses illustrative timing. The prediction has no motor-command path.
 
+## Save and reuse a skill
+
+When you finish a valid demonstration in **By hand**, **PAUL** or **Sim**, the controller saves it on this computer before running Instant Policy. Look for **Saved to Skills**. If writing fails, use **Retry save** before leaving the session. Stopping early or losing tracking before you finish leaves the take out of the library.
+
+- Open **Skills** to review a take, change its name with the pencil, or switch between **Taught** and the last saved **Policy** prediction. Both timelines work with the camera and arm disconnected. An older **Preview only** entry contains just the prediction.
+- **Predict** runs the local checkpoint again using the saved demonstration and its starting scene. The new forecast replaces the previous forecast for that skill. The example stays unchanged.
+- **Use live** uses a saved real demonstration with the current measured arm pose and visible objects. It requires an idle, connected Real session and calibrated view. The result is temporary. All predictions stay on the digital twin. Opening a skill never starts a hardware connection, changes calibration or commands motors.
+
+Instant Policy uses each example as context at prediction time. Skills share the installed model in WSL. Each skill records the checkpoint SHA-256 and inference settings so the console can check compatibility. A model mismatch still allows playback.
+
+To back up skills, copy the entire `recordings/skills/` folder. Each entry has a unique directory with `skill.json` for metadata and calibration, `demo.npz` for measured joint angles, gripper openings and states, relative times, estimated-frame flags and segmented 3D points, and `policy.json` when a prediction is available. To restore from your backup, put those directories back under `recordings/skills/` and reopen **Skills**. Keep a separate backup when moving or removing the repository.
+
 ## Voice and privacy
 
 The backend uses `GEMINI_API_KEY` or the existing PAUL key in `~/Documents/HackPrinceton26/.env`. To use a different path, set `PAUL_ENV_FILE`. Copy [the example](.env.example) to a local `.env` to override settings. Gemini receives only the requested audio or text and the intent prompt. Windows speech synthesis reads local instructions aloud. Use `-Quiet` or the speaker control to mute guidance.
 
-The server binds to loopback. Camera frames, masks, joint telemetry and object geometry stay on this machine. Each take holds synchronized observations in memory for up to two minutes of teaching. Starting another take clears the old example. Calibration and diagnostic files stay in ignored directories. Instant Policy conditions on one demonstration at inference time. The console never plays a recording or a prediction back to the hardware.
+The server binds to loopback. Camera frames, masks, joint telemetry and object geometry stay on this machine. Teaching holds up to two minutes of measurements in memory. Completed skills persist locally without camera video, audio or transcripts. Recordings, calibration and diagnostic files are excluded from Git. Instant Policy conditions on one demonstration at inference time. The console never plays a recording or a prediction back to the hardware.
 
 ## Checks and troubleshooting
 

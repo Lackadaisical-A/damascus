@@ -1,0 +1,243 @@
+.libraryLink {
+  padding: 7px 11px;
+  border: 1px solid #40384b;
+  border-radius: 10px;
+  color: #e5d0ff;
+  font-size: 13px;
+  background: #211b2a;
+}
+.libraryLink:hover {
+  background: #30263c;
+}
+.savedNote {
+  margin: -6px 0 10px;
+  font-size: 12px;
+  color: #9ee3c9;
+}
+.savedNote button {
+  gap: 5px;
+}
+.savedNote button svg {
+  width: 14px;
+  height: 14px;
+}
+.saveFailure {
+  color: #ffba98;
+}
+.library {
+  width: min(930px, 95vw);
+  padding: 0;
+  max-height: calc(100dvh - 108px);
+}
+.libraryHeading,
+.skillName,
+.skillActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.libraryHeading {
+  padding: 13px 18px 13px 22px;
+  border-bottom: 1px solid var(--edge);
+}
+.libraryHeading h2 {
+  font-size: 18px;
+}
+.libraryHeading h2 svg {
+  color: var(--plum);
+}
+.libraryBody {
+  display: grid;
+  grid-template-columns: minmax(170px, 28%) minmax(0, 1fr);
+}
+.skillList {
+  background: #14131a;
+  padding: 12px;
+  border-right: 1px solid var(--edge);
+  max-height: min(65vh, 620px);
+  overflow-y: auto;
+}
+.skillList button {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  width: 100%;
+  text-align: left;
+  padding: 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.skillList button:hover {
+  background: #211e29;
+}
+.skillList button[aria-pressed='true'] {
+  background: linear-gradient(115deg, #322541, #2a2336);
+  border-color: #5c4476;
+}
+.skillList strong {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.skillList span,
+.skillList time,
+.skillInfo,
+.library footer {
+  font-size: 12px;
+  color: #aaa5ba;
+  font-weight: 400;
+}
+.skillList span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #d8bafa;
+}
+.skillList svg,
+.skillName svg,
+.skillActions svg {
+  height: 15px;
+  width: 15px;
+}
+.skillView {
+  padding: 14px 22px 0;
+  min-width: 0;
+}
+.skillName {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  justify-content: flex-start;
+}
+.skillName h3,
+.noSkills h3 {
+  font: 680 19px/1.3 var(--display);
+  letter-spacing: -0.4px;
+  overflow-wrap: anywhere;
+}
+.skillName .icon {
+  flex-shrink: 0;
+}
+.skillInfo {
+  margin: 2px 0 14px;
+}
+.savedTwin {
+  overflow: hidden;
+  background: radial-gradient(
+    ellipse at 60% 77%,
+    #392950,
+    #1c1726 64%,
+    #12111a
+  );
+  border: 1px solid #383142;
+  border-radius: 13px;
+}
+.savedScene {
+  position: relative;
+  height: clamp(188px, 32vh, 370px);
+  display: grid;
+  place-items: center;
+}
+.skillBusy {
+  position: absolute;
+  inset: 0;
+  background: #15111fbd;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #eee0ff;
+}
+.skillActions {
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+.skillActions .tabs {
+  margin-right: auto;
+}
+.skillActions .primary,
+.skillActions .again {
+  height: 34px;
+  font-size: 13px;
+  flex: none;
+  padding: 0 13px;
+}
+.skillView p {
+  font-size: 12px;
+  margin: 10px 0 15px;
+}
+.library footer,
+.library > small {
+  padding: 12px 22px;
+  border-top: 1px solid var(--edge);
+}
+.library > p,
+.noSkills {
+  text-align: center;
+  padding: 38px 16px;
+}
+.library > p button {
+  display: inline;
+  color: var(--plum);
+}
+.noSkills svg {
+  width: 38px;
+  height: 38px;
+  color: var(--plum);
+  margin: 0 auto 12px;
+}
+@media (max-width: 740px) {
+  .libraryLink span {
+    display: none;
+  }
+  .libraryLink {
+    padding: 6px;
+    border: 0;
+    background: none;
+  }
+  .libraryBody {
+    display: block;
+  }
+  .skillList {
+    display: flex;
+    gap: 6px;
+    padding: 8px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--edge);
+  }
+  .skillList button {
+    flex: 0 0 175px;
+    padding: 8px 10px;
+    margin-bottom: 0;
+    gap: 3px;
+  }
+  .skillView {
+    padding: 10px 12px 0;
+  }
+  .savedScene {
+    height: clamp(190px, 31vh, 290px);
+  }
+  .skillActions .tabs button {
+    padding: 0 7px;
+  }
+  .library footer {
+    padding: 10px 12px;
+  }
+  .savedTwin .scrub {
+    gap: 5px;
+    font-size: 11px;
+  }
+}
+@media (max-width: 420px) {
+  .brand {
+    font-size: 0;
+  }
+  .tools {
+    gap: 2px;
+  }
+}

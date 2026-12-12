@@ -12,6 +12,8 @@ import numpy as np
 
 ROOT = Path.home() / ".local/share/damascus/ip"
 SHA = "119fa871091c7082b98d8a795dd80eca38295c4b7ab454e1f88549194bd4a4a5"
+DIFFUSION_STEPS = 4
+WAYPOINTS = 10
 
 
 def load():
@@ -34,7 +36,7 @@ def load():
         str(path), device="cuda", strict=True, map_location="cuda"
     )
     model.set_num_demos(1)
-    model.set_num_diffusion_steps(4)
+    model.set_num_diffusion_steps(DIFFUSION_STEPS)
     model.eval()
     return model
 
@@ -50,8 +52,8 @@ def condition(data):
     sample = dict(
         T_w_es=list(poses), pcds=list(clouds), grips=grips.astype(int).tolist()
     )
-    demo = sample_to_cond_demo(sample, 10)
-    if len(demo["obs"]) != 10:
+    demo = sample_to_cond_demo(sample, WAYPOINTS)
+    if len(demo["obs"]) != WAYPOINTS:
         raise ValueError("Could not extract ten waypoints")
     return demo
 

@@ -38,7 +38,7 @@ function useTrack(
   return id && id === resource?.id ? resource : undefined
 }
 
-export function usePreview(s?: Snapshot) {
+export function usePreview(s?: Snapshot, suspended = false) {
   const [attempt, retry] = useState(0)
   const id = s?.previewId
   const ready = s?.phase === 'preview'
@@ -46,14 +46,6 @@ export function usePreview(s?: Snapshot) {
   const forecast = useTrack(ready ? id : null, 'policy', attempt)
   const policy = forecast?.data ?? s?.prediction
   const [track, select] = useState<Track>('policy')
-  const [fraction, setFraction] = useState(0)
-  const position = useRef(0)
-  function seek(value: number) {
-    position.current = value
-    setFraction(value)
-  }
-  const [playing, play] = useState(false)
-  const [loop, setLoop] = useState(true)
   const active =
     track === 'policy' ? policy : track === 'taught' ? taught?.data : null
   const error =
@@ -66,14 +58,39 @@ export function usePreview(s?: Snapshot) {
   useEffect(() => {
     select(ready ? 'policy' : 'taught')
   }, [id, ready])
+  const player = usePlayer(active, [id, ready, track].join('/'), suspended)
+  return {
+    ...player,
+    policy,
+    track,
+    select,
+    error,
+    reload: () => retry((a) => a + 1),
+  }
+}
+
+export function usePlayer(
+  active: Preview | null | undefined,
+  playbackKey: string,
+  suspended = false,
+) {
+  const [fraction, setFraction] = useState(0)
+  const position = useRef(0)
+  function seek(value: number) {
+    position.current = value
+    setFraction(value)
+  }
+  const [playing, play] = useState(false)
+  const [loop, setLoop] = useState(true)
+
   const available = !!active
   useEffect(() => {
     seek(0)
     play(available)
-  }, [id, ready, track, available])
+  }, [playbackKey, available])
   const seconds = active ? duration(active) : 0
   useEffect(() => {
-    if (!playing || !seconds) return
+    if (suspended || !playing || !seconds) return
     let start = performance.now(),
       base = position.current >= 1 ? 0 : position.current
     let handle = 0
@@ -92,12 +109,10 @@ export function usePreview(s?: Snapshot) {
     }
     handle = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(handle)
-  }, [playing, seconds, track, id, loop, ready])
+  }, [playing, seconds, playbackKey, loop, suspended])
+
   return {
-    policy,
     active,
-    track,
-    select,
     playing,
     loop,
     setLoop,
@@ -105,8 +120,6 @@ export function usePreview(s?: Snapshot) {
     seek,
     fraction,
     seconds,
-    error,
-    reload: () => retry((a) => a + 1),
     scene: active ? sampleScene(active, fraction) : undefined,
   }
 }

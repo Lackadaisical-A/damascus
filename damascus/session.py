@@ -5,22 +5,26 @@ from dataclasses import asdict
 import threading
 import time
 import uuid
+import logging
 import numpy as np
 
 from . import voice, simulation as sim
 from .workspace import Workspace
+from .policy import MAX_SAMPLES, validate_samples
 from .rollout import geometry, table_points, MAX_QUERIES
 
 
 MOTION = {"capture", "return", "countdown", "aligning", "relaxing", "teaching"}
 IDLE = {"idle", "stopped", "error", "preview"}
-MAX_SAMPLES = 1200
 MAX_COVER_SECONDS = 2.0
 
 
 class Session:
-    def __init__(self, rig, policy, speaker):
+    def __init__(self, rig, policy, speaker, skills=None):
         self.rig, self.policy, self.speaker = rig, policy, speaker
+        self.skills = skills
+        self.save_job = None
+        self.library_run = None
         self.sim = rig is None
         self.workspace = Workspace.load()
         if rig:
@@ -53,6 +57,7 @@ class Session:
     def reset_take(self):
         self.hold()
         self.cancel_input()
+        self.save_job = None
         self.samples.clear()
         self.bridged = 0
         self.job = self.prediction = None
@@ -137,6 +142,8 @@ class Session:
         self.speaker.say("")
 
     def hold(self):
+        if self.library_run is not None:
+            self.library_run.set()
         self.cancel_rollout.set()
         self.preview_id = None
         self.authorized = False
@@ -160,6 +167,7 @@ class Session:
         if self.hand and redo:
             raise ValueError("Choose PAUL to recalibrate the wearable.")
         self.hold()
+        self.save_job = None
         self.prediction = None
         self.samples.clear()
         self.bridged = 0
@@ -214,7 +222,7 @@ class Session:
             if self.cancel_rollout is cancel and not cancel.is_set():
                 self.query_number = number
 
-        self.preview_scene = geometry(current.cloud, self.sim)
+        scene = geometry(current.cloud, self.sim)
         self.prediction = None
         self.set(
             "processing",
@@ -222,14 +230,77 @@ class Session:
             "Got it. Let me show you what I learned.",
         )
         floor = sim.layout(self.workspace.height)[3] if self.sim else self.workspace.z
-        self.job = self.pool.submit(
-            self.policy.infer,
+        demo, simulated, saved = (
             list(self.samples),
-            current,
-            simulated=self.sim,
-            floor=floor,
-            cancel=cancel,
-            progress=progress,
+            self.sim,
+            self.save_job,
+        )
+
+        def infer():
+            # Finish writing the demonstration before GPU work. A disk error
+            # should be visible without making the in-memory take unusable.
+            key = saved.result() if saved and saved.exception() is None else None
+            result = self.policy.infer(
+                demo,
+                current,
+                simulated=simulated,
+                floor=floor,
+                cancel=cancel,
+                progress=progress,
+            )
+            result.update(scene)
+            if key and not live and not cancel.is_set():
+                self.cache_prediction(key, result)
+            return result
+
+        self.job = self.pool.submit(infer)
+
+    def cache_prediction(self, key, result):
+        try:
+            self.skills.save_policy(key, result)
+        except (OSError, ValueError, TypeError, KeyError):
+            logging.exception("Saved demonstration without the optional forecast")
+
+    def save_take(self):
+        if not self.skills:
+            return
+        validate_samples(self.samples)
+        samples, workspace = list(self.samples), self.workspace
+        source = "simulation" if self.sim else "hand" if self.hand else "paul"
+        floor = sim.layout(workspace.height)[3] if self.sim else workspace.z
+        elapsed = self.elapsed
+        cached = (
+            self.prediction if self.phase == "preview" and not self.live_query else None
+        )
+
+        def save():
+            try:
+                key = self.skills.save(
+                    samples,
+                    source=source,
+                    workspace=workspace,
+                    floor=floor,
+                    duration=elapsed,
+                )
+                if cached:
+                    self.cache_prediction(key, cached)
+                return key
+            except Exception:
+                logging.exception("Could not save the demonstration")
+                raise
+
+        self.save_job = self.pool.submit(save)
+
+    def saved(self):
+        job = self.save_job
+        if not job:
+            return None
+        if not job.done():
+            return {"state": "saving"}
+        return (
+            {"state": "error"}
+            if job.exception()
+            else {"state": "saved", "id": job.result()}
         )
 
     def finish(self):
@@ -240,6 +311,7 @@ class Session:
             )
             return
         self.hold()
+        self.save_take()
         self.start_prediction()
 
     def record(self, obs, now):
@@ -335,6 +407,10 @@ class Session:
                 self.stop()
                 return
             if self.releasing:
+                return
+            if action == "save_again":
+                if self.phase in IDLE and self.saved() == {"state": "error"}:
+                    self.save_take()
                 return
             if action == "mode":
                 self.switch_mode(args.get("target"))
@@ -602,7 +678,6 @@ class Session:
                 self.finish()
         elif self.phase == "processing" and self.job and self.job.done():
             self.prediction = self.job.result()
-            self.prediction.update(self.preview_scene)
             self.job = None
             self.set("preview", "Prediction ready. Watch the digital twin.")
 
@@ -623,6 +698,7 @@ class Session:
             floor = self.workspace.z
         return dict(
             workspace=asdict(self.workspace),
+            savedSkill=self.saved(),
             projection=f.projection if f else None,
             floor=floor,
             flatFallback=self.sim and floor != self.workspace.z,
@@ -687,7 +763,9 @@ class Session:
         self.voice_cancel.set()
         if self.releasing:
             self.releasing.result(timeout=10)
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        if self.save_job and not self.save_job.done():
+            self.save_job.exception()
+        self.pool.shutdown(wait=False, cancel_futures=False)
         if self.rig:
             self.rig.close()
         self.policy.close()
