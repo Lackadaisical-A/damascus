@@ -137,6 +137,9 @@ export function objectPixel(
 }
 export function targetHint(s: Snapshot) {
   if (!s.registered) return 'Waiting for table alignment.'
+  const auto = !s.manualTargets
+  if (auto && s.changeable && !s.reach?.includes(false))
+    return 'Auto looks for orange and cyan. Outline both items for other colors.'
   if (s.tracking === 'covered')
     return s.covered > 0
       ? 'Block covered · uncover within 2 s to check the estimated position.'
@@ -145,9 +148,14 @@ export function targetHint(s: Snapshot) {
     return 'Block partly visible · using the exposed depth pixels.'
   if (s.stableTargets && s.reach?.includes(false)) {
     const which = ['Block', 'Tray'].filter((_, i) => !s.reach?.[i]).join(' & ')
-    return which + ' · vertical pose out of reach. Check base alignment.'
+    return auto
+      ? 'Auto · ' + which + ' out of reach. Check Mask or outline both items.'
+      : which + ' · vertical pose out of reach. Check base alignment.'
   }
-  if (s.stableTargets) return 'Check Mask · orange block and blue tray.'
+  if (s.stableTargets)
+    return auto
+      ? 'Auto · check both items in Mask.'
+      : 'Tracking your selection · orange part, blue tray in Mask.'
   if (s.labels.length === 2) return 'Checking both objects…'
   if (!s.manualTargets)
     return 'Select both items in RGB. Matching colors are OK.'

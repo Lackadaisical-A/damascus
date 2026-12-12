@@ -295,8 +295,10 @@ export default function Survey({ s, kind, close, apply }: Props) {
           </>
         ) : base ? (
           'Keep the camera, marker and slider fixed. Use Table point if the rail is angled or hidden.'
+        ) : kind === 'block' ? (
+          'PAUL learns the part’s color and size here. Leave the gripper and background outside the outline.'
         ) : (
-          'Outline each object separately. PAUL checks for live depth inside the shape.'
+          'Keep the tray still and separate from the part while selecting it.'
         )}
       </div>
       <div className="traceBar traceActions">

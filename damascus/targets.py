@@ -4,7 +4,9 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
 from .occlusion import BlockMemory, measured
+from .tracking import TRAY_TOLERANCE, Appearance, SurfaceTrack
 
 NAMES = ("Block", "Tray")
 COLORS = (
@@ -12,7 +14,6 @@ COLORS = (
     (238, 204, 56),
 )  # Mask legend, independent of object appearance
 KERNEL = np.ones((3, 3), np.uint8)
-TRAY_TOLERANCE = 0.014
 
 
 def pixel(image, x, y):
@@ -28,6 +29,7 @@ class Pick:
     hue: int | None
     gray: int
     polygon: tuple[tuple[int, int], ...] = ()
+    model: Appearance | None = None
 
     @classmethod
     def trace(cls, image, outline):
@@ -42,7 +44,7 @@ class Pick:
         if cv2.contourArea(contour) < 60:
             raise ValueError("Trace a larger area around the object.")
         x, y, w, h = cv2.boundingRect(contour)
-        return cls(x + w // 2, y + h // 2, None, 0, polygon)
+        return cls(x + w // 2, y + h // 2, None, 0, polygon, Appearance(image, contour))
 
     @classmethod
     def sample(cls, image, x, y):
@@ -52,8 +54,15 @@ class Pick:
         bgr = np.median(patch, axis=(0, 1)).astype(np.uint8).reshape(1, 1, 3)
         hue, sat, value = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)[0, 0]
         gray = int(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)[0, 0])
+        contour = np.int32(
+            [[u - 3, v - 3], [u + 3, v - 3], [u + 3, v + 3], [u - 3, v + 3]]
+        )
         return cls(
-            u, v, int(hue) if value >= 80 and sat >= 85 and gray >= 55 else None, gray
+            u,
+            v,
+            int(hue) if value >= 80 and sat >= 85 and gray >= 55 else None,
+            gray,
+            model=Appearance(image, contour),
         )
 
 
@@ -96,75 +105,29 @@ class Targets:
     def __init__(self, picks=(None, None)):
         self.picks = picks
         self.tray_depth = None
-        self.block_center = None
-        self.block_area = 0
-        self.block_z = None
-        self.template = None
+        self.track = None
         self.memory = BlockMemory()
         self.tracking = "missing"
         self.estimate = None
-        self.shift = (0, 0)
         self.issues = {}
 
-    def follow_outline(self, gray, contour, depth):
-        """Follow the block's silhouette locally, including a little background."""
-        x, y, w, h = cv2.boundingRect(contour)
-        x0, y0 = max(x - 8, 0), max(y - 8, 0)
-        if self.template is None:
-            self.template = gray[y0 : y + h + 8, x0 : x + w + 8].copy()
-            self.border = int(
-                np.median(
-                    np.concatenate(
-                        [
-                            self.template[0],
-                            self.template[-1],
-                            self.template[:, 0],
-                            self.template[:, -1],
-                        ]
-                    )
-                )
-            )
-        if self.template.std() < 4:
-            return None
-        height, width = self.template.shape
-        u, v = (
-            np.clip(x0 + self.shift[0], 0, gray.shape[1] - width),
-            np.clip(y0 + self.shift[1], 0, gray.shape[0] - height),
-        )
-        radius = max(24, min(60, max(w, h)))
-        left, top = max(0, u - radius), max(0, v - radius)
-        roi = np.s_[top : v + height + radius, left : u + width + radius]
-        search = gray[roi].copy()
-        if self.tray_depth is not None:
-            # Replace only stationary tray pixels in the search image. This
-            # preserves silhouette contrast when a dark block enters a dark tray.
-            tray = self.tray_depth[roi]
-            search[(tray > 0) & (np.abs(tray - depth[roi]) <= TRAY_TOLERANCE)] = (
-                self.border
-            )
-        scores = cv2.matchTemplate(search, self.template, cv2.TM_CCOEFF_NORMED)
-        _, confidence, _, (dx, dy) = cv2.minMaxLoc(scores)
-        if confidence < 0.55:
-            return None
-        return left + dx - x0, top + dy - y0
-
-    def outlined(self, index, gray, depth, valid, k, transform, surface, overlay):
-        contour = np.array(self.picks[index].polygon, np.int32)
-        shift = (0, 0) if index else self.follow_outline(gray, contour, depth)
-        contour += shift if shift is not None else self.shift
+    def outlined(self, index, image, depth, valid, k, transform, surface, overlay):
+        pick = self.picks[index]
+        contour = np.array(pick.polygon, np.int32)
         cv2.polylines(overlay, [contour], True, COLORS[index], 2, cv2.LINE_AA)
-        if shift is None:
-            return (
-                None,
-                "Can't match the block. Trace its outer edge against a clear background.",
-            )
-        mask = np.zeros_like(gray)
+        mask = np.zeros_like(valid, dtype=np.uint8)
         cv2.fillPoly(mask, [contour], 255)
         mask = cv2.erode(mask, KERNEL)
         minimum = max(60, cv2.countNonZero(mask) // 6)
         mask[~valid] = 0
         if cv2.countNonZero(mask) < minimum:
             return None, "Too little depth inside the outline. Try light matte tape."
+        if index == 0 and pick.model is not None:
+            x, y, w, h = cv2.boundingRect(contour)
+            roi = np.s_[y : y + h, x : x + w]
+            mask[roi] &= pick.model.mask(image[roi]).astype(np.uint8) * 255
+            if cv2.countNonZero(mask) < minimum:
+                return None, "The part moved. Outline it again in the live view."
         if self.tray_depth is not None:
             if index:
                 mask[
@@ -193,13 +156,11 @@ class Targets:
         if len(points) < minimum:
             return None, "Too little object depth. Trace closer to the edge."
         if index and self.tray_depth is None:
+            # The eroded interior is good for policy observations. Also
+            # exclude the stationary rim when the part crosses the edge.
             self.tray_depth = np.zeros_like(depth)
-            self.tray_depth[rows, cols] = depth[rows, cols]
-        elif not index:
-            z = float(np.median(depth[rows, cols]))
-            if self.block_z is not None and abs(z - self.block_z) > 0.085:
-                return None, "Lost the block. Trace it again."
-            self.shift, self.block_z = shift, z
+            cv2.fillPoly(mask, [contour], 255)
+            np.copyto(self.tray_depth, depth, where=(mask != 0) & valid)
         return (rows, cols, points), ""
 
     def locate(self, index, mask, depth, valid, k, transform, surface):
@@ -219,24 +180,12 @@ class Targets:
             ] = 0
         mask[~valid] = 0
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, KERNEL)
-        _, regions, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
+        _, regions, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
         candidates = np.flatnonzero(stats[1:, 4] >= 60) + 1
         candidates = candidates[np.argsort(-stats[candidates, 4])]
         reason = "No match. Click the object in RGB."
         if not pick:
             candidates = candidates[:4]
-        elif index == 0 and self.block_center is not None:
-            # Association stays local, even if a bigger black object appears.
-            delta = np.linalg.norm(centers[candidates] - self.block_center, axis=1)
-            ratio = stats[candidates, 4] / self.block_area
-            ok = (
-                (delta <= max(24, min(90, np.sqrt(self.block_area))))
-                & (ratio >= 0.18)
-                & (ratio <= 2.4)
-            )
-            rank = delta + 12 * np.abs(np.log(ratio))
-            candidates = candidates[ok][np.argsort(rank[ok])]
-            reason = "Lost the block. Separate it and select again."
         elif index == 0 or self.tray_depth is None:
             patch = np.s_[
                 max(0, pick.y - 2) : pick.y + 3, max(0, pick.x - 2) : pick.x + 3
@@ -257,17 +206,10 @@ class Targets:
         else:
             reason = "Tray moved or hidden. Uncover it or select again."
         for i in candidates:
-            x, y, w, h, area = stats[i]
+            x, y, w, h, _ = stats[i]
             rows, cols = np.nonzero(regions[y : y + h, x : x + w] == i)
             rows += y
             cols += x
-            if (
-                pick
-                and index == 0
-                and self.block_z is not None
-                and abs(float(np.median(depth[rows, cols])) - self.block_z) > 0.085
-            ):
-                continue
             points = None
             if transform is not None:
                 points, reason = metric_points(
@@ -275,15 +217,14 @@ class Targets:
                 )
                 if points is None:
                     continue
-            if pick and transform is not None:
-                if index == 1 and self.tray_depth is None:
-                    self.tray_depth = np.zeros_like(depth)
-                    self.tray_depth[rows, cols] = depth[rows, cols]
-                elif index == 0:
-                    self.block_center = centers[i]
-                    self.block_z = float(np.median(depth[rows, cols]))
-                    if not self.block_area:
-                        self.block_area = area
+            if (
+                pick
+                and transform is not None
+                and index == 1
+                and self.tray_depth is None
+            ):
+                self.tray_depth = np.zeros_like(depth)
+                self.tray_depth[rows, cols] = depth[rows, cols]
             return (rows, cols, points), ""
         return None, reason
 
@@ -297,44 +238,54 @@ class Targets:
         self.tracking = "missing"
         if transform is None:
             self.memory = BlockMemory()
-        motion = self.memory.inspect(image, depth, k, transform, surface, gripper)
-        if motion is not None:
-            self.shift = tuple(np.rint(np.array(self.shift) + motion).astype(int))
-            if self.block_center is not None:
-                self.block_center = self.block_center + motion
-            self.block_z = float(
-                np.median((self.memory.points - transform[:3, 3]) @ transform[:3, 2])
-            )
+        prediction = self.memory.inspect(
+            image,
+            depth,
+            k,
+            transform,
+            surface,
+            gripper,
+            self.track.model if self.track else None,
+        )
         found = {}
         # Establish tray support first. Policy input order stays block, tray.
         for i in (1, 0):
             name = NAMES[i]
             pick = self.picks[i]
-            if i == 0 and self.memory.obstructed:
-                region = self.memory.partial
-                if region is not None:
+            tracked = i == 0 and self.track is not None and transform is not None
+            if tracked:
+                # A lifted object is itself closer to the camera. Look for the
+                # selected part before treating the change as an obstruction.
+                region, partial = self.track.search(
+                    image, depth, k, transform, surface, self.tray_depth, prediction
+                )
+                why = "Lost the selected part. Check Mask and reselect it if needed."
+                if partial:
                     self.tracking = "partial"
-                else:
-                    why = "Block obscured. Uncover it to resume tracking."
-                    if self.memory.covered:
-                        self.tracking = "covered"
-                        self.memory.draw_hidden(overlay)
+            elif i == 0 and self.memory.obstructed:
+                region, why = None, "Block obscured. Uncover it to resume tracking."
             elif pick and pick.polygon:
                 region, why = self.outlined(
-                    i, gray, depth, valid, k, transform, surface, overlay
+                    i, image, depth, valid, k, transform, surface, overlay
                 )
             else:
                 mask = appearance(hsv, gray, pick, int(hues[i]))
+                if i == 0 and pick and pick.model is not None:
+                    mask[~pick.model.mask(image)] = 0
                 region, why = self.locate(i, mask, depth, valid, k, transform, surface)
             if i == 0 and transform is not None:
                 if region is not None and self.tracking != "partial":
+                    if self.track is None and pick and pick.model is not None:
+                        self.track = SurfaceTrack(region, depth, pick.model)
                     self.memory.remember(region, image, depth, k, transform, surface)
                     self.tracking = "visible"
                 elif region is None and self.memory.partial is not None:
-                    # A matching surface can remain visible even when the
-                    # silhouette has merged with a neighboring dark object.
                     region = self.memory.partial
                     self.tracking = "partial"
+                elif region is None and self.memory.covered:
+                    self.tracking = "covered"
+                    why = "Block obscured. Uncover it to resume tracking."
+                    self.memory.draw_hidden(overlay)
             if region is None:
                 self.issues[name] = why
                 if pick and not pick.polygon and (i or self.tracking != "covered"):

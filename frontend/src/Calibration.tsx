@@ -302,6 +302,11 @@ export default function Calibration({
         <small>Save measurements before marking the base or objects.</small>
       )}
       <div className="kicker">Object detection</div>
+      <small>
+        {s.manualTargets
+          ? 'Check Mask before teaching. The part should appear orange and the tray blue.'
+          : 'Auto looks for an orange part and a cyan tray. Outline both items to teach PAUL your colors.'}
+      </small>
       {['Block', 'Tray'].map((label, i) => {
         const found = s.registered && s.labels.includes(label)
         return (

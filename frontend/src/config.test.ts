@@ -5,7 +5,26 @@ import {
   modeShortcut,
   objectPixel,
   samplePreview,
+  targetHint,
+  type Snapshot,
 } from './config'
+
+it('distinguishes automatic color matches from the selected part', () => {
+  const s = {
+    registered: true,
+    changeable: true,
+    stableTargets: true,
+    labels: ['Block', 'Tray'],
+  } as Snapshot
+  expect(targetHint(s)).toContain('Auto')
+  expect(targetHint({ ...s, manualTargets: true })).toContain('your selection')
+  expect(
+    targetHint({ ...s, manualTargets: true, tracking: 'partial' }),
+  ).toContain('partly visible')
+  expect(
+    targetHint({ ...s, manualTargets: true, tracking: 'covered', covered: 2 }),
+  ).toContain('2 s')
+})
 
 it('samples the right image pixel and ignores letterbox clicks', () => {
   const rect = { left: 10, top: 40, width: 800, height: 600 }

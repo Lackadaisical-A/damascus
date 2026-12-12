@@ -1,0 +1,122 @@
+"""Lift a dark printed part in front of a red gripper, then onto a red case."""
+
+import cv2
+import numpy as np
+import pytest
+
+from damascus.targets import Pick, Targets
+from tests.test_occlusion import gripper
+from tests.test_targets import POSE, TABLE, K, box
+
+NAVY = (75, 65, 55)
+RED = (119, 86, 239)
+
+
+def printed_part(
+    x=72, y=130, z=0.445, angle=0, color=NAVY, fingers=False, missing=False
+):
+    image = np.full((240, 320, 3), 191, np.uint8)
+    depth = np.full((240, 320), 0.50, np.float32)
+    image[94:174, 178:294] = RED
+    depth[94:174, 178:294] = 0.48
+    # A same-color object elsewhere on the desk must not become the selected part.
+    image[20:55, 197:242] = NAVY
+    depth[20:55, 197:242] = 0.445
+    dims = (44 * 0.445 / z, 26 * 0.445 / z)
+    shape = np.zeros_like(depth, np.uint8)
+    polygon = cv2.boxPoints(((x, y), dims, angle)).round().astype(np.int32)
+    cv2.fillConvexPoly(shape, polygon, 1)
+    if not missing:
+        image[shape == 1] = color
+        depth[shape == 1] = z
+    if fingers:
+        # The red pad projects onto the left side of the object as it rotates.
+        image[y - 48 : y + 24, x - 26 : x - 12] = RED
+        depth[y - 48 : y + 24, x - 26 : x - 12] = z - 0.045
+    return image, depth
+
+
+def selected(outline):
+    image, depth = printed_part()
+    block = (
+        Pick.trace(image, box(50, 117, 44, 26))
+        if outline
+        else Pick.sample(image, 72 / 320, 130 / 240)
+    )
+    tray = Pick.trace(image, box(178, 94, 115, 79))
+    tracker = Targets((block, tray))
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is not None
+    return tracker
+
+
+@pytest.mark.parametrize("outline", [True, False])
+def test_lift_with_scale_rotation_red_gripper_and_darkening(outline):
+    tracker = selected(outline)
+    for i in range(1, 36):
+        f = np.sin(np.pi * i / 35)
+        x, y = 72 + i * 5, 130 - round(30 * f)
+        z = 0.445 - 0.095 * f
+        offset = round(22 * f)
+        color = tuple(c - offset for c in NAVY)
+        image, depth = printed_part(x, y, z, i * 3, color, fingers=i < 35)
+        # The bulky part holds the jaws open throughout the lift.
+        _, cloud, labels = tracker.segment(
+            image, depth, K, POSE, TABLE.z, gripper=gripper(x - 16, False)
+        )
+        assert cloud is not None and labels == ["Block", "Tray"], (i, tracker.issues)
+        np.testing.assert_allclose(cloud[:1024, 2], 0.50 - z, atol=1e-5)
+        np.testing.assert_allclose(cloud[1024:, 2], 0.02, atol=1e-5)
+        assert abs(np.median(cloud[:1024, 0]) - (x - 160) * z / 500) < 0.009
+        assert tracker.estimate is None
+    assert tracker.tracking == "visible"
+
+
+@pytest.mark.parametrize("outline", [True, False])
+def test_lift_is_not_itself_an_occluder(outline):
+    tracker = selected(outline)
+    for z in [0.415, 0.39, 0.36, 0.4, 0.445]:
+        _, cloud, _ = tracker.segment(*printed_part(z=z), K, POSE, TABLE.z)
+        assert cloud is not None and tracker.tracking == "visible"
+        np.testing.assert_allclose(cloud[:1024, 2], 0.5 - z, atol=1e-6)
+
+
+@pytest.mark.parametrize("outline", [True, False])
+def test_red_lookalike_cannot_replace_navy_target(outline):
+    tracker = selected(outline)
+    for _ in range(6):
+        _, cloud, labels = tracker.segment(*printed_part(color=RED), K, POSE, TABLE.z)
+        assert cloud is None and labels == ["Tray"]
+    assert tracker.segment(*printed_part(x=87), K, POSE, TABLE.z)[1] is not None
+
+
+def test_visible_part_wins_over_gripper_at_old_position():
+    tracker = selected(True)
+    image, depth = printed_part(x=107, z=0.405)
+    image[108:153, 48:88] = RED
+    depth[108:153, 48:88] = 0.38
+    _, cloud, _ = tracker.segment(
+        image, depth, K, POSE, TABLE.z, gripper=gripper(56, True)
+    )
+    assert tracker.tracking == "visible"
+    np.testing.assert_allclose(cloud[:1024, 2], 0.095, atol=1e-6)
+    # Color alone must never turn a depth hole into a measured observation.
+    depth[depth == np.float32(0.405)] = 0
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is None
+
+
+def test_selection_cannot_relearn_red_when_the_tray_is_picked():
+    image, _ = printed_part()
+    block = Pick.trace(image, box(50, 117, 44, 26))
+    image, depth = printed_part(color=RED)
+    tray = Pick.trace(image, box(178, 94, 115, 79))
+    tracker = Targets((block, tray))
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is None
+    assert tracker.segment(*printed_part(), K, POSE, TABLE.z)[1] is not None
+
+
+def test_no_jump_to_distant_navy_distractor():
+    tracker = selected(False)
+    for _ in range(8):
+        assert tracker.segment(*printed_part(missing=True), K, POSE, TABLE.z)[1] is None
+        assert tracker.tracking == "missing"
+    assert tracker.segment(*printed_part(x=82), K, POSE, TABLE.z)[1] is not None

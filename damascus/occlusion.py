@@ -4,8 +4,8 @@ The camera owns this state. Projected samples guide association, never controls.
 Only current RGB-D measurements are reported as visible points.
 """
 
-import numpy as np
 import cv2
+import numpy as np
 
 
 def measured(rows, cols, depth, k, transform, surface):
@@ -26,7 +26,6 @@ class BlockMemory:
     def __init__(self):
         self.points = None
         self.grip = None
-        self.center = None
         self.appearance = None
         self.covered = False
         self.partial = None
@@ -41,9 +40,8 @@ class BlockMemory:
             indices = indices[np.linspace(0, len(indices) - 1, 4096, dtype=int)]
         self.points = pts[indices]
         self.appearance = image[rows[indices], cols[indices]].astype(np.int16)
-        self.center = np.median(np.column_stack((cols[indices], rows[indices])), axis=0)
 
-    def inspect(self, image, depth, k, transform, surface, gripper):
+    def inspect(self, image, depth, k, transform, surface, gripper, model=None):
         self.partial = None
         self.covered = False
         self.obstructed = False
@@ -51,7 +49,6 @@ class BlockMemory:
             return None
         # A closed jaw alone does not establish a grasp. Require a nearby
         # measured tool and fresh, continuous poses. No commanded poses here.
-        shift = None
         if gripper is None or not gripper[1]:
             self.grip = None
         else:
@@ -71,10 +68,6 @@ class BlockMemory:
             return None
         projection = camera @ k.T
         xy = np.rint(projection[:, :2] / projection[:, 2:]).astype(np.int32)
-        if self.grip is not None:
-            center = np.median(xy, axis=0)
-            shift = center - self.center
-            self.center = center
         u, v = xy.T
         h, w = depth.shape
         inside = (u >= 0) & (v >= 0) & (u < w) & (v < h)
@@ -90,6 +83,8 @@ class BlockMemory:
             & (np.abs(delta) < 0.014)
             & (np.max(np.abs(image[v, u] - self.appearance[inside]), axis=1) < 55)
         )
+        if model is not None and same.any():
+            same[same] = model.mask(image[v[same], u[same]][None, :])[0]
         # Require real foreground support. Missing depth or a bare table is
         # never evidence that something is covering the block.
         self.covered = nearer.mean() >= 0.55
@@ -101,7 +96,9 @@ class BlockMemory:
             if good.sum() >= max(50, len(same) * 0.15):
                 self.partial = (rows[good], cols[good], pts[good])
         self.bounds = cv2.boundingRect(xy[inside])
-        return shift
+        # On release the last projected location can be far from the old
+        # tabletop position. Search there even as the jaws open.
+        return np.median(xy, axis=0), float(np.median(camera[:, 2]))
 
     def draw_hidden(self, overlay):
         x, y, w, h = self.bounds
