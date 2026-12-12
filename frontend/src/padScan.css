@@ -141,6 +141,41 @@
   font: 500 13px var(--mono);
   color: #eddefe;
 }
+.poseReadings {
+  margin-top: 12px;
+  font-size: 13px;
+}
+.poseReadings summary {
+  color: #e1c2ff;
+  cursor: pointer;
+  margin-bottom: 6px;
+}
+.poseReadings button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: left;
+  font-size: 13px;
+  border-radius: 6px;
+  background: transparent;
+  border: 0;
+}
+.poseReadings button[aria-pressed='true'] {
+  background: #35273e;
+}
+.poseReadings small {
+  grid-column: 1 / -1;
+  color: #d5c9df;
+}
+.poseReadings b {
+  color: #90ead0;
+  font: 500 12px var(--mono);
+}
+.poseReadings[open] {
+  max-height: 195px;
+  overflow-y: auto;
+}
 .poseScan .traceActions small {
   flex: 1 1 180px;
   min-width: 0;

@@ -75,7 +75,7 @@ const stageOf: Record<string, number> = {
   preview: 3,
 }
 const phaseName: Record<string, string> = {
-  pad_scan: 'Calibrating fixed pad',
+  pad_scan: 'Calibrating closed tip',
   switching: 'Switching modes',
   idle: 'Ready to teach',
   preparing: 'Checking devices',

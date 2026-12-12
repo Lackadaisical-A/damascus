@@ -103,20 +103,41 @@ def solve(observations, workspace, projection):
     """Only fit forward/right/yaw. No attempt to fit ambiguous servo zeros."""
     if len(observations) < MIN_MATCHES:
         raise ValueError(
-            f"The camera confirmed the fixed pad at {len(observations)} stops. Alignment needs {MIN_MATCHES}."
+            f"The camera confirmed the tip at {len(observations)} stops. Alignment needs {MIN_MATCHES}."
         )
     points = np.array([tool(pose)[:3, 3] for pose, _ in observations])
-    pixels = np.array([point for _, point in observations])
-    if not np.isfinite(points).all() or not np.isfinite(pixels).all():
+    readings = np.asarray([point for _, point in observations], dtype=float)
+    if (
+        readings.ndim != 2
+        or readings.shape[1] not in (2, 5)
+        or not np.isfinite(points).all()
+        or not np.isfinite(readings).all()
+    ):
         raise ValueError("Invalid pose observations.")
+    # Older reports store pixels alone. Every new powered scan includes
+    # independent XYZ observations from the aligned depth stream.
+    pixels = readings[:, :2]
+    metric = readings.shape[1] == 5
+    observed = readings[:, 2:]
     bounds = np.array([85.0, 85.0, 14.0])
 
+    def residuals(delta):
+        model = adjust(points, workspace, delta)
+        image = project(projection, model)[0] - pixels
+        if metric:
+            # Give 10 mm of surface registration error the weight of 4 px.
+            return np.column_stack((image, (model - observed) * 400))
+        return image
+
     def errors(delta):
-        return project(projection, adjust(points, workspace, delta))[0] - pixels
+        residual = residuals(delta)
+        return np.linalg.norm(residual[:, :2], axis=1), np.linalg.norm(
+            residual[:, 2:], axis=1
+        ) * 2.5
 
     def optimize(rows, seed):
         fit = least_squares(
-            lambda d: errors(d)[rows].ravel(),
+            lambda d: residuals(d)[rows].ravel(),
             seed,
             bounds=(-bounds, bounds),
             x_scale=[30, 30, 5],
@@ -130,8 +151,16 @@ def solve(observations, workspace, projection):
             )
         return fit.x
 
+    if metric:
+        vertical = 1000 * (observed[:, 2] - points[:, 2])
+        if abs(np.median(vertical)) > 16:
+            raise ValueError(
+                f"Camera tip is {abs(np.median(vertical)):.0f} mm {'above' if np.median(vertical) > 0 else 'below'} the model (median). "
+                "A base shift cannot fix height. Verify table drop and arm joint zeros."
+            )
     initial = optimize(slice(None), np.zeros(3))
-    mask = np.linalg.norm(errors(initial), axis=1) < 12
+    initial_px, initial_mm = errors(initial)
+    mask = (initial_px < 12) & (initial_mm < 22)
     if mask.sum() < max(MIN_MATCHES, 0.75 * len(observations)):
         raise ValueError(
             "Poses disagree. Check finger visibility, base drop and joint calibration."
@@ -142,15 +171,26 @@ def solve(observations, workspace, projection):
             "Not enough independent viewpoints. Keep both sides and heights visible."
         )
     solution = optimize(mask, initial)
-    before = np.linalg.norm(errors([0, 0, 0])[mask], axis=1)
-    after = np.linalg.norm(errors(solution)[mask], axis=1)
+    before, before_mm = (v[mask] for v in errors([0, 0, 0]))
+    after, after_mm = (v[mask] for v in errors(solution))
     # Leave one pose out at a time. A bad yaw fit often looks good at the center.
     held = []
+    held_mm = []
     for row in np.flatnonzero(mask):
         subset = mask.copy()
         subset[row] = False
         test = optimize(subset, solution)
-        held.append(np.linalg.norm(errors(test)[row]))
+        px, mm = errors(test)
+        held.append(px[row])
+        held_mm.append(mm[row])
+    if metric and (
+        np.median(held_mm) > 12
+        or max(held_mm) > 23
+        or np.median(held_mm) >= np.median(before_mm)
+    ):
+        raise ValueError(
+            f"Depth cross-check failed. Held-out median {np.median(held_mm):.1f} mm. Verify the pad view and joint calibration."
+        )
     if np.median(held) > 6 or max(held) > 13 or np.median(after) > 5:
         raise ValueError(
             "Cross-check failed. A single base correction cannot explain the measured offsets."
@@ -170,7 +210,7 @@ def solve(observations, workspace, projection):
         right=round(float(workspace.right + dy), 2),
         yaw=round(float((workspace.yaw + yaw + 180) % 360 - 180), 3),
     )
-    return updated, {
+    report = {
         "used": int(mask.sum()),
         "before": round(float(np.median(before)), 1),
         "after": round(float(np.median(after)), 1),
@@ -180,3 +220,10 @@ def solve(observations, workspace, projection):
         "right": updated.right,
         "yaw": updated.yaw,
     }
+    if metric:
+        report.update(
+            beforeMm=round(float(np.median(before_mm)), 1),
+            afterMm=round(float(np.median(after_mm)), 1),
+            heldMm=round(float(np.median(held_mm)), 1),
+        )
+    return updated, report

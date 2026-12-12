@@ -129,12 +129,21 @@ export type Preview = Geometry & {
   queries?: number
   picked?: boolean
 }
+type TipComparison = {
+  projected?: number[]
+  point?: number[]
+  deltaMm?: number[]
+  gapMm?: number
+  gapPx?: number
+}
+
 export type Snapshot = {
   scan?: {
     state:
       | 'idle'
       | 'ready'
       | 'countdown'
+      | 'closing'
       | 'moving'
       | 'sampling'
       | 'review'
@@ -144,12 +153,19 @@ export type Snapshot = {
     index?: number
     accepted?: number
     observations?: (number[] | null)[]
-    checks?: { frames: number; hits: number; reason: string }[]
+    checks?: (TipComparison & {
+      frames: number
+      hits: number
+      reason: string
+    })[]
     startIssue?: string
-    probe?: { point?: number[]; message: string; done?: boolean }
+    probe?: TipComparison & { message: string; done?: boolean }
     start?: number[]
     poses?: { name: string; angles: number[] }[]
     report?: {
+      beforeMm?: number
+      afterMm?: number
+      heldMm?: number
       used: number
       before: number
       after: number

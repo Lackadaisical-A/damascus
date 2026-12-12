@@ -26,6 +26,12 @@ export default function PadScan({ s, online, send, close }: Props) {
   const prepared = scan?.state === 'ready'
   const probe = prepared ? scan?.probe : undefined
   const checkedPose = scan?.checks?.at(-1)
+  const comparisons = probe ? [probe] : (scan?.checks ?? [])
+  const lastIndex = comparisons.findLastIndex((m) => m.gapMm != null)
+  const lastMatch = comparisons[lastIndex]
+  const [selected, select] = useState<number | null>(null)
+  const reviewing = !!report || scan?.state === 'rejected'
+  const highlight = reviewing && selected !== null ? selected : lastIndex
   const issue = scan?.startIssue
   const canCheck =
     online && s.camera && s.registered && !s.locked && s.arm && live && !s.voice
@@ -72,9 +78,10 @@ export default function PadScan({ s, online, send, close }: Props) {
                 : !s.registered
                   ? 'Show all four marker corners and wait for table alignment.'
                   : prepared
-                    ? 'Path checked. Only the five arm joints move.'
+                    ? 'Path checked. The gripper closes first.'
                     : 'Keep the arm at rest with the gripper raised. Check the path before enabling motor power.')
   const plan = () => {
+    select(null)
     confirm(null)
     submit(false)
     send('scan_plan')
@@ -118,7 +125,7 @@ export default function PadScan({ s, online, send, close }: Props) {
           {!!path.length && (
             <svg
               viewBox="0 0 1280 720"
-              aria-label="Planned pad locations and accepted detections"
+              aria-label="Planned stops, encoder predictions and measured fingertips"
             >
               <polyline
                 points={path.map((p) => p.join(',')).join(' ')}
@@ -138,30 +145,42 @@ export default function PadScan({ s, online, send, close }: Props) {
                   strokeWidth="2.5"
                 />
               ))}
-              {observations.map(
-                (p, i) =>
-                  p && (
+              {comparisons.map(({ point, projected, gapMm }, i) => {
+                if (!point || !projected) return null
+                const [x, y] = projected
+                const [u, v] = point
+                return (
+                  <g
+                    key={i}
+                    opacity={
+                      i === highlight ? 1 : selected !== null ? 0.24 : 0.55
+                    }
+                  >
+                    <title>{gapMm} mm</title>
+                    <line
+                      x1={x}
+                      y1={y}
+                      x2={u}
+                      y2={v}
+                      stroke="#ffe0a0"
+                      strokeWidth="2.5"
+                    />
+                    <path
+                      d={`M${x - 11} ${y}h22 M${x} ${y - 11}v22`}
+                      stroke="#ffcd65"
+                      strokeWidth="4"
+                    />
                     <circle
-                      key={i}
-                      cx={p[0]}
-                      cy={p[1]}
-                      r="8"
+                      cx={u}
+                      cy={v}
+                      r="10"
                       fill="none"
                       stroke="#53f1c6"
-                      strokeWidth="3"
+                      strokeWidth="4"
                     />
-                  ),
-              )}
-              {probe?.point && (
-                <circle
-                  cx={probe.point[0]}
-                  cy={probe.point[1]}
-                  r="13"
-                  fill="none"
-                  stroke="#53f1c6"
-                  strokeWidth="5"
-                />
-              )}
+                  </g>
+                )
+              })}
             </svg>
           )}
           {scan?.state === 'countdown' && (
@@ -169,7 +188,7 @@ export default function PadScan({ s, online, send, close }: Props) {
           )}
           <div className="scanLegend">
             {path.length
-              ? 'Plum · projected stops     Mint · measured pad'
+              ? 'Plum · route    Gold + model    Mint ○ camera'
               : 'RGB  /  1280 × 720'}
           </div>
         </div>
@@ -187,7 +206,9 @@ export default function PadScan({ s, online, send, close }: Props) {
               : active
                 ? scan?.state === 'countdown'
                   ? 'Stand clear'
-                  : scan?.poses?.[current]?.name
+                  : scan?.state === 'closing'
+                    ? 'Closing empty gripper'
+                    : scan?.poses?.[current]?.name
                 : scan?.state === 'rejected'
                   ? 'No change saved'
                   : prepared
@@ -198,6 +219,19 @@ export default function PadScan({ s, online, send, close }: Props) {
           </h3>
           {report ? (
             <div className="scanStats">
+              {report.beforeMm != null && (
+                <>
+                  <span>
+                    Median 3D gap{' '}
+                    <b>
+                      {report.beforeMm} → {report.afterMm} mm
+                    </b>
+                  </span>
+                  <span>
+                    Held-out 3D gap <b>{report.heldMm} mm</b>
+                  </span>
+                </>
+              )}
               <span>
                 Median gap{' '}
                 <b>
@@ -245,7 +279,13 @@ export default function PadScan({ s, online, send, close }: Props) {
                     {scan?.poses?.map((p, i) => (
                       <i
                         key={p.name}
-                        title={p.name}
+                        title={
+                          p.name +
+                          ' · ' +
+                          (scan?.checks?.[i]?.gapMm != null
+                            ? scan.checks[i].gapMm + ' mm'
+                            : (scan?.checks?.[i]?.reason ?? 'Pending'))
+                        }
                         aria-label={
                           p.name +
                           ' · ' +
@@ -263,6 +303,16 @@ export default function PadScan({ s, online, send, close }: Props) {
                       />
                     ))}
                   </div>
+                  {lastMatch && (
+                    <div className="padNote success">
+                      <b>
+                        {scan?.poses?.[lastIndex]?.name} · {lastMatch.gapMm} mm
+                        gap
+                      </b>
+                      <span>Camera − model · {lastMatch.gapPx} px</span>
+                      <span>XYZ {lastMatch.deltaMm?.join(' / ')} mm</span>
+                    </div>
+                  )}
                   {checkedPose && checkedPose.reason !== 'Confirmed' && (
                     <div className="padNote warning">
                       <b>
@@ -289,8 +339,8 @@ export default function PadScan({ s, online, send, close }: Props) {
                     </div>
                   ) : (
                     <p>
-                      The arm extends and rolls from 55° to −35° with the fixed
-                      pad underneath. It returns to center at up to 12°/s.
+                      The empty jaws close first. The arm then extends, rolls
+                      90° and returns to center at up to 12°/s.
                     </p>
                   )}
                   {probe && (
@@ -303,7 +353,7 @@ export default function PadScan({ s, online, send, close }: Props) {
                     >
                       <b>
                         {probe.point
-                          ? 'Camera match · mint ring'
+                          ? `Stationary gap · ${probe.gapMm} mm`
                           : 'Stationary pad check'}
                       </b>
                       {probe.message}
@@ -334,8 +384,8 @@ export default function PadScan({ s, online, send, close }: Props) {
                         }
                       />{' '}
                       <span>
-                        Rail secured, gripper empty, path clear. I’m here to
-                        stop the arm.
+                        Rail secured, gripper empty, sweep clear. I’m ready for
+                        the jaws to close and the arm to move.
                       </span>
                     </label>
                   )}
@@ -348,6 +398,38 @@ export default function PadScan({ s, online, send, close }: Props) {
               Apply updates the marker offsets and heading. Table height and
               motor calibration stay unchanged.
             </p>
+          )}
+          {reviewing && !!scan?.checks?.length && (
+            <details
+              className="poseReadings"
+              onToggle={(e) => {
+                if (!e.currentTarget.open) select(null)
+              }}
+            >
+              <summary>Measurements by pose</summary>
+              {scan.checks.map((check, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  aria-pressed={highlight === i}
+                  onClick={() => select(i)}
+                >
+                  <span>{scan.poses?.[i]?.name}</span>
+                  <b>{check.gapMm == null ? 'Skipped' : check.gapMm + ' mm'}</b>
+                  {i === highlight && (
+                    <small>
+                      {check.deltaMm
+                        ? 'XYZ ' +
+                          check.deltaMm.join(' / ') +
+                          ' mm · ' +
+                          check.gapPx +
+                          ' px'
+                        : check.reason}
+                    </small>
+                  )}
+                </button>
+              ))}
+            </details>
           )}
         </div>
       </div>
@@ -396,10 +478,10 @@ export default function PadScan({ s, online, send, close }: Props) {
                 disabled={!checked || !canCheck || !prepared || submitted}
                 onClick={() => {
                   submit(true)
-                  send('scan_begin', { clear: true })
+                  send('scan_begin', { clear: true, closeJaws: true })
                 }}
               >
-                Power & start
+                Close jaws & start
               </button>
             )}
           </>

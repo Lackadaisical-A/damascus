@@ -51,6 +51,7 @@ class ScanPermit:
     seen: float
     index: int
     start: tuple
+    close_jaws: bool = False
 
 
 def require_permit(permit, ticket, generation, now):
@@ -70,11 +71,71 @@ def check_load(loads, config):
             raise ValueError(f"High load on {name}. Check the arm and clear the path.")
 
 
+class ScanGrip:
+    """Close an empty gripper once, then take out closing bias at the measured stop."""
+
+    def __init__(self, position, limits, config, now):
+        low, high = limits
+        if not 0 <= low < high <= 4095 or not low <= position <= high:
+            raise ValueError("Check the saved gripper range.")
+        self.low, self.high = limits
+        self.span = high - low
+        self.target = self.best = position
+        self.since = now
+        self.deadline = now + 9
+        self.contact = config["gripper_contact_load"]
+        self.maximum = config["gripper_max_load"]
+        self.latched = None
+        self.ready = False
+
+    def step(self, position, load, torque, dt, now):
+        if torque != 1 or not self.low <= position <= self.high:
+            raise ValueError("Lost gripper torque or position outside calibration.")
+        if not abs(load) < self.maximum:
+            raise ValueError("High gripper load during calibration.")
+        opening = (position - self.low) / self.span
+        if self.latched is not None:
+            if opening > 0.045 or abs(position - self.target) > 0.018 * self.span:
+                raise ValueError("Gripper moved away from the closed position.")
+            if now - self.latched >= 0.25:
+                if abs(load) >= self.contact:
+                    raise ValueError("Gripper still under load. Check the empty jaws.")
+                self.ready = True
+            return None
+        if position < self.best - 3:
+            self.best, self.since = position, now
+        stopped = now - self.since
+        if (
+            opening <= 0.01
+            or (abs(load) >= self.contact and stopped >= 0.12)
+            or stopped >= 0.6
+        ):
+            if opening > 0.035:
+                raise ValueError(
+                    f"Gripper stopped {opening:.1%} open. Check the empty jaws."
+                )
+            self.latched = now
+            self.target = position
+            return position
+        if now > self.deadline:
+            raise ValueError("Timed out closing the empty gripper.")
+        # Decreasing ticks close the jaw. Keep the goal near the encoder,
+        # including when normal startup friction briefly raises the load.
+        self.target = max(
+            self.low,
+            position - 0.012 * self.span,
+            self.target - min(dt, 0.03) * 0.18 * self.span,
+        )
+        return self.target
+
+
 class ScanDrive:
     """Serial thread only. Interpolate all joints together, hold for each capture."""
 
-    def __init__(self, permit, measured, mapping, limits, config, now):
+    def __init__(self, permit, measured, mapping, limits, config, now, *, grip=None):
         self.ticket = permit.ticket
+        self.grip = ScanGrip(*grip, config, now) if permit.close_jaws else None
+        self.grip_command = None
         self.limits = limits
         self.goals = targets(mapping, limits, config)
         self.config = config
@@ -140,11 +201,27 @@ class ScanDrive:
                 room = lead - math.copysign(1, delta) * lag
                 allowed = min(allowed, max(0.0, room / abs(delta)))
             gaps[n] = abs(self.goals[index][n] - positions[n]) / TICKS_PER_DEGREE
+        self.grip_command = None
+        if self.grip:
+            closing = not self.grip.ready
+            self.grip_command = self.grip.step(
+                positions["gripper"], loads["gripper"], torque["gripper"], dt, now
+            )
+            if closing:
+                self.deadline += dt
+                self.last_progress = now
+                return self.previous
         worst = max(gaps, key=gaps.get)
         gap = gaps[worst]
         tolerance = self.config["alignment_tolerance_deg"]
+        # The fit uses measured angles. Allow steady gravity deflection on
+        # the shoulder only, still inside the 6 degree following limit.
+        within = all(
+            error <= (5.5 if joint == "shoulder_lift" else tolerance)
+            for joint, error in gaps.items()
+        )
         # Count encoder progress, never the act of sending more commands.
-        if gap < self.best_gap - 0.5 or gap <= tolerance:
+        if gap < self.best_gap - 0.5 or within:
             self.best_gap = gap
             self.last_progress = now
         if (
@@ -170,7 +247,7 @@ class ScanDrive:
             self.previous = {
                 n: self.start[n] + d * self.progress for n, d in self.delta.items()
             }
-        if self.progress >= 1 and gap <= tolerance:
+        if self.progress >= 1 and within:
             if self.quiet is None or any(
                 abs(positions[n] - self.quiet[1][n]) > 0.55 * TICKS_PER_DEGREE
                 for n in BODY

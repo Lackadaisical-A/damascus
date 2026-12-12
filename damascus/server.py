@@ -235,6 +235,7 @@ def app_for(simulate=False):
                             in (
                                 "text",
                                 "clear",
+                                "closeJaws",
                                 "target",
                                 "supported",
                                 "outline",

@@ -24,6 +24,16 @@ try {
         if (!$NoBrowser) { Start-Process $url }
         return
     }
+    # Do not replace the UI underneath an active controller. On a fresh
+    # launch make sure the console and motion protocol are the same version.
+    $built = (Get-Item -LiteralPath frontend\dist\index.html).LastWriteTimeUtc
+    $changed = Get-ChildItem -LiteralPath frontend\src -Recurse -File |
+        Where-Object { $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1
+    if ($changed) {
+        Write-Host "Building the updated PAUL console..."
+        npm.cmd run build --prefix frontend
+        if ($LASTEXITCODE) {throw "Frontend build failed"}
+    }
     Write-Host "PAUL $mode  $url"
     if (!$NoBrowser) {
         $open=Start-Job -ArgumentList $url,$mode -ScriptBlock {

@@ -480,12 +480,16 @@ class Session:
                 elif not self.pad_scan:
                     raise ValueError("Check the route first.")
                 elif action == "scan_begin":
+                    if args.get("closeJaws") is not True:
+                        raise ValueError(
+                            "Refresh the console to confirm empty gripper closure."
+                        )
                     self.pad_scan.arm(
                         self.rig, self.workspace, owner, args.get("clear")
                     )
                     self.set(
                         "pad_scan",
-                        "Stay clear. Motor power starts after the countdown.",
+                        "Stand clear. The empty gripper will close after the countdown.",
                         "",
                     )
                     self.remaining = 5
@@ -678,7 +682,10 @@ class Session:
             try:
                 self.pad_scan.tick(self)
             except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+                interrupted = self.pad_scan
                 self.stop(str(exc), True)
+                if interrupted and interrupted.data["checks"]:
+                    interrupted.save_report(self, failure=str(exc))
             return
         if self.pad_scan and self.phase == "idle":
             self.pad_scan.preview(self)

@@ -404,13 +404,15 @@ class WearableRobot:
             generation = self.generation
         self.commands.put((command, generation, self.clock(), request_id))
 
-    def begin_scan(self, ticket, start):
+    def begin_scan(self, ticket, start, *, close_jaws=False):
         with self.lock:
             if self.closed.is_set() or self.pause_pending or self.scan_permit:
                 raise ValueError("Wait for the arm to stop before scanning.")
             now = self.clock()
             self.scan_failure = None
-            self.scan_permit = ScanPermit(ticket, self.generation, now, 0, tuple(start))
+            self.scan_permit = ScanPermit(
+                ticket, self.generation, now, 0, tuple(start), close_jaws is True
+            )
             self.commands.put(("scan", self.generation, now, ticket))
 
     def refresh_scan(self, ticket, index):
@@ -569,7 +571,7 @@ class WearableRobot:
     def pause_motion(self, arm, reason):
         if self.haptics is not None:
             self.haptics.stop(reason)
-        scanning = self.scan is not None
+        scanning = self.scan
         with self.lock:
             if scanning:
                 self.scan_failure = (self.scan.ticket, reason)
@@ -582,7 +584,7 @@ class WearableRobot:
         self.alignment = None
         self.claw.pause(reason)
         if scanning:
-            arm.hold_enabled(body_only=True)
+            arm.hold_enabled(body_only=scanning.grip is None)
         elif had_control:
             arm.hold_enabled()
         self.note("PAUSED: " + reason.rstrip(". ") + ". Manual enable required.")
@@ -675,10 +677,15 @@ class WearableRobot:
                         raise ValueError("Stop following before calibration.")
                     self.scan_guard(request_id, telemetry_started)
                     check_load(loads, self.config)
-                    arm.validate_gripper()
+                    gripper = arm.validate_gripper()
                     arm.validate_motion()
                     measured = arm.positions()
                     permit = self.scan_guard(request_id, telemetry_started)
+                    if (
+                        permit.close_jaws
+                        and abs(loads["gripper"]) >= self.config["gripper_contact_load"]
+                    ):
+                        raise ValueError("Check the empty gripper before closing.")
                     if any(
                         not arm.limits(n)[0] <= measured[n] <= arm.limits(n)[1]
                         for n in BODY
@@ -691,9 +698,15 @@ class WearableRobot:
                         {n: arm.limits(n) for n in BODY},
                         self.config,
                         self.clock(),
+                        grip=(gripper, arm.limits("gripper"))
+                        if permit.close_jaws
+                        else None,
                     )
                     self.scan_guard(request_id, telemetry_started)
                     arm.latch_and_enable(measured)
+                    if permit.close_jaws:
+                        self.scan_guard(request_id, telemetry_started)
+                        arm.latch_gripper_and_enable(gripper)
                     new_arm = True
                     self.note("Camera calibration. Esc holds the arm.")
                     self.enable_reply(request_id, True, "Calibration powered.")
@@ -815,7 +828,10 @@ class WearableRobot:
                     permit.index, positions, loads, torque, dt, self.clock()
                 )
                 self.scan_guard(self.scan.ticket, telemetry_started)
-                arm.move_raw(targets)
+                if self.scan.grip_command is not None:
+                    arm.move_gripper(self.scan.grip_command)
+                elif not self.scan.grip or self.scan.grip.ready:
+                    arm.move_raw(targets)
             if self.enabled and not new_arm:
                 if self.timer() - telemetry_started >= 0.25:
                     raise ValueError("robot telemetry too slow/stale")
@@ -907,6 +923,9 @@ class WearableRobot:
                 sample_time=telemetry_started,
                 scan_index=self.scan.index if self.scan is not None else None,
                 scan_settled=bool(self.scan and self.scan.settled),
+                scan_closing=bool(
+                    self.scan and self.scan.grip and not self.scan.grip.ready
+                ),
                 raw_limits={n: arm.limits(n) for n in BODY},
                 connected=True,
                 enabled=self.enabled,
@@ -1055,7 +1074,7 @@ class WearableRobot:
         finally:
             if self.haptics is not None:
                 self.haptics.stop("robot controller stopped")
-            scanning = self.scan is not None
+            scanning = self.scan
             self.scan = self.scan_permit = None
             self.enabled = False
             self.aligning = False
@@ -1064,7 +1083,7 @@ class WearableRobot:
             if arm is not None:
                 try:
                     if scanning:
-                        arm.hold_enabled(body_only=True)
+                        arm.hold_enabled(body_only=scanning.grip is None)
                     else:
                         arm.hold_enabled()
                 except Exception:

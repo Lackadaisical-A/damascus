@@ -10,8 +10,9 @@ import numpy as np
 
 from robot_control.pose_scan import POSES, targets
 
-from .pad_detector import locate_pad, network
-from .policy import BASE
+from .pad_detector import project
+from .policy import BASE, tool
+from .scan_tip import measure_tip, surfaces
 from .scan_fit import MIN_MATCHES, path_check, solve, start_issue
 
 IDLE_SCAN = {"state": "idle"}
@@ -51,6 +52,20 @@ def stationary(rig):
     return len(recent) >= 5 and np.max(np.ptp(recent, axis=0)) < 0.8
 
 
+def comparison(match, projection):
+    pose, point = match
+    model = tool(pose)[:3, 3]
+    projected, _ = project(projection, model)
+    difference = (np.asarray(point[2:]) - model) * 1000
+    return dict(
+        point=point[:2],
+        projected=projected.round(1).tolist(),
+        deltaMm=difference.round(1).tolist(),
+        gapMm=round(float(np.linalg.norm(difference)), 1),
+        gapPx=round(float(np.linalg.norm(projected - point[:2])), 1),
+    )
+
+
 class PadScan:
     def __init__(self, rig, workspace, owner):
         frame = sensor_check(rig)
@@ -66,7 +81,7 @@ class PadScan:
             or rig.state.get("scan_index") is not None
         ):
             raise ValueError("Stop following before calibration.")
-        network()
+        surfaces()
         targets(rig.robot.joint_mapping, rig.state["raw_limits"], rig.robot.config)
         self.start = tuple(rig.pose[:5])
         path, gap = path_check(self.start, workspace, frame.projection)
@@ -85,7 +100,7 @@ class PadScan:
             "accepted": 0,
             "observations": [],
             "checks": [],
-            "probe": {"message": "Looking for the fixed pad…"},
+            "probe": {"message": "Matching the jaws with the 3D model…"},
             "start": self.start,
         }
         self.index = 0
@@ -124,7 +139,9 @@ class PadScan:
             return
         if match is not None:
             probe.update(
-                done=True, point=match[1], message="Fixed pad confirmed in 3 frames."
+                done=True,
+                **comparison(match, self.projection),
+                message="Stationary check only. The scan measures with the jaws closed.",
             )
         elif session.now - self.entered > 2.1:
             probe.update(done=True, message=self.summary()["reason"])
@@ -200,11 +217,11 @@ class PadScan:
             if session.remaining > 0:
                 return
             self.check_start(rig, session.workspace)
-            rig.robot.begin_scan(self.ticket, self.start)
+            rig.robot.begin_scan(self.ticket, self.start, close_jaws=True)
             self.powered = True
             self.started = now
-            self.data["state"] = "moving"
-            session.message = "Starting from the measured arm position."
+            self.data["state"] = "closing"
+            session.message = "Closing the empty gripper. Stay clear."
             return
 
         state = rig.state
@@ -218,6 +235,10 @@ class PadScan:
         if state["scan_index"] is None:
             raise ValueError(state["message"])
         rig.robot.refresh_scan(self.ticket, self.index)
+        if state.get("scan_closing"):
+            return
+        if not 0 <= rig.pose[5] <= 4.5:
+            raise ValueError("Gripper is still open. Check the empty jaws.")
         if state["scan_index"] != self.index or not state["scan_settled"]:
             self.reset_samples()
             self.data["state"] = "moving"
@@ -226,7 +247,9 @@ class PadScan:
         if self.capture_time is None:
             self.capture_time = now
             self.data["state"] = "sampling"
-            session.message = "Checking the fixed pad at " + POSES[self.index][0] + "."
+            session.message = (
+                "Measuring the closed tip at " + POSES[self.index][0] + "."
+            )
         match = self.sample(session, frame)
         if match is not None or now - self.capture_time >= 2.1:
             self.finish_pose(session, match)
@@ -258,14 +281,19 @@ class PadScan:
             self.reasons["Camera and arm more than 50 ms apart"] += 1
             return
         self.sample_pose = tuple(pose)
-        self.job = session.pool.submit(locate_pad, frame, self.sample_pose)
+        if self.powered and not 0 <= pose[5] <= 4.5:
+            self.reasons["Waiting for closed jaws"] += 1
+            return
+        self.job = session.pool.submit(measure_tip, frame, self.sample_pose)
 
     def consensus(self):
         if len(self.readings) < 3:
             return None
         poses, points = map(np.asarray, zip(*self.readings))
         center = np.median(points, axis=0)
-        good = np.linalg.norm(points - center, axis=1) < 4
+        good = (np.linalg.norm(points[:, :2] - center[:2], axis=1) < 4) & (
+            np.linalg.norm(points[:, 2:] - center[2:], axis=1) < 0.010
+        )
         if (
             good.sum() < max(3, 0.7 * len(points))
             or np.ptp(poses[good, :5], axis=0).max() > 0.8
@@ -279,9 +307,10 @@ class PadScan:
         check = self.summary()
         if match:
             check["reason"] = "Confirmed"
+            check.update(comparison(match, self.projection))
         self.data["checks"].append(check)
         self.reset_samples()
-        self.data["observations"].append(match[1] if match else None)
+        self.data["observations"].append(match[1][:2] if match else None)
         if match:
             self.matches.append(match)
             self.data["accepted"] = len(self.matches)
@@ -313,8 +342,12 @@ class PadScan:
             )
             message = f"{exc}{why} The arm is holding. Calibration unchanged."
         session.set("stopped", message, "")
+        self.save_report(session)
+
+    def save_report(self, session, failure=None):
         # Keep only numeric observations and the original calibration. No RGB.
-        path = BASE / ".runtime" / "pad-scan.local.json"
+        name = "pad-scan-partial.local.json" if failure else "pad-scan.local.json"
+        path = BASE / ".runtime" / name
         try:
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_text(
@@ -323,6 +356,7 @@ class PadScan:
                         "before": asdict(self.workspace),
                         "projection": self.projection,
                         "measurements": self.matches,
+                        "interruption": failure,
                         "results": self.data,
                     },
                     allow_nan=False,
