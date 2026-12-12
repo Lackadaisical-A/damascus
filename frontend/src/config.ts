@@ -108,8 +108,20 @@ export type PreviewFrame = Geometry & {
   estimated?: boolean
   time?: number
   query?: number
+  missMm?: number
+  gap?: number[]
 }
 export type Preview = Geometry & {
+  check?: {
+    transitions: number
+    closeTime: number | null
+    releaseTime: number | null
+    closeIndex?: number
+    releaseIndex?: number
+    gap?: number[]
+    nearestMm: number | null
+    problem: string
+  }
   start: number[]
   origin?: number[]
   frames: PreviewFrame[]
@@ -134,6 +146,8 @@ export type Snapshot = {
   flatFallback: boolean
   blockYaw: number
   alignment: string
+  locked?: boolean
+  lockable?: boolean
   planeRms: number | null
   viewAngle: number | null
   reach: boolean[] | null
@@ -284,6 +298,15 @@ export function samplePreview(p: Preview, fraction: number) {
 
 export function outcome(p: Preview) {
   switch (p.reason) {
+    case 'missed': {
+      const gap = p.frames.find((f) => f.missMm != null)?.missMm
+      return (
+        'The jaws closed without the part' +
+        (gap != null
+          ? ' · first close ' + gap + ' mm from the nearest part point'
+          : '')
+      )
+    }
     case 'over_tray':
       return 'Released over the tray'
     case 'released':

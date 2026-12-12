@@ -1,8 +1,38 @@
 import { Matrix3, Vector3 } from 'three'
 import type { Point, Projection, Snapshot, Workspace } from './config'
 
-type Result = { workspace: Workspace; arrow: Point } | { error: string }
+type Result =
+  { workspace: Workspace; arrow: Point; pivot?: Point } | { error: string }
 type Context = Pick<Snapshot, 'projection' | 'workspace' | 'floor'>
+
+// Express a measured joint in the camera's current reference frame. Preview a
+// proposed base transform without saving it or changing the measured angles.
+export function projectArm(
+  projection: Projection,
+  workspace: Workspace,
+  draft: Workspace,
+  joints: Vector3[],
+): Point[] {
+  const { eye, rays, pivotX } = projection
+  const camera = new Vector3().fromArray(eye)
+  const inverse = new Matrix3().fromArray(rays.flat()).transpose().invert()
+  const marker = (w: Workspace) =>
+    new Vector3(pivotX + w.forward / 1000, (w.travel - w.right) / 1000, 0)
+  const yaw = ((workspace.yaw - draft.yaw) * Math.PI) / 180
+  const result: Point[] = []
+  for (const joint of joints) {
+    const pixel = joint
+      .clone()
+      .sub(marker(draft))
+      .applyAxisAngle(new Vector3(0, 0, 1), yaw)
+      .add(marker(workspace))
+      .sub(camera)
+      .applyMatrix3(inverse)
+    if (!(pixel.z > 0.05)) return []
+    result.push({ x: pixel.x / pixel.z, y: pixel.y / pixel.z })
+  }
+  return result
+}
 
 // Hold a draft during a momentary marker dropout, but never offer to
 // save it if the camera came back in a different frame.
@@ -89,4 +119,55 @@ export function outlinePixels(points: Point[]) {
   // Four decimal places keep 120 vertices below the controller message limit.
   const unit = (v: number) => Math.min(0.9999, Number(v.toFixed(4)))
   return points.map(({ x, y }) => [unit(x), unit(y)])
+}
+
+// Only direction uses pixels. Both measurements start at the parked pivot.
+export function measuredBase(
+  context: Context,
+  forward: string,
+  sideways: string,
+  unit: 'in' | 'mm',
+  edge: Point[],
+  flip: boolean,
+): Result | null {
+  const { workspace: w, projection: p } = context
+  if (!p) return null
+  if (!forward.trim() || !sideways.trim())
+    return { error: 'Enter both measurements from the parked pivot.' }
+  const mm = (value: string) =>
+    Math.round(Number(value) * (unit === 'in' ? 25.4 : 1) * 100) / 100
+  const x = mm(forward),
+    offset = mm(sideways)
+  const right = Math.round((offset + w.travel) * 100) / 100
+  if (
+    ![x, right, offset].every((v) => Number.isFinite(v) && Math.abs(v) <= 1000)
+  )
+    return { error: 'Check the units. Offsets must be within one metre.' }
+  const pivot = new Vector3(p.pivotX, 0, p.pivotZ)
+  let yaw = w.yaw
+  if (edge.length === 1) return null
+  if (edge.length === 2) {
+    const [anchor] = projectArm(p, w, w, [pivot])
+    if (!anchor) return { error: 'Check the camera angle.' }
+    const result = estimateBase(context, [anchor, ...edge], true)
+    if (!result || 'error' in result) return result
+    yaw = result.workspace.yaw
+    // Both click orders describe the same rail. Keep the nearest heading.
+    if (Math.cos(((yaw - w.yaw) * Math.PI) / 180) < 0) yaw += 180
+  }
+  yaw = Math.round((((yaw + (flip ? 180 : 0) + 900) % 360) - 180) * 10) / 10
+  const workspace = { ...w, forward: x, right, yaw }
+  const [origin, arrow] = projectArm(p, w, workspace, [
+    pivot,
+    pivot.clone().add(new Vector3(0.085, 0, 0)),
+  ])
+  if (
+    !origin ||
+    !arrow ||
+    [origin, arrow].some((v) => v.x < 0 || v.x > 1 || v.y < 0 || v.y > 1)
+  )
+    return {
+      error: 'The base projects outside the camera. Check both offsets and +X.',
+    }
+  return { workspace, arrow, pivot: origin }
 }

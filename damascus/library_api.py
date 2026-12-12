@@ -11,6 +11,7 @@ from starlette.responses import JSONResponse
 
 from .rollout import geometry, teaching
 from .session import IDLE
+from .grasp_check import live_opening
 
 library = APIRouter(prefix="/api/skills")
 PRIVATE = {"Cache-Control": "no-store"}
@@ -91,6 +92,8 @@ async def predict(request: Request, key: str, live: bool = False):
         if live and simulated:
             raise HTTPException(409, "Use a real demonstration for a live scene.")
         start = current if live else samples[0]
+        if live and meta["source"] == "hand":
+            start = live_opening(samples, start)
         if cancel.is_set():
             raise CancelledError()
         result = s.policy.infer(

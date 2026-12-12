@@ -59,6 +59,14 @@ it('moves the predicted cube and its cloud in sync and distinguishes a stall', (
   expect(pose.points).toEqual([[5], [20]])
   expect(pose.pose).toEqual([2])
   expect(outcome(p)).toContain('little movement')
+  expect(outcome({ ...p, reason: 'missed' })).toContain('without the part')
+  expect(
+    outcome({
+      ...p,
+      reason: 'missed',
+      frames: [{ ...p.frames[0], missMm: 34 }],
+    }),
+  ).toContain('34 mm')
   expect(outcome({ ...p, reason: 'over_tray' })).toContain('over the tray')
 })
 

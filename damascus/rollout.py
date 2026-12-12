@@ -6,6 +6,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .policy import preview, tool
+from .grasp_check import audit_demo, gap_line, nearest_mm, pad_points
 from .simulation import CUBE
 
 MAX_QUERIES = 30
@@ -42,6 +43,7 @@ def teaching(samples, simulated):
     return dict(
         start=first.pose,
         origin=tool(first.pose)[:3, 3].tolist(),
+        **({} if simulated else {"check": audit_demo(samples)}),
         **geometry(first.cloud, simulated),
         frames=[
             dict(
@@ -72,9 +74,7 @@ class Tabletop:
 
     def close(self, tcp):
         # The URDF origin is on the fixed pad, with the moving jaw along -X.
-        local = (self.part - tcp[:3, 3]) @ tcp[:3, :3]
-        x, y, z = local.T
-        between = (x >= -0.055) & (x <= 0.005) & (abs(y) < 0.020) & (abs(z) < 0.026)
+        local, between = pad_points(self.part, tcp)
         if between.sum() >= 12:
             self.local = local
 
@@ -109,6 +109,8 @@ def rollout(samples, current, query, *, simulated, floor, cancel=None, progress=
         values = [s.pose[-1] for s in samples if s.opened == state]
         apertures[state] = float(np.median(values)) if values else fallback
     reason = "limit"
+    missed_at = None
+    misses = 0
     history = [origin]
     for n in range(1, MAX_QUERIES + 1):
         if cancel and cancel.is_set():
@@ -136,6 +138,11 @@ def rollout(samples, current, query, *, simulated, floor, cancel=None, progress=
                 else:
                     tcp = candidate
                     world.move(tcp, opened, bool(grip))
+                    if opened and not grip and world.local is None:
+                        misses += 1
+                        missed_at = n
+                        f["missMm"] = nearest_mm(world.part, tcp)
+                        f["gap"] = gap_line(world.part, tcp)
                     opened = bool(grip)
                     pose = f["pose"]
                     pose[-1] = apertures[opened]
@@ -155,6 +162,13 @@ def rollout(samples, current, query, *, simulated, floor, cancel=None, progress=
         if world.released:
             reason = "over_tray" if world.over_tray else "released"
             break
+        if (
+            world.local is None
+            and missed_at is not None
+            and (misses >= 2 or (not opened and n - missed_at >= 2))
+        ):
+            reason = "missed"
+            break
         history.append(tcp[:3, 3].copy())
         if (
             len(history) >= 5
@@ -168,6 +182,8 @@ def rollout(samples, current, query, *, simulated, floor, cancel=None, progress=
         origin=origin.tolist(),
         frames=frames,
         queries=n,
+        misses=misses,
+        **({} if simulated else {"check": audit_demo(samples)}),
         reason=reason,
         displacement=round(float(np.linalg.norm(tcp[:3, 3] - origin)) * 1000),
         picked=world.local is not None or world.released,

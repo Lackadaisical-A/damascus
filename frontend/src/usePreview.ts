@@ -87,7 +87,8 @@ export function usePlayer(
   useEffect(() => {
     seek(0)
     play(available)
-  }, [playbackKey, available])
+    setLoop(!active?.reason || active.reason === 'over_tray')
+  }, [playbackKey, available, active?.reason])
   const seconds = active ? duration(active) : 0
   useEffect(() => {
     if (suspended || !playing || !seconds) return

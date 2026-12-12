@@ -241,3 +241,38 @@
     gap: 2px;
   }
 }
+.graspIssue,
+.skillView p.graspIssue {
+  display: block;
+  margin: 5px 0 9px;
+  color: #ffd49a;
+  line-height: 1.45;
+  font-size: 12px;
+}
+.jawTimes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+.backdrop.soloReview {
+  inset: 0;
+}
+.soloReview .library {
+  max-height: calc(100dvh - 32px);
+  width: min(1030px, 95vw);
+}
+.soloReview .savedScene {
+  height: clamp(230px, calc(100dvh - 440px), 450px);
+}
+.skillName a.icon {
+  display: inline-grid;
+  place-items: center;
+}
+.jawTimes button {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid #52415e;
+  color: #e0c4f5;
+  font: 500 12px var(--mono);
+}

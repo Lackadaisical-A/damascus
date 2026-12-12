@@ -15,6 +15,7 @@ import numpy as np
 from policy.worker import SHA, DIFFUSION_STEPS, WAYPOINTS
 from .policy import Observation, MAX_SAMPLES, validate_samples
 from .workspace import Workspace
+from .grasp_check import hand_states
 
 MODEL = dict(
     name="Instant Policy",
@@ -189,7 +190,9 @@ class Skills:
             validate_samples(samples)
         except (BadZipFile, KeyError, TypeError, EOFError, ValueError) as exc:
             raise ValueError("This saved demonstration is damaged.") from exc
-        return meta, samples
+        # Read old hand recordings using their measured apertures. Leave the
+        # original archive byte-for-byte intact.
+        return meta, hand_states(samples) if meta["source"] == "hand" else samples
 
     def save_policy(self, key, preview):
         self._metadata(key)

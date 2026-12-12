@@ -1264,6 +1264,19 @@ article p {
   font: 500 14px var(--mono);
   color: #fff;
 }
+.measureBase input {
+  width: 88px;
+  font: 500 14px var(--mono);
+  margin-left: 6px;
+  color: white;
+  border-radius: 7px;
+  border: 1px solid #514656;
+  padding: 6px 8px;
+  background: #19181f;
+}
+.measureBase .tabs button {
+  padding: 5px 10px;
+}
 .traceImage {
   touch-action: none;
   cursor: crosshair;

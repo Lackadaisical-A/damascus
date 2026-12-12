@@ -1,5 +1,12 @@
 import { expect, it } from 'vitest'
-import { estimateBase, outlinePixels, viewChanged } from './alignment'
+import {
+  estimateBase,
+  measuredBase,
+  outlinePixels,
+  projectArm,
+  viewChanged,
+} from './alignment'
+import { Vector3 } from 'three'
 
 const workspace = {
   height: 184.15,
@@ -22,10 +29,45 @@ const projection = {
 }
 const context = { projection, workspace, floor: -0.18655 }
 const pivot = { x: 0.5, y: 0.5 }
+it('projects the measured arm through the proposed base alignment without modifying the pose', () => {
+  const tcp = new Vector3(0.2, -0.1, 0)
+  expect(projectArm(projection, workspace, workspace, [tcp])).toEqual([
+    { x: 0.7, y: 0.6 },
+  ])
+  const draft = { ...workspace, forward: 100, right: 0, yaw: 90 }
+  const [p] = projectArm(projection, workspace, draft, [tcp])
+  expect(p.x).toBeCloseTo(0.5 + projection.pivotX - 0.1)
+  expect(p.y).toBeCloseTo(0.5 + 0.15 + 0.1 - projection.pivotX)
+  expect(tcp.toArray()).toEqual([0.2, -0.1, 0])
+  expect(
+    projectArm(projection, workspace, workspace, [new Vector3(0, 0, 1.2)]),
+  ).toEqual([])
+})
 const edge = [
   { x: 0.25, y: 0.3 },
   { x: 0.75, y: 0.3 },
 ]
+it('uses orthogonal inch measurements without clicking the pivot or doubling rail travel', () => {
+  const scene = { ...context, workspace: { ...workspace, travel: 22 } }
+  const sideRail = edge.map((p) => ({ x: p.y, y: p.x }))
+  for (const rail of [[], sideRail, [...sideRail].reverse()]) {
+    expect(
+      measuredBase(scene, '6.75', '11.5', 'in', rail, false),
+    ).toMatchObject({
+      workspace: { forward: 171.45, right: 314.1, yaw: 0 },
+    })
+  }
+  expect(measuredBase(scene, '', '292.1', 'mm', [], false)).toHaveProperty(
+    'error',
+  )
+  expect(measuredBase(scene, '2000', '292.1', 'mm', [], false)).toHaveProperty(
+    'error',
+  )
+  expect(measuredBase(scene, '0', '100', 'mm', [edge[0]], false)).toBeNull()
+  expect(measuredBase(scene, '0', '100', 'mm', sideRail, true)).toMatchObject({
+    workspace: { yaw: -180 },
+  })
+})
 it('holds a draft during brief marker loss but disallows saving with a changed view', () => {
   expect(viewChanged(projection, null)).toBe(false)
   expect(viewChanged(projection, projection)).toBe(false)

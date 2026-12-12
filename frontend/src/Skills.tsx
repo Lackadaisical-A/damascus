@@ -4,6 +4,7 @@ import {
   Check,
   Hand,
   Library,
+  ExternalLink,
   LoaderCircle,
   Pencil,
   Play,
@@ -56,10 +57,15 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return res.json()
 }
 
-type Props = { station: Snapshot; online: boolean; close: () => void }
-export default function Skills({ station, online, close }: Props) {
+type Props = {
+  station?: Snapshot
+  reviewId?: string
+  online: boolean
+  close: () => void
+}
+export default function Skills({ station, reviewId, online, close }: Props) {
   const [catalog, set] = useState<Catalog>()
-  const [selected, select] = useState(station.savedSkill?.id)
+  const [selected, select] = useState(reviewId ?? station?.savedSkill?.id)
   const [error, report] = useState(false)
   const [retry, refresh] = useState(0)
   useEffect(() => {
@@ -73,9 +79,10 @@ export default function Skills({ station, online, close }: Props) {
         if (!c.signal.aborted) report(true)
       })
     return () => c.abort()
-  }, [retry, station.savedSkill?.id, station.phase])
+  }, [retry, station?.savedSkill?.id, station?.phase])
   const skill =
-    catalog?.skills.find((k) => k.id === selected) ?? catalog?.skills[0]
+    catalog?.skills.find((k) => k.id === selected) ??
+    (station ? catalog?.skills[0] : undefined)
   const update = (item: Skill) =>
     set(
       (c) =>
@@ -85,7 +92,10 @@ export default function Skills({ station, online, close }: Props) {
         },
     )
   return (
-    <div className="backdrop" onClick={close}>
+    <div
+      className={station ? 'backdrop' : 'backdrop soloReview'}
+      onClick={station ? close : undefined}
+    >
       <article
         role="dialog"
         aria-label="Saved skills"
@@ -96,7 +106,7 @@ export default function Skills({ station, online, close }: Props) {
         <div className="libraryHeading">
           <h2>
             <Library />
-            Saved skills
+            {station ? 'Saved skills' : 'Saved skills · View only'}
           </h2>
           <button
             autoFocus
@@ -114,6 +124,10 @@ export default function Skills({ station, online, close }: Props) {
           </p>
         ) : !catalog ? (
           <p role="status">Opening your library…</p>
+        ) : !skill && !station ? (
+          <p role="alert">
+            This saved take is unavailable. <a href="/">Return to PAUL</a>
+          </p>
         ) : !skill ? (
           <div className="noSkills">
             <Archive />
@@ -174,15 +188,17 @@ function SkillView({
   update,
 }: {
   skill: Skill
-  station: Snapshot
+  station?: Snapshot
   online: boolean
   update: (item: Skill) => void
 }) {
   const [title, edit] = useState<string | null>(null)
   const [tab, select] = useState<'taught' | 'policy'>(
-    skill.hasDemo ? 'taught' : 'policy',
+    skill.hasDemo && (s || !skill.hasPolicy) ? 'taught' : 'policy',
   )
   const [track, setTrack] = useState<Preview>()
+  const [savedCheck, setSavedCheck] = useState<Preview['check']>()
+  const check = track?.check ?? (tab === 'taught' ? savedCheck : undefined)
   const [live, setLive] = useState(false)
   const [running, run] = useState(false)
   const [pending, setPending] = useState(false)
@@ -194,6 +210,7 @@ function SkillView({
   const { scene } = player
   const base = '/' + skill.id + '/'
   const enabled =
+    !!s &&
     online &&
     s.policy &&
     s.changeable &&
@@ -212,7 +229,14 @@ function SkillView({
     setLive(false)
     request<Preview>(base + which, { signal: c.signal })
       .then((p) => {
-        if (!c.signal.aborted) setTrack(p)
+        if (!c.signal.aborted) {
+          setTrack(
+            !p.check && which === 'taught' && savedCheck
+              ? { ...p, check: savedCheck }
+              : p,
+          )
+          if (p.check) setSavedCheck(p.check)
+        }
       })
       .catch((e) => {
         if (!c.signal.aborted) report(e.message)
@@ -273,15 +297,29 @@ function SkillView({
       {title === null ? (
         <div className="skillName">
           <h3>{skill.title}</h3>
-          <button
-            className="icon"
-            title="Rename"
-            aria-label="Rename skill"
-            onClick={() => edit(skill.title)}
-            disabled={running}
-          >
-            <Pencil />
-          </button>
+          {s && (
+            <a
+              href={'/?review=' + skill.id}
+              target="_blank"
+              rel="noopener"
+              className="icon"
+              title="Open a view-only review"
+              aria-label="Open a view-only review"
+            >
+              <ExternalLink />
+            </a>
+          )}
+          {s && (
+            <button
+              className="icon"
+              title="Rename"
+              aria-label="Rename skill"
+              onClick={() => edit(skill.title)}
+              disabled={running}
+            >
+              <Pencil />
+            </button>
+          )}
         </div>
       ) : (
         <form
@@ -330,8 +368,8 @@ function SkillView({
             <Scene
               twin
               reviewing
-              floor={live ? s.floor : skill.floor}
-              workspace={live ? s.workspace : skill.workspace}
+              floor={live && s ? s.floor : skill.floor}
+              workspace={live && s ? s.workspace : skill.workspace}
               pose={scene.pose}
               prediction={track}
               points={scene.points}
@@ -371,7 +409,7 @@ function SkillView({
             </button>
           )}
         </div>
-        {skill.hasDemo && (
+        {s && skill.hasDemo && (
           <>
             <button
               disabled={!enabled || pending}
@@ -402,8 +440,63 @@ function SkillView({
               ? 'Saved with a different model version. Playback is available.'
               : tab === 'policy' && track
                 ? (live ? 'Live start · ' : 'Simulated · ') + outcome(track)
-                : 'Predict runs this example on the digital twin. The real arm stays untouched.')}
+                : s
+                  ? 'Predict runs this example on the digital twin. The real arm stays untouched.'
+                  : 'Recorded joint angles and segmented surfaces · View only')}
       </p>
+      {track && check?.problem && (
+        <p className="graspIssue" role="status">
+          <strong>Pickup check · </strong>
+          {check.problem}
+        </p>
+      )}
+      {tab === 'policy' && track?.frames.some((f) => f.missMm != null) && (
+        <div className="jawTimes">
+          {track.frames.map(
+            (f, i) =>
+              f.missMm != null && (
+                <button
+                  key={i}
+                  onClick={() => {
+                    player.play(false)
+                    player.seek((i + 1) / track.frames.length)
+                  }}
+                >
+                  Miss · {f.missMm} mm
+                </button>
+              ),
+          )}
+        </div>
+      )}
+      {track &&
+        tab === 'taught' &&
+        check?.closeTime != null &&
+        check.releaseTime != null && (
+          <div className="jawTimes">
+            <button
+              onClick={() => {
+                player.play(false)
+                player.seek(
+                  (track.frames[(check.closeIndex ?? 0) - 1]?.time ??
+                    check.closeTime!) / player.seconds,
+                )
+              }}
+            >
+              Close · {check.closeTime.toFixed(1)} s
+            </button>
+            <button
+              onClick={() => {
+                player.play(false)
+                player.seek(
+                  (track.frames[(check.releaseIndex ?? 0) - 1]?.time ??
+                    check.releaseTime!) / player.seconds,
+                )
+              }}
+            >
+              Release · {check.releaseTime.toFixed(1)} s
+            </button>
+          </div>
+        )}
     </section>
   )
 }

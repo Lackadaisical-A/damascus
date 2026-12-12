@@ -9,7 +9,14 @@ import {
   Undo2,
   X,
 } from 'lucide-react'
-import { estimateBase, outlinePixels, viewChanged } from './alignment'
+import {
+  estimateBase,
+  measuredBase,
+  outlinePixels,
+  projectArm,
+  viewChanged,
+} from './alignment'
+import { armLandmarks } from './robot/so101'
 import LiveFeed from './LiveFeed'
 import {
   objectPixel,
@@ -35,12 +42,43 @@ export default function Survey({ s, kind, close, apply }: Props) {
   const [refresh, setRefresh] = useState(0)
   const [reference, setReference] = useState(s.projection)
   const base = kind === 'base'
+  const [landmarks] = useState(() => (base ? armLandmarks() : null))
+  const [showArm, toggleArm] = useState(true)
+  const [measured, setMeasured] = useState(false)
+  const [unit, setUnit] = useState<'mm' | 'in'>('mm')
+  const [forward, setForward] = useState(String(s.workspace.forward))
+  const [right, setRight] = useState(
+    String(Number((s.workspace.right - s.workspace.travel).toFixed(2))),
+  )
   const n = points.length
-  const limit = base ? (rail ? 3 : 2) : 120
+  const limit = base ? (rail && !measured ? 3 : 2) : 120
   const title = base ? 'Align base' : 'Outline ' + kind
   const shifted = n > 0 && viewChanged(reference, s.projection)
-  const result = base && !shifted ? estimateBase(s, points, rail, flip) : null
+  const result =
+    base && !shifted
+      ? measured
+        ? measuredBase(s, forward, right, unit, points, flip)
+        : estimateBase(s, points, rail, flip)
+      : null
   const preview = result && 'workspace' in result ? result : null
+  const pivot = preview?.pivot ?? points[0]
+  const edge = measured ? points : points.slice(1)
+  const chain =
+    landmarks &&
+    showArm &&
+    loaded &&
+    s.arm &&
+    s.registered &&
+    s.projection &&
+    !shifted
+      ? projectArm(
+          s.projection,
+          s.workspace,
+          preview?.workspace ?? s.workspace,
+          landmarks(s.pose),
+        )
+      : []
+  const pad = chain.at(-1)
   const area = base
     ? 0
     : Math.abs(
@@ -50,7 +88,10 @@ export default function Survey({ s, kind, close, apply }: Props) {
         }, 0),
       ) / 2
   const valid =
-    s.camera && loaded && !shifted && (base ? !!preview : n >= 3 && area >= 60)
+    s.camera &&
+    loaded &&
+    !shifted &&
+    (base ? !!preview && !s.locked : n >= 3 && area >= 60)
   const instructions = shifted
     ? 'Camera or marker moved. Clear these points and start again.'
     : base && !s.projection
@@ -65,15 +106,19 @@ export default function Survey({ s, kind, close, apply }: Props) {
               ' or drag along its edge. Keep the background outside. The last point connects to the first.'
         : result && 'error' in result
           ? result.error
-          : preview
-            ? 'Check the +X arrow. It should point straight ahead from the fixed base toward the work area.'
-            : !n
-              ? 'Click the center of the lowest rotating joint, where the arm turns left and right.'
-              : !rail
-                ? 'Click the bare worktable straight ahead of the pivot, at least 10 cm away.'
-                : n === 1
-                  ? 'Click one end of a straight rail edge. Use only a rail that runs side to side across the base.'
-                  : 'Click far along that same edge at the same height. Avoid the brackets.'
+          : measured
+            ? n === 1
+              ? 'Click far along the same straight rail edge.'
+              : 'Measure from the parked pivot to the marker center. Click two points on a rail edge to update +X, or keep the saved heading.'
+            : preview
+              ? 'Check the +X arrow. It should point straight ahead from the fixed base toward the work area.'
+              : !n
+                ? 'Click the center of the lowest rotating joint, where the arm turns left and right.'
+                : !rail
+                  ? 'Click the bare worktable straight ahead of the pivot, at least 10 cm away.'
+                  : n === 1
+                    ? 'Click one end of a straight rail edge. Use only a rail that runs side to side across the base.'
+                    : 'Click far along that same edge at the same height. Avoid the brackets.'
   const add = (e: PointerEvent<HTMLDivElement>, drag: boolean) => {
     if (
       !loaded ||
@@ -132,8 +177,9 @@ export default function Survey({ s, kind, close, apply }: Props) {
         {base && (
           <div className="tabs" role="group" aria-label="Forward reference">
             <button
-              aria-pressed={rail}
+              aria-pressed={!measured && rail}
               onClick={() => {
+                setMeasured(false)
                 setRail(true)
                 clear()
               }}
@@ -141,15 +187,31 @@ export default function Survey({ s, kind, close, apply }: Props) {
               LeSlider edge
             </button>
             <button
-              aria-pressed={!rail}
+              aria-pressed={!measured && !rail}
               onClick={() => {
+                setMeasured(false)
                 setRail(false)
                 clear()
               }}
             >
               Table point
             </button>
+            <button
+              aria-pressed={measured}
+              onClick={() => {
+                setMeasured(true)
+                setRail(true)
+                clear()
+              }}
+            >
+              Measured
+            </button>
           </div>
+        )}
+        {base && s.arm && (
+          <button aria-pressed={showArm} onClick={() => toggleArm(!showArm)}>
+            {showArm ? 'Hide arm' : 'Show arm'}
+          </button>
         )}
         <button
           className="refreshFeed"
@@ -167,6 +229,54 @@ export default function Survey({ s, kind, close, apply }: Props) {
           <X />
         </button>
       </div>
+      {measured && (
+        <div className="traceReadout measureBase">
+          <label>
+            Forward · perpendicular{' '}
+            <input
+              type="number"
+              step="any"
+              value={forward}
+              onChange={(e) => setForward(e.target.value)}
+            />
+          </label>
+          <label>
+            Right · along rail{' '}
+            <input
+              type="number"
+              step="any"
+              value={right}
+              onChange={(e) => setRight(e.target.value)}
+            />
+          </label>
+          <div className="tabs" role="group" aria-label="Measurement units">
+            {(['mm', 'in'] as const).map((u) => (
+              <button
+                key={u}
+                aria-pressed={unit === u}
+                onClick={() => {
+                  if (u === unit) return
+                  const convert = (v: string) =>
+                    v.trim()
+                      ? String(
+                          Number(
+                            (
+                              Number(v) * (u === 'in' ? 1 / 25.4 : 25.4)
+                            ).toFixed(5),
+                          ),
+                        )
+                      : ''
+                  setForward(convert(forward))
+                  setRight(convert(right))
+                  setUnit(u)
+                }}
+              >
+                {u}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="traceHelp" role="status">
         <b>
           {base
@@ -197,28 +307,48 @@ export default function Survey({ s, kind, close, apply }: Props) {
           onLive={ready}
         />
         <svg viewBox="0 0 1280 720" aria-hidden="true">
-          {base && n === 3 && (
+          {pad && (
+            <g stroke="#ffcd65" fill="none">
+              <polyline
+                points={chain.map((p) => px(p) + ',' + py(p)).join(' ')}
+                strokeDasharray="7 5"
+              />
+              {chain.slice(0, -1).map((p, i) => (
+                <circle key={i} cx={px(p)} cy={py(p)} r={i === 0 ? 11 : 6} />
+              ))}
+              <g transform={'translate(' + px(pad) + ' ' + py(pad) + ')'}>
+                <circle r={10} />
+                <path d="M-14 0H14 M0 -14V14" />
+                <text
+                  x={px(pad) > 1150 ? -110 : 14}
+                  y={py(pad) < 27 ? 30 : -10}
+                >
+                  Fixed pad
+                </text>
+              </g>
+            </g>
+          )}
+          {base && rail && edge.length === 2 && (
             <line
-              x1={px(points[1])}
-              y1={py(points[1])}
-              x2={px(points[2])}
-              y2={py(points[2])}
+              x1={px(edge[0])}
+              y1={py(edge[0])}
+              x2={px(edge[1])}
+              y2={py(edge[1])}
               strokeDasharray="7 4"
             />
           )}
           {preview && (
             <g
               className="traceArrow"
-              transform={
-                'translate(' + px(points[0]) + ' ' + py(points[0]) + ')'
-              }
+              transform={'translate(' + px(pivot) + ' ' + py(pivot) + ')'}
             >
+              {measured && <circle r={7} fill="currentColor" />}
               <g
                 transform={
                   'rotate(' +
                   (Math.atan2(
-                    py(preview.arrow) - py(points[0]),
-                    px(preview.arrow) - px(points[0]),
+                    py(preview.arrow) - py(pivot),
+                    px(preview.arrow) - px(pivot),
                   ) *
                     180) /
                     Math.PI +
@@ -227,16 +357,16 @@ export default function Survey({ s, kind, close, apply }: Props) {
               >
                 <line
                   x2={Math.hypot(
-                    px(preview.arrow) - px(points[0]),
-                    py(preview.arrow) - py(points[0]),
+                    px(preview.arrow) - px(pivot),
+                    py(preview.arrow) - py(pivot),
                   )}
                 />
                 <path
                   transform={
                     'translate(' +
                     Math.hypot(
-                      px(preview.arrow) - px(points[0]),
-                      py(preview.arrow) - py(points[0]),
+                      px(preview.arrow) - px(pivot),
+                      py(preview.arrow) - py(pivot),
                     ) +
                     ' 0)'
                   }
@@ -245,8 +375,8 @@ export default function Survey({ s, kind, close, apply }: Props) {
                 />
               </g>
               <text
-                x={px(preview.arrow) - px(points[0]) + 5}
-                y={py(preview.arrow) - py(points[0]) - 6}
+                x={px(preview.arrow) - px(pivot) + 5}
+                y={py(preview.arrow) - py(pivot) - 6}
               >
                 +X
               </text>
@@ -268,7 +398,17 @@ export default function Survey({ s, kind, close, apply }: Props) {
               />
               {base && (
                 <text x="10" y="-12">
-                  {i === 0 ? 'Pivot' : !rail ? 'Ahead' : i === 1 ? 'A' : 'B'}
+                  {measured
+                    ? i === 0
+                      ? 'A'
+                      : 'B'
+                    : i === 0
+                      ? 'Pivot'
+                      : !rail
+                        ? 'Ahead'
+                        : i === 1
+                          ? 'A'
+                          : 'B'}
                 </text>
               )}
             </g>
@@ -282,7 +422,7 @@ export default function Survey({ s, kind, close, apply }: Props) {
               Forward <b>{preview.workspace.forward} mm</b>
             </span>
             <span>
-              Right <b>{preview.workspace.right} mm</b>
+              Right at home <b>{preview.workspace.right} mm</b>
             </span>
             <span>
               Marker angle <b>{preview.workspace.yaw}°</b>
@@ -294,7 +434,11 @@ export default function Survey({ s, kind, close, apply }: Props) {
             )}
           </>
         ) : base ? (
-          'Keep the camera, marker and slider fixed. Use Table point if the rail is angled or hidden.'
+          pad ? (
+            'Compare the yellow joints and fixed pad with the stationary arm. The overlay updates as you preview alignment.'
+          ) : (
+            'Keep the camera, marker and slider fixed. Use Table point if the rail is angled or hidden.'
+          )
         ) : kind === 'block' ? (
           'PAUL learns the part’s color and size here. Leave the gripper and background outside the outline.'
         ) : (
@@ -316,8 +460,9 @@ export default function Survey({ s, kind, close, apply }: Props) {
         </button>
         {preview && (
           <small>
-            Saving rechecks alignment and clears the current take. No arm
-            motion.
+            {s.locked
+              ? 'Locked · Replace the marker and unlock to save changes.'
+              : 'Saving rechecks alignment and clears the current take. No arm motion.'}
           </small>
         )}
         <button onClick={close}>Cancel</button>

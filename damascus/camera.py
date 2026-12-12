@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from .workspace import PIVOT_X, PIVOT_Z, Workspace
 from .plane import Tracker, desk_width_hint, refine_plane
+from .fixed_camera import FixedCamera
 from .targets import Pick, Targets
 
 DICT = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
@@ -158,8 +159,45 @@ def base_projection(transform, k, width, height):
     )
 
 
-def draw_reference(image, k, transform):
+def draw_reference(image, k, transform, tcp=None, part=None):
     """Reproject the shoulder pivot and the zero-pan forward direction on Mask."""
+    if tcp is not None:
+        point = k @ ((tcp[:3, 3] - transform[:3, 3]) @ transform[:3, :3])
+        if point[2] > 0.05:
+            center = np.rint(point[:2] / point[2]).astype(int)
+            u, v = center
+            if 0 <= u < image.shape[1] and 0 <= v < image.shape[0]:
+                amber = (87, 203, 255)
+                cv2.circle(image, center, 10, (20, 20, 20), 4, cv2.LINE_AA)
+                cv2.circle(image, center, 10, amber, 2, cv2.LINE_AA)
+                cv2.drawMarker(image, center, amber, cv2.MARKER_CROSS, 14, 1)
+                label = "Fixed pad"
+                if part is not None:
+                    from .grasp_check import nearest_mm
+
+                    label += f"  |  Part {nearest_mm(part, tcp)} mm"
+                x = max(5, min(u + 13, image.shape[1] - 248))
+                y = max(20, v - 16)
+                cv2.putText(
+                    image,
+                    label,
+                    (x, y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    (20, 20, 20),
+                    4,
+                    cv2.LINE_AA,
+                )
+                cv2.putText(
+                    image,
+                    label,
+                    (x, y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    amber,
+                    2,
+                    cv2.LINE_AA,
+                )
     base = np.array([[PIVOT_X, 0, PIVOT_Z], [PIVOT_X + 0.085, 0, PIVOT_Z]])
     camera = (base - transform[:3, 3]) @ transform[:3, :3]
     if np.min(camera[:, 2]) < 0.05:
@@ -217,6 +255,8 @@ class Frame:
     projection: dict | None = None
     tracking: str = "missing"
     estimate: np.ndarray | None = None
+    lock_data: tuple | None = None
+    reference: FixedCamera | None = None
 
 
 class Camera:
@@ -227,10 +267,25 @@ class Camera:
         self.close_event = threading.Event()
         self.picks = (None, None)
         self.gripper = None
+        self.fixed = None
         self.thread = threading.Thread(target=self.run, name="Orbbec", daemon=True)
 
     def configure(self, workspace):
+        self.fixed = None
         self.request = (self.request[0] + 1, workspace)
+        self.frame = None
+
+    def lock_reference(self, target):
+        if target == "lock" and self.fixed is None:
+            f = self.current()
+            if f is None or not f.calibrated or f.lock_data is None:
+                raise ValueError("Show a steady marker and verify the base first.")
+            pose, depth, k, floor = f.lock_data
+            self.fixed = FixedCamera(pose, f.rms, f.color, depth, k, floor)
+        elif target == "unlock" and self.fixed is not None:
+            self.configure(self.request[1])
+        else:
+            raise ValueError("Check the current lock state.")
         self.frame = None
 
     def current(self):
@@ -239,6 +294,7 @@ class Camera:
             f
             if f
             and f.generation == self.request[0]
+            and f.reference is self.fixed
             and f.picks == self.picks
             and time.perf_counter() - f.stamp < 0.5
             else None
@@ -266,6 +322,9 @@ class Camera:
                 self.stream(ob)
             except Exception as exc:
                 self.error = "Orbbec unavailable · " + str(exc)[:150]
+                fixed = self.fixed
+                if fixed is not None:
+                    fixed.failed = True
                 self.frame = None
                 self.close_event.wait(2)
 
@@ -350,6 +409,7 @@ class Camera:
                     targets = None
                     checked = -10
                     last_reach = -10.0
+                fixed = self.fixed
                 if last - checked > 0.25:
                     checked = last
                     try:
@@ -357,7 +417,14 @@ class Camera:
                         tracker.update(last, pose, rms)
                     except ValueError as exc:
                         tracker.update(last, reason=str(exc))
-                transform = tracker.pose
+                    if fixed is not None:
+                        fixed.check(bgr, depth)
+                if fixed is not None:
+                    transform = None if fixed.failed else fixed.pose
+                    message = fixed.status(tracker.pose)
+                    rms = None if fixed.failed else fixed.rms
+                else:
+                    transform, message, rms = tracker.pose, tracker.message, tracker.rms
                 picks = self.picks
                 if targets is None or targets.picks is not picks:
                     targets = Targets(picks)
@@ -380,7 +447,15 @@ class Camera:
                     reach = reachability(cloud)
                     last_reach = last
                 if transform is not None:
-                    draw_reference(mask, k, transform)
+                    draw_reference(
+                        mask,
+                        k,
+                        transform,
+                        grip[0] if grip is not None else None,
+                        cloud[:1024]
+                        if cloud is not None and targets.tracking == "visible"
+                        else None,
+                    )
                 colored = cv2.applyColorMap(
                     np.clip(depth * 200, 0, 255).astype("uint8"), cv2.COLORMAP_MAGMA
                 )
@@ -397,8 +472,8 @@ class Camera:
                     imgs,
                     bgr,
                     transform is not None,
-                    tracker.message,
-                    tracker.rms,
+                    message,
+                    rms,
                     generation,
                     round(
                         float(np.rad2deg(np.arccos(np.clip(-transform[2, 2], -1, 1)))),
@@ -415,6 +490,13 @@ class Camera:
                     else None,
                     targets.tracking,
                     targets.estimate,
+                    (transform, depth, k, workspace.z)
+                    if fixed is None
+                    and transform is not None
+                    and tracker.seen == checked
+                    and last - tracker.seen < 0.32
+                    else None,
+                    fixed,
                 )
                 self.error = ""
         finally:

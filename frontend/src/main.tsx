@@ -13,6 +13,8 @@ import {
   Focus,
   Crosshair,
   Lasso,
+  LockKeyhole,
+  LockKeyholeOpen,
   Glasses,
   Hand,
   LoaderCircle,
@@ -605,7 +607,7 @@ function App() {
                 <MarkerSwitch
                   compact
                   value={markerSource(s.workspace)}
-                  disabled={!canChange}
+                  disabled={!canChange || s.locked}
                   onChange={changeMarker}
                 />
                 <i
@@ -625,10 +627,27 @@ function App() {
                 <span className="alignmentNote" role="status">
                   {waiting
                     ? 'Reconnecting…'
-                    : s.registered
-                      ? 'Table fit · ' + s.planeRms + ' mm'
-                      : s.alignment || 'Waiting for camera'}
+                    : s.locked
+                      ? s.alignment
+                      : s.registered
+                        ? 'Table fit · ' + s.planeRms + ' mm'
+                        : s.alignment || 'Waiting for camera'}
                 </span>
+                <button
+                  disabled={!canChange || (!s.locked && !s.lockable)}
+                  aria-pressed={!!s.locked}
+                  title={
+                    s.locked
+                      ? 'Restore the marker to its measured position before unlocking.'
+                      : 'Verify the stationary arm and rail before locking. Keep the camera and base fixed.'
+                  }
+                  onClick={() =>
+                    send('reference', { target: s.locked ? 'unlock' : 'lock' })
+                  }
+                >
+                  {s.locked ? <LockKeyhole /> : <LockKeyholeOpen />}
+                  {s.locked ? 'Unlock' : 'Lock alignment'}
+                </button>
                 <button
                   disabled={!canChange || !s.projection}
                   onClick={() => survey('base')}
@@ -636,7 +655,7 @@ function App() {
                 >
                   <Crosshair /> Align base
                 </button>
-                <button onClick={() => calibration()}>
+                <button disabled={s.locked} onClick={() => calibration()}>
                   <Focus />
                   Calibrate workspace
                 </button>
@@ -891,6 +910,12 @@ function App() {
             {!!s?.covered && (
               <small className="bridgeInfo">
                 Block hidden · waiting to verify its position
+              </small>
+            )}
+            {phase === 'preview' && !simulation && active?.check?.problem && (
+              <small className="graspIssue" role="status">
+                <strong>Pickup check · </strong>
+                {active.check.problem}
               </small>
             )}
             <div className="row">
@@ -1229,4 +1254,16 @@ function App() {
     </div>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+// A saved review has no station socket, camera stream or hardware controls.
+const reviewId = new URLSearchParams(location.search).get('review')
+createRoot(document.getElementById('root')!).render(
+  reviewId !== null ? (
+    <Skills
+      reviewId={reviewId}
+      online={false}
+      close={() => location.assign('/')}
+    />
+  ) : (
+    <App />
+  ),
+)

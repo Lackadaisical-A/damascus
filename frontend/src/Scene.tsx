@@ -105,9 +105,8 @@ export default function Scene(props: Props) {
     controls.maxPolarAngle = 1.51
     controls.minDistance = twin ? 0.27 : 0.14
     controls.maxDistance = 1.75
-    if (!twin)
-      renderer.domElement.title =
-        'Drag to orbit · Scroll to zoom · Double-click to reset'
+    renderer.domElement.title =
+      'Drag to orbit · Scroll to zoom · Double-click to reset'
     let dirty = true
     const resize = () => {
       const { clientWidth: w, clientHeight: h } = el
@@ -127,13 +126,15 @@ export default function Scene(props: Props) {
       reviewing = !!props.reviewing
     function home() {
       controls.target.set(0.125, -0.018, (twin ? 0.139 : 0.092) + tableZ * 0.49)
+      if (twin && reviewing)
+        controls.target.set(0.16, -0.018, 0.103 + tableZ * 0.68)
       const scale = 1 + Math.abs(tableZ) * 1.68
       camera.position
         .copy(controls.target)
         .add(
           (reviewing
             ? twin
-              ? new V(0.584, -0.361, 0.343)
+              ? new V(0.65, 0.35, 0.421)
               : new V(0.464, -0.39, 0.486)
             : twin
               ? new V(0.19, -0.69, 0.224)
@@ -424,6 +425,23 @@ export default function Scene(props: Props) {
     cursor.visible = false
     cursor.renderOrder = 4
     scene.add(cursor)
+    const gap = new T.Line(
+      new T.BufferGeometry().setAttribute(
+        'position',
+        new T.Float32BufferAttribute(new Float32Array(6), 3),
+      ),
+      new T.LineDashedMaterial({
+        color: 0xffc56e,
+        dashSize: 0.008,
+        gapSize: 0.004,
+        transparent: true,
+        depthTest: false,
+        fog: false,
+      }),
+    )
+    gap.frustumCulled = false
+    gap.renderOrder = 5
+    scene.add(gap)
     const clearTrace = () => {
       while (trace.children.length) {
         const node = trace.children[0] as T.Line
@@ -524,10 +542,23 @@ export default function Scene(props: Props) {
         }
       }
       const selected = p.prediction?.frames[(p.cursor ?? 0) - 1]
+      const check = p.prediction?.check
+      const endpoints =
+        selected?.gap ??
+        (selected?.time != null && p.cursor === check?.closeIndex
+          ? check?.gap
+          : undefined)
+      gap.visible = endpoints?.length === 6
+      if (gap.visible && endpoints) {
+        const pos = gap.geometry.getAttribute('position')
+        pos.array.set(endpoints)
+        pos.needsUpdate = true
+        gap.computeLineDistances()
+      }
       const position = selected?.xyz ?? p.prediction?.origin
       cursor.visible = !!position
       if (position) {
-        cursor.position.fromArray(position)
+        cursor.position.fromArray(endpoints ?? position)
         cursor.material.color.setHex(
           selected?.reachable === false ? 0xff7547 : 0xffffff,
         )
@@ -541,6 +572,8 @@ export default function Scene(props: Props) {
       observer.disconnect()
       controls.dispose()
       clearTrace()
+      gap.geometry.dispose()
+      gap.material.dispose()
       scene.traverse((node) => {
         if (node instanceof T.LineSegments) {
           node.geometry.dispose()

@@ -10,6 +10,7 @@ import numpy as np
 
 from . import voice, simulation as sim
 from .workspace import Workspace
+from .grasp_check import hand_states, live_opening
 from .policy import MAX_SAMPLES, validate_samples
 from .rollout import geometry, table_points, MAX_QUERIES
 
@@ -220,6 +221,8 @@ class Session:
                 raise ValueError(
                     "Need a fresh view of the block, tray and measured robot pose."
                 )
+            if self.hand:
+                current = live_opening(self.samples, current)
         self.live_query = live
         self.preview_id = uuid.uuid4().hex
         self.cancel_rollout = cancel = threading.Event()
@@ -318,6 +321,8 @@ class Session:
             )
             return
         self.hold()
+        if self.hand:
+            self.samples = hand_states(self.samples)
         self.save_take()
         self.start_prediction()
 
@@ -415,6 +420,19 @@ class Session:
                 return
             if self.releasing:
                 return
+            if action == "reference":
+                if (
+                    not self.rig
+                    or self.phase not in IDLE | {"preparing", "ready"}
+                    or self.voice_state
+                    or self.library_run is not None
+                ):
+                    self.notice = "Stop teaching or predicting before changing the camera reference."
+                    return
+                self.rig.camera.lock_reference(args.get("target"))
+                self.rig.frame = None
+                self.revision += 1
+                return
             if action == "save_again":
                 if self.phase in IDLE and self.saved() == {"state": "error"}:
                     self.save_take()
@@ -446,6 +464,9 @@ class Session:
                 )
                 return
             if action == "workspace":
+                if self.rig and getattr(self.rig.camera, "fixed", None) is not None:
+                    self.notice = "Replace the marker and unlock alignment before changing calibration."
+                    return
                 self.calibrate_table(
                     args.get("height"),
                     args.get("forward"),
@@ -706,6 +727,8 @@ class Session:
             floor = self.workspace.z
         return dict(
             workspace=asdict(self.workspace),
+            locked=bool(rig and getattr(rig.camera, "fixed", None) is not None),
+            lockable=bool(f and getattr(f, "lock_data", None) is not None),
             alternateWorkspace=asdict(self.alternate) if self.alternate else None,
             savedSkill=self.saved(),
             projection=f.projection if f else None,

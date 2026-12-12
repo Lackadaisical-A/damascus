@@ -1,4 +1,10 @@
-import { Mesh, type BufferGeometry, type Material, type Object3D } from 'three'
+import {
+  Mesh,
+  Vector3,
+  type BufferGeometry,
+  type Material,
+  type Object3D,
+} from 'three'
 import { STLLoader } from 'three/addons/loaders/STLLoader.js'
 import URDFLoader, { type URDFRobot } from 'urdf-loader'
 import description from '../../../so101_sim/model/so101_new_calib.urdf?raw'
@@ -17,6 +23,27 @@ const assets = import.meta.glob<string>(
 
 export const MODEL_JOINTS = JOINTS.map((joint) => joint.key)
 export const HOME_POSE = [0, -20, 35, 0, 0, 35] as const
+
+// Use a geometry-free instance so checking alignment never changes the 3D player.
+export function armLandmarks() {
+  const loader = new URDFLoader()
+  loader.parseCollision = false
+  loader.parseVisual = false
+  const model = loader.parse(description)
+  const chain = [...MODEL_JOINTS.slice(0, 5), 'gripper_frame_joint']
+  return (pose: number[]) => {
+    if (pose.length !== 6 || !pose.every(Number.isFinite)) return []
+    for (const [index, name] of chain.slice(0, 5).entries()) {
+      const joint = model.joints[name]
+      // Keep the measured angle, even if it is outside the rendered limits.
+      joint.ignoreLimits = true
+      joint.setJointValue((pose[index] * Math.PI) / 180)
+    }
+    return chain.map((name) =>
+      model.joints[name].getWorldPosition(new Vector3()),
+    )
+  }
+}
 
 type JointLimits = Record<string, { lower: number; upper: number }>
 

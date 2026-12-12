@@ -50,8 +50,17 @@ Leave the camera, marker and carriage fixed. In **Real → Align base**, click t
 
 - **LeSlider edge** works when the rail runs perpendicular to +X and parallel to the table. Click two widely spaced points at the same height on one straight edge of the rail. Avoid the end brackets. Use **Flip +X** if the arrow points backward.
 - **Table point** works when the rail is angled or obscured. Click the bare work surface straight ahead of the pivot, at least 10 cm away horizontally. The app accounts for the drop between the pivot and the table. No physical dot is required.
+- **Measured** takes inches or millimeters. Measure horizontally from the parked pivot to the center of the black square. **Forward** runs perpendicular to the rail toward the work surface, and **Right** runs along the rail toward the robot's right. For example, 6¾ inches forward and 11½ inches right at home give 171.45 mm and 292.1 mm. Keep the saved heading or click two points on the same straight rail edge to update it.
 
 Review the arrow and measurements before **Save base**. The position and angle are estimates. If the joint is hidden, use the manual measurements. Check your measurements if the crosshair or arrow is off. Keep the rail parked throughout the demonstration.
+
+### Lock a fixed camera
+
+Mark the carriage home position and two corners of the paper on the table so you can restore both the position and angle of the square. A known square and depth tell the camera where the paper is. They cannot tell whether it slid relative to the arm.
+
+1. With the camera, table and parked rail secured, check the pivot and +X. With live joint readings, also check the yellow arm in **Align base** and the fixed finger cross in **Mask**. A lock preserves errors too.
+2. Select **Lock alignment** below the live view. Once locked you can remove the paper. Moving or covering the marker leaves the saved camera transform alone. The lock lasts for this camera session.
+3. PAUL checks visible features near the support for changes. A covered or shifted reference can invalidate the lock. These checks cannot detect every shift of the base, carriage, camera or work surface. After a change, stop and restore the marker to its measured position and orientation before **Unlock**. Update any changed measurements and verify the overlay again. Repeat this check after a restart.
 
 ### Select the block and tray
 
@@ -121,6 +130,8 @@ Following starts after a three-second countdown and alignment. Keep your arm sti
 ## Review a demonstration
 
 **Taught** plays the complete example using the original joint measurements, jaw opening, timestamps and segmented surfaces. During inference this view opens first. **Policy** starts automatically once the model finishes. **Current** shows the latest pose. Use the timeline to pause or scrub and the loop icon to toggle repeat. In Real mode the camera feed stays live throughout. Playback runs entirely on the digital twin.
+
+For a hand take with a single recorded jaw state and a distinct opening stroke, PAUL infers close and release from the measured jaw travel. The review preserves the joint readings and timestamps. Check the pickup in **Taught**. A gap line measures the distance from the fixed pad to the nearest tracked surface. If the gap looks wrong, compare the cross with the physical finger and check the part outline before teaching again. **Policy** flags missed grasps and ends a stalled attempt early.
 
 **Retry** runs Instant Policy again from the original starting observation. In Real mode, **Use live** starts a new prediction from the current measured pose and the latest visible part and tray. Both keep the same teaching example. **New demo**, mode changes, calibration changes and restarts clear the current session. Saved skills remain available.
 

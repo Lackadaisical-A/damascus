@@ -150,7 +150,10 @@ def test_no_incomplete_demos_or_duplicate_saves_and_disk_retry(
         s.close()
 
 
-def test_library_offline_review_rename_prediction_and_guards(fake):
+def test_library_offline_review_rename_prediction_and_guards(fake, monkeypatch):
+    # Drive phases explicitly. The background heartbeat would otherwise end
+    # this test's synthetic, unauthorized teaching phase between requests.
+    monkeypatch.setattr(Session, "tick", lambda self, now: None)
     app = server.app_for(simulate=True)
     with TestClient(app, base_url=origin) as client:
         s = app.state.session
