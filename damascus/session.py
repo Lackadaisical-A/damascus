@@ -41,6 +41,7 @@ class Session:
         if rig:
             rig.camera.configure(self.workspace)
         self.releasing = None
+        self.checking_off = False
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.now = time.monotonic()
         self.phase, self.entered, self.revision = "idle", self.now, 0
@@ -161,7 +162,7 @@ class Session:
         self.voice_job, self.voice_state, self.level = None, "", 0.0
         self.speaker.say("")
 
-    def hold(self):
+    def hold(self, *, release=False):
         if self.library_run is not None:
             self.library_run.set()
         self.cancel_rollout.set()
@@ -169,15 +170,27 @@ class Session:
         self.authorized = False
         self.covered.clear()
         if self.rig:
-            self.rig.stop()
+            if release:
+                self.rig.stop(release=True)
+            else:
+                self.rig.stop()
 
-    def stop(self, reason="Stopped. The arm is on hold.", error=False):
+    def stop(
+        self, reason="Stopped. The arm is on hold.", error=False, *, release=False
+    ):
         self.pad_scan = None
-        if self.hand and self.phase in {"relaxing", "teaching"}:
+        self.checking_off = bool(release and self.rig and self.rig.online)
+        if self.checking_off:
+            reason = "Stopping. Checking torque on all six motors."
+        elif release:
+            reason = "Stopped. No arm connection to verify torque."
+        elif self.hand and self.phase in {"relaxing", "teaching"}:
             reason = (
                 reason if error else "Recording stopped."
             ) + " Support the arm. Motor torque is not restored."
-        self.hold()
+        self.hold(release=self.checking_off)
+        if self.checking_off:
+            self.off_requested_at = time.perf_counter()
         self.cancel_input()
         self.job = None
         self.set("error" if error else "stopped", reason)
@@ -431,6 +444,11 @@ class Session:
             if action == "stop":
                 self.stop()
                 return
+            if action == "stop_off":
+                self.stop(release=True)
+                return
+            if self.checking_off:
+                return
             if self.releasing:
                 return
             if self.phase == "pad_scan":
@@ -458,7 +476,7 @@ class Session:
                 elif action == "scan_plan":
                     self.pad_scan = None
                     self.pad_scan = PadScan(self.rig, self.workspace, owner)
-                    self.revision += 1
+                    self.set("idle", "Path checked. Confirm the sweep is clear.", "")
                 elif not self.pad_scan:
                     raise ValueError("Check the route first.")
                 elif action == "scan_begin":
@@ -633,6 +651,24 @@ class Session:
             return
         if self.rig:
             action = self.rig.poll()
+            if self.checking_off:
+                torque = self.rig.state.get("torque", {})
+                if (
+                    self.rig.online
+                    and len(torque) == 6
+                    and not any(torque.values())
+                    and self.rig.state.get("sample_time", 0) > self.off_requested_at
+                ):
+                    self.checking_off = False
+                    self.set("stopped", "Stopped. Torque off on all six motors.", "")
+                elif now - self.entered > 1 or not self.rig.online:
+                    self.checking_off = False
+                    self.set(
+                        "error",
+                        "Torque off unverified. Keep clear and check motor power.",
+                        "",
+                    )
+                return
             if not self.hand and self.rig.reset_detected and self.phase in MOTION:
                 self.stop("Wearable restarted. Recenter before following.", True)
                 return
@@ -808,6 +844,7 @@ class Session:
             manualTargets=bool(f and any(f.picks)),
             stableTargets=self.sim or bool(f and f.stable),
             changeable=self.phase in IDLE | {"preparing", "ready"}
+            and not self.checking_off
             and not self.voice_state
             and not self.releasing,
             method="hand" if self.hand else "paul",

@@ -23,7 +23,7 @@ Setup uses a locked Windows Python 3.12 environment, installs the frontend, and 
 
 ## Set up the table
 
-1. Secure the arm and work surface so neither shifts. If using a raised LeSlider, keep the carriage parked and the work surface parallel to the underside of the arm base. The support in the twin is illustrative. Keep the physical power cutoff accessible. Clear the arm's reach, including the path to its alignment pose. During wearable following, software Stop requests a powered hold. In hand teaching it leaves the motors relaxed.
+1. Secure the arm and work surface so neither shifts. If using a raised LeSlider, keep the carriage parked and the work surface parallel to the underside of the arm base. The support in the twin is illustrative. Keep the physical power cutoff accessible. Clear the arm's reach, including the path to its alignment pose. Use **Hold** or **Esc** to pause without releasing powered motors. **Stop · Torque off** asks the connected SO-101 to release all six motors. The arm or an object in its grip can fall. Rest the arm securely first and wait for the console to verify the release.
 2. Choose a [phone marker](#use-a-phone-marker) or print the [US Letter sheet](output/pdf/PAUL-table-marker.pdf) at **100% / Actual size**. For paper, verify the 50 mm scale and the 80 mm outer black square. Use one copy. The upper outline illustrates the base and the crosshair marks the rotating shoulder axis.
 3. Keep one marker flat on the **same surface as the block and tray**. Point +X in the straight-ahead direction of the arm. Leave the white border intact. The sheet shows a center 150 mm right of the pivot with zero forward offset. If this position is obstructed or off the work surface, use another visible spot and measure its offsets.
 4. Fix the Orbbec Gemini 2 above or beside the table. Include all four marker corners, the gripper, the object and the tray. The default automatic detector looks for an orange block and a cyan tray. You can select different objects, including two dark ones, in the camera view. Leave a clear gap between them at the start.
@@ -69,8 +69,10 @@ Use **Real → Multi-pose** with the arm stationary, the empty gripper raised an
 
 1. **Connect arm** reads the servos. **Check path** uses the current pose, saved motor ranges, joint limits, measured table drop and projected field of view. The plum dots show the planned stops. The clearance estimate samples the model. It cannot detect obstacles, moving people or cable snags.
 2. Secure the base and parked carriage. Clear the entire sweep, including the space beside the table. Check wrist cable slack. Stay outside the arm’s reach with the power switch accessible. Confirm readiness on the local console, then choose **Power & start**. If the check has expired or the arm moved, use **Recheck path**.
-3. Keep the tab visible through the five-second countdown and roughly one-minute scan. The arm starts at its measured angles and moves through 13 predefined positions. The extended pair has some elbow bend and rolls the wrist from 55° to 145° so the fixed finger is above the moving jaw in the model. Only the five arm joints are commanded. **Stop** or **Esc** requests an immediate hold. A hold can leave motors powered. Keep clear and supervise the arm until it is safely supported. A software stop depends on a working connection.
+3. Keep the tab visible through the five-second countdown and roughly one-minute scan. The arm starts at its measured angles and moves through 13 predefined positions. The extended pair has some elbow bend and rolls the wrist from 55° to 145° so the fixed finger is above the moving jaw in the model. Only the five arm joints are commanded. **Hold** or **Esc** requests an immediate hold. A hold can leave motors powered. **Stop · Torque off** also releases the gripper. Automatic faults and loss of the control tab request a hold. Keep clear and supervise the arm until it is safely supported. A software stop depends on a working connection.
 4. Mint rings mark stable camera observations. At least seven well-spaced matches must agree. The console fits the marker's forward and right offsets and yaw with the measured table height held fixed. It re-fits without each accepted pose to estimate the error on that pose. A weak result leaves the previous calibration in place. Review the pixel gaps before choosing **Apply alignment**, then verify the yellow overlay at rest before locking the camera. A large residual can also indicate joint or height errors.
+
+If the scan pauses, inspect the named joint and check for obstructions or a taut wrist cable. **Recheck path** plans a fresh route from the measured position, including stops during the extended wrist roll. A new scan begins at the first pose. The controller uses encoder movement to distinguish a lagging joint from a stall. Only settled, measured poses contribute to alignment.
 
 The last completed scan's numeric measurements and previous workspace settings are local in `.runtime/pad-scan.local.json`. Images are processed in memory. The scan works independently of Gemini, the IMU, block and tray tracking, and Instant Policy.
 
@@ -129,7 +131,7 @@ In **Real**, select **PAUL** or **By hand** next to **Session** before starting 
 ### By hand
 
 1. Select **By hand → Start setup**. Setup reads the arm without starting alignment. No wearable is required.
-2. [Rest and support the arm](https://github.com/huggingface/lerobot/blob/main/src/lerobot/robots/so_follower/so_follower.py#L104-L109) and gripper before confirming. **The arm can fall when torque is released.** Check **The arm is resting and supported** and select **Release motors & teach**. Only this explicit web action can request release.
+2. [Rest and support the arm](https://github.com/huggingface/lerobot/blob/main/src/lerobot/robots/so_follower/so_follower.py#L104-L109) and gripper before confirming. **The arm can fall when torque is released.** Check **The arm is resting and supported** and select **Release motors & teach**. This is the only action that starts recording by hand.
 3. Wait for **Recording by hand**. PAUL checks that all six motors report torque off. Keep supporting the arm and guide the joints and gripper through the transfer. PAUL uses the measured joint positions and gripper opening alongside the camera observations.
 4. Reveal the block, rest the arm securely and choose **Finish teaching** for a digital preview. **Finish** and **Stop** both leave the motors relaxed. Keep the arm supported. To resume powered following, select **PAUL** and go through setup and calibration again.
 
@@ -143,11 +145,14 @@ In **Real**, select **PAUL** or **By hand** next to **Session** before starting 
 | Single click when prompted or Calibrate & follow | Authorize the guided calibration, countdown, alignment and following sequence. |
 | Joystick Y during teaching | Control the gripper. Center is half open. |
 | Single click while teaching or Finish teaching | Hold the arm and request a preview. |
-| Hold the joystick for 0.7 s, press Esc or click Stop | Cancel pending input and request a hold. New motion requires another confirmation. |
+| Hold the joystick for 0.7 s, press Esc or click Hold | Cancel pending input and request a hold. New motion requires another confirmation. |
+| Stop · Torque off | End motion, request release of all six motors and check fresh torque readings. The arm can drop. |
 
 For a new mounting, extend your arm straight forward, palm down. Hold still for the capture. Lower your straight arm toward the floor when prompted, then return to the first pose and center the joystick. Later sessions recenter using the first pose. Use **Redo wearable mounting** after shifting a strap.
 
-Following starts after a three-second countdown and alignment. Keep your arm still until **Teaching** appears. Pick up the block and put it in the tray. Click once to finish. Voice input during movement requests a hold before listening. Use a physical hold or the Stop control for immediate interruption.
+Following starts after a three-second countdown and alignment. Keep your arm still until **Teaching** appears. Pick up the block and put it in the tray. Click once to finish. Voice input during movement requests a hold before listening. Use **Hold** or **Esc** to pause.
+
+Wearable following uses the [original PAUL Fast settings](https://github.com/Lackadaisical-A/HackPrinceton26/blob/main/robot_control/wearable_config.json). The controller requests up to 240°/s with a 5 ms filter at a target 100 Hz. Gripper commands can cover two calibrated ranges per second. These are command limits. Actual motion depends on the hardware and load. Load stops remain enabled. Initial alignment runs at up to 20°/s and the multi-pose scan at up to 12°/s.
 
 ## Review a demonstration
 

@@ -107,6 +107,12 @@ def app_for(simulate=False):
             "screen_mm": s.workspace.screen_mm,
             "yaw": s.workspace.yaw,
             "arm": bool(s.rig and s.rig.online),
+            "servos": {
+                key: s.rig.state.get(key)
+                for key in ("torque", "loads", "loop_hz", "tuning", "controls")
+            }
+            if s.rig and s.rig.online
+            else None,
             "wearable": bool(s.rig and s.rig.fresh),
         }
 
@@ -193,6 +199,11 @@ def app_for(simulate=False):
                         s.pad_scan.watch = time.monotonic()
                 elif action == "stop":
                     s.command("stop")
+                elif action == "stop_off":
+                    # A stale tab can always cancel motion, never drop a load.
+                    s.command(
+                        "stop_off" if msg.get("revision") == s.revision else "stop"
+                    )
                 elif msg.get("revision") == s.revision and action in (
                     "scan_connect",
                     "scan_plan",

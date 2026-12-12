@@ -19,7 +19,16 @@ MIN_MATCHES = 7
 
 def path_check(start, workspace, projection):
     q = np.asarray(start, dtype=float)
-    if q.shape != (5,) or not (
+    if q.shape != (5,) or not np.isfinite(q).all():
+        raise ValueError("Invalid measured start pose.")
+    # A stop during the extended wrist roll leaves lift above the usual
+    # start range. Only admit that known corridor. Check the entire new
+    # segment to Front against the same clearance and joint tests below.
+    extended = (
+        np.max(abs(q[:4] - POSES[5][1][:4])) < 4
+        and POSES[5][1][-1] - 4 < q[4] < POSES[6][1][-1] + 4
+    )
+    if not extended and not (
         np.all(q > [-28, -56, -46, -40, -15]) and np.all(q < [43, 59, 42, 79, 152])
     ):
         raise ValueError(

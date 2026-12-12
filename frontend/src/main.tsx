@@ -239,8 +239,8 @@ function App() {
     type('')
     home((value) => value + 1)
   }, [s?.mode])
-  const end = () => {
-    send('stop')
+  const end = (torqueOff = false) => {
+    send(torqueOff ? 'stop_off' : 'stop')
     setDrawing(null)
     open('')
     zoom('')
@@ -425,10 +425,28 @@ function App() {
           >
             <Settings2 />
           </button>
-          <button className="stop" onClick={end}>
-            <Square size={13} fill="currentColor" />
-            Stop <kbd>Esc</kbd>
-          </button>
+          {!simulation && s?.arm ? (
+            <>
+              <button
+                className="holdArm"
+                onClick={() => end()}
+                title="Pause motion and keep the current torque state"
+              >
+                Hold <kbd>Esc</kbd>
+              </button>
+              <button
+                className="stop off"
+                onClick={() => end(true)}
+                title="Release all six motors. The arm and anything it holds can fall."
+              >
+                <Square size={13} fill="currentColor" /> Stop · Torque off
+              </button>
+            </>
+          ) : (
+            <button className="stop" onClick={() => end()}>
+              <Square size={13} fill="currentColor" /> Stop <kbd>Esc</kbd>
+            </button>
+          )}
         </div>
       </header>
       <main inert={!!drawing || scanOpen}>
@@ -1263,8 +1281,8 @@ function App() {
                 </p>
                 <p className="warn">
                   <AlertCircle /> Hold the joystick for 0.7 seconds, press Esc
-                  or click Stop to pause. Keep hardware power cutoff within
-                  reach.
+                  or click Hold to pause. Stop turns off all six motors and the
+                  arm can fall. Keep hardware power cutoff within reach.
                 </p>
                 <button className="option" onClick={() => open('devices')}>
                   <Settings2 />

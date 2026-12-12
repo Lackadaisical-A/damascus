@@ -290,10 +290,12 @@ class Rig:
             return None
         return Observation(pose, cloud, opened, f.stamp, estimated=f.cloud is None)
 
-    def stop(self):
+    def stop(self, *, release=False):
         self.capture = None
         self.ticket = None
-        self.robot.pause("Operator hold")
+        self.robot.pause(
+            "Operator stop" if release else "Operator hold", release=release
+        )
         self.history.clear()
         self.camera.gripper = None
 

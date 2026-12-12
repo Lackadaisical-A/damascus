@@ -18,7 +18,8 @@ from damascus.workspace import Workspace
 from robot_control.arm import BODY
 from robot_control.pose_scan import POSES
 from robot_control.urdf_mapping import TICKS_PER_DEGREE
-from robot_control.wearable import WearableRobot
+from robot_control.tuning import response_profile, tuning_values
+from robot_control.wearable import WearableRobot, bounded_targets
 
 W = Workspace(184.15, 130, -272.2, 0, 75, 0, 172.7, "paper")
 P = {
@@ -28,7 +29,7 @@ P = {
 START = (14, -36, 19, 62, 32)
 
 
-def fake_bus():
+def fake_bus(start=START):
     timer = SimpleNamespace(now=10.0)
     robot = WearableRobot(
         "fake", JoystickCalibration(), clock=lambda: timer.now, timer=lambda: timer.now
@@ -36,7 +37,7 @@ def fake_bus():
     limits = {n: (600, 3500) for n in BODY}
     limits["wrist_roll"] = (0, 4095)
     raw = robot.joint_mapping.raw_targets(
-        dict(zip(BODY, map(math.radians, START))), limits, robot.config["raw_direction"]
+        dict(zip(BODY, map(math.radians, start))), limits, robot.config["raw_direction"]
     )
     bus = SimpleNamespace(
         position={**raw, "gripper": 2000}, load={}, torque={}, writes=[], holds=0
@@ -69,6 +70,28 @@ def fake_bus():
     return robot, arm, bus, timer
 
 
+def test_paul_fast_is_separate_from_scan():
+    robot, arm, bus, timer = fake_bus()
+    assert tuning_values(robot.config) == response_profile(4)
+    assert robot.claw.speed == 2 and robot.claw.max_lead == 0.2
+    assert robot.config["load_stops_enabled"]
+    previous = dict.fromkeys(BODY, 2000)
+    target = bounded_targets(
+        dict.fromkeys(BODY, 3000),
+        previous,
+        previous,
+        dict.fromkeys(BODY, (0, 4095)),
+        0.01,
+        robot.config,
+    )
+    assert all(
+        (v - 2000) / TICKS_PER_DEGREE == pytest.approx(2.4) for v in target.values()
+    )
+    robot.begin_scan("t", START)
+    robot.cycle(arm, 0.01)
+    assert robot.scan.speed == 12
+
+
 def test_detector_reference():
     a = np.zeros((2, 96, 96), bool)
     a[1, 30:70, 30:65] = True
@@ -90,6 +113,99 @@ def test_path_check_and_wrist():
         path_check([0, 62, 10, 60, 0], W, P)
     with pytest.raises(ValueError):
         path_check(START, W, {**P, "eye": [0, 0, -1]})
+
+
+def test_recheck_from_paused_roll():
+    path, gap = path_check((14.4, 64.1, -36.2, -12.9, 105.3), W, P)
+    assert len(path) == 13 and gap >= 65
+    with pytest.raises(ValueError):
+        path_check((0, 64, 0, -13, 105), W, P)
+
+
+@pytest.mark.parametrize("jam", [False, True])
+def test_encoder_progress_under_load(jam):
+    robot, arm, bus, timer = fake_bus()
+    robot.begin_scan("t", START)
+    robot.cycle(arm, 0.01)
+    initial = bus.position["shoulder_lift"]
+    # A loaded shoulder trailing by 3.6 degrees used to freeze all axes.
+    for _ in range(700):
+        timer.now += 0.02
+        robot.refresh_scan("t", 0)
+        robot.cycle(arm, 0.02)
+        if robot.scan is None or robot.scan.settled:
+            break
+        bus.position["shoulder_lift"] = (
+            initial
+            if jam
+            else round(
+                max(initial, bus.writes[-1]["shoulder_lift"] - 3.6 * TICKS_PER_DEGREE)
+            )
+        )
+    if jam:
+        assert robot.scan is None
+        assert "Front stalled. shoulder_lift" in robot.snapshot()["message"]
+        arm.hold_enabled.assert_called_once_with(body_only=True)
+    else:
+        assert robot.scan and robot.scan.settled
+
+
+def test_stop_off_cancels_scan_and_verifies_torque():
+    robot, arm, bus, timer = fake_bus()
+    robot.begin_scan("t", START)
+    robot.cycle(arm, 0.01)
+    arm.release_for_teaching.return_value = dict.fromkeys(bus.position, 0)
+    robot.pause("Operator stop", release=True)
+    robot.cycle(arm, 0.01)
+    assert robot.scan is None and not robot.enabled
+    arm.release_for_teaching.assert_called_once()
+    assert not any(robot.snapshot()["torque"].values())
+    arm.move_raw.assert_not_called()
+    robot.pause("Old stop", release=True)
+    timer.now += 0.65
+    robot.cycle(arm, 0.01)
+    arm.release_for_teaching.assert_called_once()
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_console_torque_off_requires_fresh_readback(verified):
+    rig = Mock(online=True)
+    rig.state = {"torque": dict.fromkeys((*BODY, "gripper"), 0), "sample_time": 0}
+    s = session.Session(rig, Mock(), Mock())
+    s.phase = "pad_scan"
+    s.command("stop_off")
+    rig.stop.assert_called_once_with(release=True)
+    assert s.checking_off and s.pad_scan is None
+    s.tick(s.entered + 0.1)
+    assert s.checking_off  # Ignore old zeros from before Stop.
+    rig.state["sample_time"] = s.off_requested_at + 0.05
+    rig.state["torque"]["wrist_roll"] = int(not verified)
+    s.tick(s.entered + 1.1)
+    assert not s.checking_off
+    assert s.phase == ("stopped" if verified else "error")
+    assert ("all six" if verified else "unverified") in s.message
+    s.close()
+
+
+def test_full_rescan_from_roll_with_sag():
+    start = (14.34, 65.61, -35.88, -12.86, 105.11)
+    robot, arm, bus, timer = fake_bus(start)
+    robot.begin_scan("t", start)
+    robot.cycle(arm, 0.01)
+    index = 0
+    for _ in range(4000):
+        timer.now += 0.02
+        robot.refresh_scan("t", index)
+        robot.cycle(arm, 0.02)
+        assert robot.scan is not None, robot.snapshot()["message"]
+        if index == 6:  # Stationary shoulder sags while only the wrist rolls.
+            bus.position["shoulder_lift"] -= round(3.6 * TICKS_PER_DEGREE)
+        if robot.scan.settled:
+            index += 1
+            if index == len(POSES):
+                break
+    assert index == 13
+    arm.release_for_teaching.assert_not_called()
 
 
 def test_fit_rejects_outliers_and_weak_geometry():

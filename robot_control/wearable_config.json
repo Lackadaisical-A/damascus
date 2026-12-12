@@ -1,5 +1,5 @@
 {
-  "speed_deg_s": 45,
+  "speed_deg_s": 240,
   "mapping_mode": "absolute",
   "alignment_deg_s": 20,
   "alignment_tolerance_deg": 4.0,
@@ -7,17 +7,17 @@
   "alignment_stall_s": 6.0,
   "alignment_timeout_s": 30.0,
   "control_hz": 100.0,
-  "response_ms": 50,
-  "max_lead_deg": 4.0,
+  "response_ms": 5,
+  "max_lead_deg": 30.0,
   "joint_lead_deg": {
-    "shoulder_lift": 6.0,
-    "elbow_flex": 6.0
+    "shoulder_lift": 40.0,
+    "elbow_flex": 40.0
   },
   "servo_trim_deg": {
     "wrist_roll": 45.0
   },
-  "claw_speed_per_s": 0.6,
-  "claw_lead_fraction": 0.1,
+  "claw_speed_per_s": 2.0,
+  "claw_lead_fraction": 0.2,
   "max_load": 650,
   "gripper_max_load": 350,
   "gripper_contact_load": 180,

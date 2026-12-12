@@ -50,7 +50,11 @@ export default function PadScan({ s, online, send, close }: Props) {
   const info = !online
     ? 'Controller disconnected. Check the arm.'
     : s.notice ||
-      (active || report || scan?.state === 'rejected' || s.phase === 'error'
+      (active ||
+      report ||
+      scan?.state === 'rejected' ||
+      s.phase === 'error' ||
+      s.phase === 'stopped'
         ? s.message
         : s.locked
           ? 'Replace the marker and unlock alignment first.'
@@ -232,8 +236,8 @@ export default function PadScan({ s, online, send, close }: Props) {
                   </div>
                   <p>{info}</p>
                   <p>
-                    Keep this tab visible. Stop holds the arm. Keep the power
-                    switch within reach.
+                    Keep this tab visible. Hold or Esc pauses motion. Stop cuts
+                    torque and the arm can fall.
                   </p>
                 </>
               ) : (
@@ -284,9 +288,12 @@ export default function PadScan({ s, online, send, close }: Props) {
           {active ? 'Stay clear until the arm stops.' : info}
         </small>
         {active ? (
-          <button className="scanStop" onClick={() => send('stop')}>
-            <Square fill="currentColor" /> Stop & hold
-          </button>
+          <>
+            <button onClick={() => send('stop')}>Hold · Esc</button>
+            <button className="scanStop" onClick={() => send('stop_off')}>
+              <Square fill="currentColor" /> Stop · Torque off
+            </button>
+          </>
         ) : (
           <>
             {s.arm && (

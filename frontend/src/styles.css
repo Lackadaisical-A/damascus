@@ -480,6 +480,20 @@ header {
     sans-serif;
   margin-left: 8px;
 }
+.stop.off,
+.holdArm {
+  width: auto;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+.holdArm {
+  height: 36px;
+  border: 1px solid #564c60;
+  border-radius: 9px;
+  color: #eee5fa;
+  background: #2a2532;
+  font-size: 13px;
+}
 .stop:hover {
   background: #5c2331;
 }

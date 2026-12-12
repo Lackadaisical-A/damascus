@@ -425,14 +425,14 @@ class WearableRobot:
                 self.scan_permit, ticket, self.generation, self.clock()
             )
 
-    def pause(self, reason="operator pause"):
+    def pause(self, reason="operator pause", *, release=False):
         if self.haptics is not None:
             self.haptics.stop(reason)
         with self.lock:
             self.generation += (
                 1  # Invalidates queued enables, including one being checked.
             )
-            self.pause_pending = reason
+            self.pause_pending = (reason, release, self.clock())
             self.scan_permit = None
 
     def snapshot(self):
@@ -577,7 +577,7 @@ class WearableRobot:
             arm.hold_enabled(body_only=True)
         elif had_control:
             arm.hold_enabled()
-        self.note("PAUSED: " + reason + ". Manual enable required.")
+        self.note("PAUSED: " + reason.rstrip(". ") + ". Manual enable required.")
 
     def cycle(self, arm, dt):
         previous_config = self.apply_pending_tuning()
@@ -608,7 +608,18 @@ class WearableRobot:
             pause = self.pause_pending
             self.pause_pending = None
         if pause:
-            self.pause_motion(arm, pause)
+            reason, release, requested_at = pause
+            self.pause_motion(arm, reason)
+            # Only an explicit console Stop requests torque off. Never replay
+            # an old release after a new command, a reconnect or a bus stall.
+            if release:
+                with self.lock:
+                    current = generation == self.generation and not self.closed.is_set()
+                if current and 0 <= self.clock() - requested_at <= 0.5:
+                    torque = arm.release_for_teaching()
+                    self.note("Stopped. Torque off on all six motors.")
+                else:
+                    self.note("Stop expired. Motor release unverified.")
         try:
             input_packet = self.checked_packet()
             can_enable = True
@@ -676,7 +687,7 @@ class WearableRobot:
                     self.scan_guard(request_id, telemetry_started)
                     arm.latch_and_enable(measured)
                     new_arm = True
-                    self.note("Camera calibration. Stop holds the arm.")
+                    self.note("Camera calibration. Esc holds the arm.")
                     self.enable_reply(request_id, True, "Calibration powered.")
                     continue
                 if command == "release_for_teaching":
@@ -756,7 +767,7 @@ class WearableRobot:
                     new_arm = True
                     if self.aligning:
                         self.note(
-                            f"ALIGNING to captured URDF pose ({self.config['alignment_deg_s']:g} deg/s). Hold your arm still; Stop holds."
+                            f"ALIGNING to captured URDF pose ({self.config['alignment_deg_s']:g} deg/s). Hold your arm still. Esc holds."
                         )
                     else:
                         self.note(
@@ -828,7 +839,12 @@ class WearableRobot:
                         self.config["raw_direction"],
                     )
                 motion_config = (
-                    {**self.config, "speed_deg_s": self.config["alignment_deg_s"]}
+                    {
+                        **self.config,
+                        "speed_deg_s": self.config["alignment_deg_s"],
+                        "max_lead_deg": 4.0,
+                        "joint_lead_deg": {"shoulder_lift": 6.0, "elbow_flex": 6.0},
+                    }
                     if self.aligning
                     else self.config
                 )

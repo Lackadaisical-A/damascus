@@ -100,53 +100,74 @@ class ScanDrive:
         self.speed = min(
             12.0, self.config["alignment_deg_s"], self.config["speed_deg_s"]
         )
-        self.deadline = now + 5 + self.span / self.speed * 1.6
+        self.deadline = (
+            now + self.config["alignment_stall_s"] + self.span / self.speed * 1.6
+        )
         self.progress = 0.0
         self.velocity = 0.0
         self.settled = False
         self.quiet = None
         self.last_progress = now
+        self.best_gap = math.inf
 
     def step(self, index, positions, loads, torque, dt, now):
-        if not 0 < dt <= 0.1 or now > self.deadline:
-            raise ValueError("Calibration timed out or motor feedback stalled.")
+        if not 0 < dt <= 0.1:
+            raise ValueError("Calibration motor feedback stalled.")
         check_load(loads, self.config)
         if index != self.index:
             self.advance(index, now)
-        lag = 0.0
+        # A scan never inherits PAUL's much larger teleoperation lead.
+        # Only consume headroom in the direction of this segment. Gravity
+        # error on a stationary shoulder must not arrest a wrist-only roll.
+        allowed = 1.0
+        gaps = {}
+        label = POSES[self.index][0]
         for n in BODY:
             lo, hi = self.limits[n]
             if torque[n] != 1 or not lo <= positions[n] <= hi:
                 raise ValueError(f"Lost torque or out of bounds on {n}.")
-            lead = min(
-                3.5, self.config["joint_lead_deg"].get(n, self.config["max_lead_deg"])
+            lead = 6.0 if n in ("shoulder_lift", "elbow_flex") else 4.5
+            lag = (self.previous[n] - positions[n]) / TICKS_PER_DEGREE
+            if abs(lag) > lead + 1 or (self.settled and abs(lag) > lead):
+                raise ValueError(
+                    f"{label} tracking error on {n}: {abs(lag):.1f}° behind command, load {abs(loads[n]):g}."
+                )
+            delta = self.delta[n] / TICKS_PER_DEGREE
+            if delta:
+                room = lead - math.copysign(1, delta) * lag
+                allowed = min(allowed, max(0.0, room / abs(delta)))
+            gaps[n] = abs(self.goals[index][n] - positions[n]) / TICKS_PER_DEGREE
+        worst = max(gaps, key=gaps.get)
+        gap = gaps[worst]
+        tolerance = self.config["alignment_tolerance_deg"]
+        # Count encoder progress, never the act of sending more commands.
+        if gap < self.best_gap - 0.5 or gap <= tolerance:
+            self.best_gap = gap
+            self.last_progress = now
+        if (
+            now > self.deadline
+            or now - self.last_progress >= self.config["alignment_stall_s"]
+        ):
+            reason = "timed out" if now > self.deadline else "stalled"
+            raise ValueError(
+                f"{label} {reason}. {worst} is {gap:.1f}° from goal, load {abs(loads[worst]):g}. Check the joint and cable."
             )
-            lag = max(
-                lag, abs(self.previous[n] - positions[n]) / TICKS_PER_DEGREE / lead
-            )
-        if lag > 1.6 or (self.settled and lag > 1):
-            raise ValueError("Arm tracking error during calibration.")
-        if not self.settled and now - self.last_progress > 2.5:
-            raise ValueError("Arm stalled before reaching a calibration pose.")
         if self.progress < 1:
             dt = min(dt, 0.03)
-            # Ramp both ends. Pause the whole segment when any joint lags.
+            # Ramp both ends, preserving the checked straight joint path.
             remaining = (1 - self.progress) * self.span
             self.velocity = min(
                 self.speed, self.velocity + dt * 30, math.sqrt(60 * remaining)
             )
-            step = min(remaining, dt * self.velocity)
-            if lag < 0.9:
-                self.progress = (
-                    1.0 if remaining <= step else self.progress + step / self.span
-                )
-                self.previous = {
-                    n: self.start[n] + d * self.progress for n, d in self.delta.items()
-                }
-                self.last_progress = now
-            else:
-                self.velocity = 0.0
-        if self.progress >= 1 and lag <= 0.95:
+            step = min(remaining, dt * self.velocity, allowed * self.span)
+            self.velocity = step / dt
+            self.progress = (
+                1.0 if remaining <= step else self.progress + step / self.span
+            )
+            self.previous = {
+                n: self.start[n] + d * self.progress for n, d in self.delta.items()
+            }
+        if self.progress >= 1 and gap <= tolerance:
             if self.quiet is None or any(
                 abs(positions[n] - self.quiet[1][n]) > 0.55 * TICKS_PER_DEGREE
                 for n in BODY
