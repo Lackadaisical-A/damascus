@@ -103,7 +103,7 @@ class Session:
             self.set("switching", "Releasing the camera and serial ports…", "")
             self.releasing = self.pool.submit(retired.close)
 
-    def calibrate_table(self, height, forward, right, travel):
+    def calibrate_table(self, height, forward, right, travel, marker_mm, screen_mm):
         if (
             not self.rig
             or self.phase not in IDLE | {"preparing", "ready"}
@@ -113,13 +113,17 @@ class Session:
                 "Select Real and stop the current demonstration before calibration."
             )
             return
-        workspace = Workspace(height, forward, right, travel)
+        workspace = Workspace(height, forward, right, travel, marker_mm, screen_mm)
         workspace.save()
         self.reset_take()
         self.workspace = workspace
         self.rig.camera.configure(workspace)
         self.rig.frame = None
-        self.set("idle", "Checking the printed marker against the depth image.", "")
+        self.set(
+            "idle",
+            "Workspace saved. Check the pivot and +X arrow in Mask before teaching.",
+            "",
+        )
 
     def set(self, phase, message, prompt=None):
         self.phase, self.message = phase, message
@@ -277,6 +281,8 @@ class Session:
                     args.get("forward"),
                     args.get("right"),
                     args.get("travel", self.workspace.travel),
+                    args.get("marker_mm", self.workspace.marker_mm),
+                    args.get("screen_mm", self.workspace.screen_mm),
                 )
                 return
             if action == "sound":

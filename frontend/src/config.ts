@@ -7,11 +7,19 @@ export const JOINTS = [
   'gripper',
 ].map((key) => ({ key }))
 export type Mode = 'rgb' | 'depth' | 'mask'
+// Portrait, standard zoom. The SVG uses 6 black-bordered cells across an
+// 8-cell viewBox on the 1170-pixel, 460 ppi display. Actual elevation can vary.
+export const IPHONE_12_PRO = {
+  marker_mm: ((1170 / 460) * 25.4 * (6 / 8)).toFixed(2),
+  screen_mm: '7.4',
+}
 export type Workspace = {
   height: number
   forward: number
   right: number
   travel: number
+  marker_mm: number
+  screen_mm: number
 }
 export function markerRight({
   right,

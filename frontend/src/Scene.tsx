@@ -69,6 +69,8 @@ export default function Scene(props: Props) {
   const railHomeY = (props.workspace?.travel ?? 0) / 1000
   const markerX = 0.0388353 + (props.workspace?.forward ?? 0) / 1000
   const markerY = -(props.workspace ? markerRight(props.workspace) : 150) / 1000
+  const side = (props.workspace?.marker_mm ?? 80) / 1000
+  const rise = (props.workspace?.screen_mm ?? 0) / 1000
   useEffect(() => {
     const el = container.current!
     const abort = new AbortController()
@@ -276,17 +278,23 @@ export default function Scene(props: Props) {
           bolt.position.set(x, y, 0.003)
           scene.add(bolt)
         }
-      const label = box([0.1, 0.1, 0.001], 0xffffff, 0.0002)
-      label.position.set(markerX, markerY, tableZ + 0.00035)
+      const border = side * (rise ? 4 / 3 : 1.25)
+      const thickness = rise || 0.001
+      const label = box(
+        [border, border, thickness],
+        0xffffff,
+        Math.min(0.0002, thickness / 4),
+      )
+      label.position.set(markerX, markerY, tableZ + thickness / 2)
       const marker = new T.TextureLoader().load('/api/marker.svg', () => {
         dirty = true
       })
       marker.magFilter = T.NearestFilter
       const print = new T.Mesh(
-        new T.PlaneGeometry(0.08, 0.08),
+        new T.PlaneGeometry(side, side),
         new T.MeshBasicMaterial({ map: marker, transparent: true }),
       )
-      print.position.set(markerX, markerY, tableZ + 0.00095)
+      print.position.set(markerX, markerY, tableZ + thickness + 0.0001)
       scene.add(label, print)
       scene.traverse((obj) => {
         if (obj instanceof T.Mesh && obj !== block && obj.parent !== tray)
@@ -514,7 +522,7 @@ export default function Scene(props: Props) {
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [twin, tableZ, markerX, markerY, railHomeY])
+  }, [twin, tableZ, markerX, markerY, railHomeY, side, rise])
   return (
     <div className="scene" ref={container}>
       {issue && <p className="sceneError">{issue}</p>}

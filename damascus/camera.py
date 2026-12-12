@@ -11,7 +11,12 @@ from .plane import Tracker, refine_plane
 
 DICT = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
 DETECT = cv2.aruco.ArucoDetector(DICT)
-SIZE = 0.080
+# A phone marker can be only 20 pixels tall from an oblique camera. Sample
+# more densely after rectification and refine corners before metric PnP.
+PHONE_PARAMS = cv2.aruco.DetectorParameters()
+PHONE_PARAMS.perspectiveRemovePixelPerCell = 8
+PHONE_PARAMS.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+PHONE_DETECT = cv2.aruco.ArucoDetector(DICT, PHONE_PARAMS)
 
 
 def marker_svg():
@@ -24,30 +29,33 @@ def marker_svg():
 
 
 def register(bgr, k, depth, workspace=None):
-    corners, ids, _ = DETECT.detectMarkers(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
+    """Estimate ID 0 pose. Only refine_plane can accept it for tracking."""
+    workspace = workspace or Workspace.from_env()
+    detector = PHONE_DETECT if workspace.screen_mm else DETECT
+    corners, ids, _ = detector.detectMarkers(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
     if ids is None or np.count_nonzero(ids == 0) != 1:
         return None
     image = corners[list(ids.flat).index(0)][0].astype("d")
     square = np.array([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]], dtype="d") * (
-        SIZE / 2
+        workspace.marker_mm / 2000
     )
     # IPPE's fronto-parallel ambiguity can invert the normal on overhead views.
     ok, r, t = cv2.solvePnP(square, image, k, None, flags=cv2.SOLVEPNP_ITERATIVE)
     if not ok or t[2, 0] < 0.12:
         return None
     fit = cv2.projectPoints(square, r, t, k, None)[0].reshape(4, 2)
-    center = np.rint(image.mean(axis=0)).astype(int)
-    x, y = center
-    patch = depth[max(0, y - 12) : y + 13, max(0, x - 12) : x + 13]
-    valid = patch[patch > 0]
-    if (
-        np.linalg.norm(image - fit, axis=1).max() > 2.0
-        or len(valid) < 40
-        or abs(np.median(valid) - t[2, 0]) > 0.03
-    ):
+    if np.linalg.norm(image - fit, axis=1).max() > 2.0:
         return None
-    # Known marker pose in base coordinates, with +X to the right, +Y to the printed top.
-    offset = np.array((workspace or Workspace.from_env()).origin)
+    # Paper provides an extra depth check at the center. Reflective phone
+    # glass can give missing or spurious returns, so use the surrounding desk.
+    if not workspace.screen_mm:
+        x, y = np.rint(image.mean(axis=0)).astype(int)
+        patch = depth[max(0, y - 12) : y + 13, max(0, x - 12) : x + 13]
+        valid = patch[np.isfinite(patch) & (patch > 0)]
+        if len(valid) < 40 or abs(np.median(valid) - t[2, 0]) > 0.03:
+            return None
+    # Known marker pose in base coordinates, with +X to the right, +Y to the top.
+    offset = np.array(workspace.origin)
     transform = np.eye(4)
     transform[:3, :3] = cv2.Rodrigues(r)[0].T
     transform[:3, 3] = offset - transform[:3, :3] @ t[:, 0]

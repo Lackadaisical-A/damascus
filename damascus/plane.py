@@ -1,4 +1,4 @@
-"""Check the printed marker against depth on the desk and stabilize its pose."""
+"""Check a paper or phone marker against desk depth and stabilize its pose."""
 
 import numpy as np
 
@@ -9,8 +9,12 @@ def refine_plane(transform, depth, k, workspace):
     center = (origin - transform[:3, 3]) @ transform[:3, :3]
     pixel = k @ center
     u, v = np.rint(pixel[:2] / pixel[2]).astype(int)
-    # Limit the fit to the paper and nearby table, excluding distant floors and walls.
-    radius = int(min(330, np.ceil(0.11 * k[0, 0] / center[2])))
+    # Leave the whole handset (including the bezel and the camera bump)
+    # out of the fit. Only exposed tabletop can establish the object plane.
+    rise = workspace.screen_mm / 1000
+    inner = max(0.105, 1.3 * workspace.marker_mm / 1000) if rise else 0
+    outer = inner + 0.070 if rise else 0.090
+    radius = int(min(330, np.ceil((outer + 0.02) * k[0, 0] / center[2])))
     ys, xs = np.mgrid[
         max(0, v - radius) : min(depth.shape[0], v + radius) : 3,
         max(0, u - radius) : min(depth.shape[1], u + radius) : 3,
@@ -25,14 +29,19 @@ def refine_plane(transform, depth, k, workspace):
     )
     pts = pts[np.isfinite(pts).all(axis=1) & (pts[:, 2] > 0.09)]
     local = (pts - center) @ transform[:3, :3].T
-    nearby = (np.linalg.norm(local[:, :2], axis=1) < 0.09) & (
-        np.abs(local[:, 2]) < 0.032
+    distance = np.linalg.norm(local[:, :2], axis=1)
+    nearby = (
+        (distance >= inner) & (distance < outer) & (np.abs(local[:, 2] + rise) < 0.032)
     )
     local = local[nearby]
     if len(local) < 90:
+        if rise:
+            raise ValueError(
+                "Clear the table around the phone and check the square width and screen height."
+            )
         raise ValueError("Need more depth around the marker. Check glare and distance.")
     # Reject foreground clutter relative to the nominal surface before least squares.
-    keep = np.abs(local[:, 2] - np.median(local[:, 2])) < 0.012
+    keep = np.abs(local[:, 2] - np.median(local[:, 2])) < (0.022 if rise else 0.012)
     for _ in range(3):
         subset = local[keep]
         if (
@@ -48,9 +57,14 @@ def refine_plane(transform, depth, k, workspace):
         distances = (local - mean) @ normal
         keep = np.abs(distances) < 0.006
     if normal[2] < np.cos(np.deg2rad(9)) or keep.sum() < 75:
+        if rise:
+            raise ValueError(
+                "Keep the phone parallel to the table and clear the surrounding surface."
+            )
         raise ValueError("The marker and depth plane disagree. Flatten the paper.")
     rms = float(np.sqrt(np.mean(distances[keep] ** 2)) * 1000)
-    # Preserve printed +X and use the measured normal. Intersect the center ray with the fitted plane.
+    # Preserve marker +X and use the measured normal. Intersect the center
+    # ray with a plane raised above the desk along its normal, not the ray.
     z_axis = normal @ transform[:3, :3]
     y_axis = np.cross(z_axis, transform[0, :3])
     y_axis /= np.linalg.norm(y_axis)
@@ -58,8 +72,12 @@ def refine_plane(transform, depth, k, workspace):
     denom = float(z_axis @ center)
     if abs(denom) < 0.05:
         raise ValueError("Use a less oblique camera angle.")
-    hit = center * (1 + float(normal @ mean) / denom)
+    hit = center * (1 + (float(normal @ mean) + rise) / denom)
     if np.linalg.norm(hit - center) > 0.032:
+        if rise:
+            raise ValueError(
+                "Remeasure the black square and the screen height. Check phone zoom."
+            )
         raise ValueError("Check the 80 mm print scale and marker depth.")
     pose = np.eye(4)
     pose[:3, :3] = rotation
@@ -74,7 +92,7 @@ class Tracker:
         self.count = 0
         self.seen = -10.0
         self.rms = None
-        self.message = "Show the printed 80 mm marker in the camera view."
+        self.message = "Show one PAUL marker in the camera view."
 
     @staticmethod
     def matches(a, b):
@@ -91,8 +109,7 @@ class Tracker:
                 self.pose = None
                 self.rms = None
                 self.message = (
-                    reason
-                    or "Show all four corners of the 80 mm marker and check depth."
+                    reason or "Show all four corners of marker 0 and check depth."
                 )
             else:
                 self.message = "Checking marker visibility…"

@@ -2,7 +2,7 @@
 
 Teach an SO-ARM101 to move a block into a tray using PAUL's IMU wearable. The local console pairs the Orbbec Gemini 2 view with an articulated 3D arm. Instant Policy uses the example to predict the next eight poses. Playback, scrubbing and comparison all happen on the digital twin.
 
-**First run** · [Print the alignment sheet](output/pdf/PAUL-table-marker.pdf) · [Hardware setup](#set-up-the-table) · [Gesture guide](#teach-a-demonstration)
+**First run** · [Phone marker](#use-a-phone-marker) · [Print the alignment sheet](output/pdf/PAUL-table-marker.pdf) · [Hardware setup](#set-up-the-table) · [Gesture guide](#teach-a-demonstration)
 
 ## Run on Windows
 
@@ -24,8 +24,8 @@ Setup uses a locked Windows Python 3.12 environment, installs the frontend, and 
 ## Set up the table
 
 1. Secure the arm and work surface so neither shifts. If using a raised LeSlider, keep the carriage parked and the work surface parallel to the underside of the arm base. The support in the twin is illustrative. Keep the physical power cutoff accessible. Clear the arm's reach, including the path to its alignment pose. Software Stop requests a powered hold. It does not remove motor power.
-2. Print the [US Letter sheet](output/pdf/PAUL-table-marker.pdf) at **100% / Actual size**. Verify the 50 mm scale and the 80 mm outer black square. Use one copy. The upper outline illustrates the base and the crosshair marks the rotating shoulder axis.
-3. Tape the marker flat on the **same surface as the block and tray**. Point +X in the straight-ahead direction of the arm. Leave the white border intact. The sheet shows a center 150 mm right of the pivot with zero forward offset. If this position is obstructed or off the work surface, use another visible spot and measure its offsets.
+2. Choose a [phone marker](#use-a-phone-marker) or print the [US Letter sheet](output/pdf/PAUL-table-marker.pdf) at **100% / Actual size**. For paper, verify the 50 mm scale and the 80 mm outer black square. Use one copy. The upper outline illustrates the base and the crosshair marks the rotating shoulder axis.
+3. Keep one marker flat on the **same surface as the block and tray**. Point +X in the straight-ahead direction of the arm. Leave the white border intact. The sheet shows a center 150 mm right of the pivot with zero forward offset. If this position is obstructed or off the work surface, use another visible spot and measure its offsets.
 4. Fix the Orbbec Gemini 2 above or beside the table. Include all four marker corners, the gripper, a saturated orange block and a cyan tray. Keep similarly colored items out of view. Avoid occluding the block completely during the grasp.
 5. Wear the S3 sensors on the upper arm (IMU 1) and forearm (IMU 2). The WROOM sensor and joystick go on the hand. The included [WROOM](firmware/wroom_io) and [S3](firmware/bno085_reader_s3) firmware sources match PAUL's serial protocols. Already configured boards need no flashing.
 6. Use an existing LeRobot calibration from **this follower**. The default location is `~/.cache/huggingface/lerobot/calibration/robots/so_follower/my_so101_follower.json`. Override `ARM_CALIBRATION` locally if needed. The controller checks motor IDs, modes, offsets and bounds. Recheck the wrist trim and direction settings in [wearable_config.json](robot_control/wearable_config.json) for a different assembly.
@@ -46,9 +46,17 @@ Choose **Real** on the page to open the camera and wearable connections. The arm
 
 The app saves measurements locally in `.runtime/workspace.local.json`. This overrides the initial `.env` defaults `BASE_HEIGHT_MM`, `MARKER_X` and `MARKER_Y` (the latter two in meters in `base_link`). A legacy `MARKER_Z` is read if the drop is unset. Simulation uses the same height for the virtual block transfer when reachable. **Flat fixture** indicates a fallback to the flat example.
 
+### Use a phone marker
+
+1. Open **Real → Calibrate workspace → Phone** and scan the [QR code](output/phone/PAUL-scan.png). The phone loads [Itty Bitty](https://github.com/arfct/itty-bitty/wiki/) to display the static marker encoded in the link. Only the generic target is in the QR. The PAUL server remains on loopback. For offline use, transfer the [standalone page](output/phone/PAUL-phone.html) or [marker image](output/phone/PAUL-marker.png) directly to the phone.
+2. Use portrait orientation at normal zoom. Keep the screen awake, level and stationary outside the arm’s path. Point the arrow to the arm’s forward direction. The arrow points to the right of the upright image. Leave bare tabletop visible around the phone. Remove the paper target while using the phone.
+3. Enter **Black square** in millimeters across the outer black edges, excluding the white border. Enter **Screen height** from the work surface to the glass, including any case or support. **Base drop** still ends at the work surface. A phone camera bump can tilt the glass. Recheck the height if the phone rocks or sits at an angle.
+4. **Use iPhone 12 Pro estimate** fills 48.45 mm and 7.4 mm. The QR page uses 75% of the available width in portrait. The [display specs](https://support.apple.com/en-us/111875) give 1170 pixels at 460 ppi and 7.4 mm nominal body thickness. Verify the actual square and elevation for your device, especially after changing zoom or viewer.
+5. Recheck **Forward** and **Right** to the center of the displayed square. Save and confirm the **Mask** pivot and +X direction. The camera uses depth on the desk around the phone, so keep this area clear. If detection drops, reduce glare or move the camera closer to overhead and recalibrate. For a permanent setup, choose **Paper** to restore 80 mm and zero screen height.
+
 ### LeSlider and a fixed table marker
 
-Tape the single 80 mm marker to the work surface. At a repeatable parking spot, line up two index marks on the fixed rail and the nonrotating carriage. The optional tabs on the printed sheet are visual guides for you. Keep them clear of moving parts. Measure **Forward** and **Right** at this home position. Leave **From home** at 0 mm.
+Keep marker 0 fixed on the work surface. At a repeatable parking spot, line up two index marks on the fixed rail and the nonrotating carriage. The optional tabs on the printed sheet are visual guides for you. Keep them clear of moving parts. Measure **Forward** and **Right** at this home position. Leave **From home** at 0 mm.
 
 For a rail running left to right, stop the session before repositioning. In **Real → Calibrate workspace → LeSlider position**, enter the signed displacement from home. A shift 40 mm to the robot's right is +40. If the marker started 150 mm right of the pivot, the new separation is 110 mm. A move to 40 mm left of home is −40. Save, then verify the pivot in **Mask**. The saved offset persists until changed. At home, select **Use 0 mm** and save again.
 

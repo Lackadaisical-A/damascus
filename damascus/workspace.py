@@ -19,13 +19,30 @@ class Workspace:
     # Signed manual displacement from a marked home on a side-to-side rail.
     # The marker stays on the table. Positive values move the arm right.
     travel: float = 0.0
+    # Outer black edge of ID 0 and its elevation above the object surface.
+    # The printed sheet is flush. A phone needs both measured dimensions.
+    marker_mm: float = 80.0
+    screen_mm: float = 0.0
 
     def __post_init__(self):
         if any(
             type(v) not in (int, float) or not math.isfinite(v)
-            for v in (self.height, self.forward, self.right, self.travel)
+            for v in (
+                self.height,
+                self.forward,
+                self.right,
+                self.travel,
+                self.marker_mm,
+                self.screen_mm,
+            )
         ):
             raise ValueError("Use millimetres for all workspace measurements.")
+        if not (25 <= self.marker_mm <= 120 and 0 <= self.screen_mm <= 50):
+            raise ValueError("Use a 25–120 mm square and a screen height up to 50 mm.")
+        if self.screen_mm == 0 and self.marker_mm != 80:
+            raise ValueError(
+                "Enter the phone screen height or use the 80 mm paper marker."
+            )
         if (
             not -300 <= self.height <= 600
             or max(
@@ -49,7 +66,7 @@ class Workspace:
         return (
             PIVOT_X + self.forward / 1000,
             (self.travel - self.right) / 1000,
-            self.z,
+            self.z + self.screen_mm / 1000,
         )
 
     @classmethod

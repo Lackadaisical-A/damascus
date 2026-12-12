@@ -11,6 +11,9 @@ def test_local_control_channel_and_revision(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "Policy", lambda: Mock(ready=True, message="test"))
     monkeypatch.setattr(server, "BASE", tmp_path)
     (tmp_path / "frontend/dist").mkdir(parents=True)
+    (tmp_path / "output/phone").mkdir(parents=True)
+    for name in ("scan", "marker"):
+        (tmp_path / f"output/phone/PAUL-{name}.png").write_bytes(name.encode())
     origin = "http://127.0.0.1"
     url = "ws://127.0.0.1/ws"
     with TestClient(server.app_for(simulate=True), base_url=origin) as client:
@@ -22,6 +25,11 @@ def test_local_control_channel_and_revision(monkeypatch, tmp_path):
         marker = client.get("/api/marker.svg")
         assert 'width="80mm"' in marker.text
         assert marker.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+        for name in ("scan", "marker"):
+            png = client.get(f"/phone-{name}.png")
+            assert png.content == name.encode()
+            assert png.headers["content-type"] == "image/png"
+            assert png.headers["Cross-Origin-Resource-Policy"] == "same-origin"
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect(url, headers={"origin": "http://other.test"}):
                 pass

@@ -31,6 +31,7 @@ import {
   Orbit,
   MousePointer2,
   Radio,
+  QrCode,
 } from 'lucide-react'
 import Scene from './Scene'
 import {
@@ -601,7 +602,7 @@ function App() {
                   ? simulation
                     ? 'Guide PAUL with the wearable and preview what it learns.'
                     : !s.registered
-                      ? 'Place the 80 mm marker on the work surface, then open Calibrate workspace.'
+                      ? 'Open Calibrate workspace to use a phone or printed marker.'
                       : !s.wearable
                         ? 'Connect the PAUL boards on ' +
                           s.ports.slice(1).join(' and ') +
@@ -791,8 +792,16 @@ function App() {
                     : s?.registered
                       ? 'Marker located. Check the pivot crosshair in Mask. Detected ' +
                         (s.labels.join(', ') || 'none')
-                      : 'Place the printed marker flat on the same surface as the block and tray.'}
+                      : 'Choose a phone or paper marker in Calibrate workspace. Keep it fixed on the work surface.'}
                 </p>
+                <a
+                  className="option"
+                  href="/phone-scan.png"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <QrCode /> Show QR for phone marker <ChevronRight />
+                </a>
                 <a
                   className="option"
                   href="/table-marker.pdf"

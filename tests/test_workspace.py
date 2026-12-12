@@ -167,6 +167,22 @@ def test_mode_switch_invalidates_take_without_arming(monkeypatch, tmp_path):
         s.command("workspace", height=DROP, forward=118, right=-30, travel=25)
         assert Workspace.load() == Workspace(DROP, 118, -30, 25)
         assert device.frame is None and device.camera.current() is None
+        s.command(
+            "workspace",
+            height=DROP,
+            forward=118,
+            right=-30,
+            travel=25,
+            marker_mm=48.45,
+            screen_mm=7.4,
+        )
+        assert Workspace.load() == Workspace(DROP, 118, -30, 25, 48.45, 7.4)
+        assert s.view()["workspace"]["screen_mm"] == 7.4 and s.phase == "idle"
+        device.connect.assert_not_called()
+        s.command(
+            "workspace", height=DROP, forward=118, right=-30, marker_mm=80, screen_mm=0
+        )
+        assert Workspace.load() == Workspace(DROP, 118, -30, 25)
         device.camera.frame = stale
         assert device.camera.current() is None
         s.command("workspace", height=None, forward=118, right=-30)

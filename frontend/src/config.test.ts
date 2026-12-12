@@ -1,5 +1,14 @@
 import { expect, it } from 'vitest'
-import { markerRight, modeShortcut, samplePreview } from './config'
+import {
+  IPHONE_12_PRO,
+  markerRight,
+  modeShortcut,
+  samplePreview,
+} from './config'
+
+it('scales the iPhone target from the displayed black border', () => {
+  expect(IPHONE_12_PRO).toEqual({ marker_mm: '48.45', screen_mm: '7.4' })
+})
 
 it('keeps the marker fixed when the carriage parks right or left of home', () => {
   expect(markerRight({ right: 150, travel: 40 })).toBe(110)

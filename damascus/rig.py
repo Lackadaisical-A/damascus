@@ -170,7 +170,7 @@ class Rig:
         if self.frame is None:
             gaps.append("Gemini 2 camera")
         elif not self.frame.calibrated:
-            gaps.append("80 mm table marker")
+            gaps.append("table marker and valid desk depth")
         elif self.frame.cloud is None:
             gaps.append("block and tray colors")
         return gaps

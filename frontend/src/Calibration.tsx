@@ -6,8 +6,16 @@ import {
   FileDown,
   MousePointer2,
   ScanLine,
+  Smartphone,
+  FileText,
+  Expand,
 } from 'lucide-react'
-import { markerRight, type Snapshot, type Workspace } from './config'
+import {
+  IPHONE_12_PRO,
+  markerRight,
+  type Snapshot,
+  type Workspace,
+} from './config'
 type Props = {
   s: Snapshot
   enabled: boolean
@@ -16,19 +24,28 @@ type Props = {
 }
 
 export default function Calibration({ s, enabled, apply, sample }: Props) {
+  const [phone, setPhone] = useState(s.workspace.screen_mm > 0)
   const [values, set] = useState({
     height: String(s.workspace.height),
     forward: String(s.workspace.forward),
     right: String(s.workspace.right),
     travel: String(s.workspace.travel ?? 0),
+    marker_mm: phone ? String(s.workspace.marker_mm) : '',
+    screen_mm: phone ? String(s.workspace.screen_mm) : '',
   })
-  const effective = markerRight({
+  const measurements: Workspace = {
+    height: Number(values.height),
+    forward: Number(values.forward),
     right: Number(values.right),
     travel: Number(values.travel),
-  })
+    marker_mm: phone ? Number(values.marker_mm) : 80,
+    screen_mm: phone ? Number(values.screen_mm) : 0,
+  }
+  const effective = markerRight(measurements)
   const invalid = Math.abs(effective) > 1000
-  const changed = (Object.keys(values) as (keyof Workspace)[]).some(
-    (k) => !values[k].trim() || Number(values[k]) !== s.workspace[k],
+  const missing = phone && (!values.marker_mm || !values.screen_mm)
+  const changed = (Object.keys(measurements) as (keyof Workspace)[]).some(
+    (k) => measurements[k] !== s.workspace[k],
   )
   const input = (
     name: keyof Workspace,
@@ -57,104 +74,184 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
     <div className="calibration">
       <div className="fit">
         <div>
-          <i className={'dot ' + (s.registered ? 'green' : 'pendingDot')} />
-          {s.registered ? 'Table aligned' : 'Alignment pending'}
+          <i
+            className={
+              'dot ' + (s.registered && !changed ? 'green' : 'pendingDot')
+            }
+          />
+          {changed
+            ? 'Measurements pending'
+            : s.registered
+              ? 'Table aligned'
+              : 'Alignment pending'}
         </div>
-        <p>{s.alignment || 'Waiting for the Orbbec Gemini 2.'}</p>
-        {s.registered && (
+        <p>
+          {changed
+            ? 'Save the measurements to check alignment in Mask.'
+            : s.alignment || 'Waiting for the Orbbec Gemini 2.'}
+        </p>
+        {s.registered && !changed && (
           <small>
             {s.planeRms} mm depth fit · {s.viewAngle}° from overhead
           </small>
         )}
       </div>
-      <p>
-        Keep the slider stationary. Tape marker 0 flat on the same surface as
-        the block and tray. Point its +X arrow forward from the arm.
-      </p>
-      <a
-        className="option"
-        href="/table-marker.pdf"
-        target="_blank"
-        rel="noreferrer"
-      >
-        <FileDown />
-        Print 80 mm marker at actual size
-      </a>
+      <div className="markerSource" role="group" aria-label="Marker source">
+        <button
+          type="button"
+          aria-pressed={!phone}
+          onClick={() => setPhone(false)}
+        >
+          <FileText /> Paper · 80 mm
+        </button>
+        <button
+          type="button"
+          aria-pressed={phone}
+          onClick={() => setPhone(true)}
+        >
+          <Smartphone /> Phone
+        </button>
+      </div>
+      {!phone && (
+        <>
+          <p>
+            Park the slider. Tape marker 0 flat on the same surface as the block
+            and tray. Point its +X arrow forward from the arm.
+          </p>
+          <a
+            className="option"
+            href="/table-marker.pdf"
+            target="_blank"
+            rel="noreferrer"
+          >
+            <FileDown />
+            Print 80 mm marker at actual size
+          </a>
+        </>
+      )}
       <form
-        className="survey"
+        className={phone ? 'survey phoneSetup' : 'survey'}
         onSubmit={(e) => {
           e.preventDefault()
-          if (enabled)
-            apply({
-              height: Number(values.height),
-              forward: Number(values.forward),
-              right: Number(values.right),
-              travel: Number(values.travel),
-            })
+          if (enabled && !invalid && !missing) apply(measurements)
         }}
       >
-        <div className="kicker">Table & marker</div>
-        <p>
-          Measure the drop from the underside of the SO-101 base. At your marked
-          home position, measure from the shoulder pivot to the marker center.
-          Use negative values for back or left.
-        </p>
-        <div className="measurements">
-          {input('height', 'Base drop', -300, 600)}
-          {input('forward', 'Forward')}
-          {input('right', 'Right')}
-        </div>
-        <small>
-          <CornerDownRight />
-          {(Number(values.height) / 25.4).toFixed(2)} in drop · Keep the table
-          parallel to the base
-        </small>
-        <details className="railSettings" open={s.workspace.travel !== 0}>
-          <summary>
-            LeSlider position <span>{Number(values.travel) || 0} mm</span>
-          </summary>
+        {phone && (
+          <section className="scanCard">
+            <div className="kicker">Scan with your phone</div>
+            <a
+              href="/phone-scan.png"
+              target="_blank"
+              rel="noreferrer"
+              aria-label="Enlarge phone QR"
+            >
+              <img
+                src="/phone-scan.png"
+                width="327"
+                height="327"
+                alt="Scan to open PAUL marker 0"
+              />
+              <small>
+                <Expand /> Enlarge QR
+              </small>
+            </a>
+            <p>
+              Opens the marker in Itty Bitty. Your camera feed and controls stay
+              local.
+            </p>
+            <a href="/phone-marker.png" download="PAUL-marker.png">
+              <FileDown /> Save offline marker
+            </a>
+          </section>
+        )}
+        <div>
+          {phone && (
+            <section className="phoneMeasure">
+              <div className="kicker">Phone marker · ID 0</div>
+              <button
+                type="button"
+                className="phonePreset"
+                onClick={() => set({ ...values, ...IPHONE_12_PRO })}
+              >
+                <Smartphone /> Use iPhone 12 Pro estimate
+              </button>
+              <p>
+                Use portrait at normal zoom. Measure one outer black edge and
+                the table-to-glass height. Adjust for a case or camera bump.
+              </p>
+              <div className="measurements">
+                {input('marker_mm', 'Black square', 25, 120)}
+                {input('screen_mm', 'Screen height', 0.01, 50)}
+              </div>
+              <small>
+                Park the slider. Lay the phone flat outside the arm’s path with
+                +X forward. Keep the screen awake and the table clear around it.
+              </small>
+            </section>
+          )}
+          <div className="kicker">Table & marker</div>
           <p>
-            Mark one home position on the fixed rail. For a side-to-side rail,
-            enter the parked carriage’s distance from home. Right is positive,
-            left is negative. Keep the carriage still throughout each take.
+            Measure from the underside of the SO-101 base to the table. At your
+            marked home position, measure from the shoulder pivot to the marker
+            center. Use negative values for back or left.
           </p>
           <div className="measurements">
-            {input('travel', 'From home')}
-            <button
-              type="button"
-              onClick={() => set({ ...values, travel: '0' })}
-            >
-              Use 0 mm
-            </button>
+            {input('height', 'Base drop', -300, 600)}
+            {input('forward', 'Forward')}
+            {input('right', 'Right')}
           </div>
-          <small role="status">
-            {invalid
-              ? 'Effective offset must be within ±1000 mm.'
-              : !values.travel || !values.right
-                ? 'Enter both distances.'
-                : 'Marker center · ' +
-                  Math.abs(Number(effective.toFixed(2))) +
-                  ' mm ' +
-                  (effective < 0 ? 'left' : 'right') +
-                  ' of the current pivot'}
-          </small>
           <small>
-            Manual measurement only. This does not move or track the rail.
+            <CornerDownRight />
+            {(Number(values.height) / 25.4).toFixed(2)} in drop · Keep the table
+            parallel to the base
           </small>
-        </details>
-        <button
-          type="submit"
-          className="primary"
-          disabled={!enabled || invalid}
-        >
-          <ScanLine />
-          {changed ? 'Save & calibrate' : 'Calibrate workspace'}
-        </button>
-        <small>
-          {!enabled
-            ? 'Stop the current action to calibrate.'
-            : 'Rechecks the table in Mask view and clears the take. No arm movement.'}
-        </small>
+          <details className="railSettings" open={s.workspace.travel !== 0}>
+            <summary>
+              LeSlider position <span>{Number(values.travel) || 0} mm</span>
+            </summary>
+            <p>
+              Mark one home position on the fixed rail. For a side-to-side rail,
+              enter the parked carriage’s distance from home. Right is positive,
+              left is negative. Keep the carriage still throughout each take.
+            </p>
+            <div className="measurements">
+              {input('travel', 'From home')}
+              <button
+                type="button"
+                onClick={() => set({ ...values, travel: '0' })}
+              >
+                Use 0 mm
+              </button>
+            </div>
+            <small role="status">
+              {invalid
+                ? 'Effective offset must be within ±1000 mm.'
+                : !values.travel || !values.right
+                  ? 'Enter both distances.'
+                  : 'Marker center · ' +
+                    Math.abs(Number(effective.toFixed(2))) +
+                    ' mm ' +
+                    (effective < 0 ? 'left' : 'right') +
+                    ' of the current pivot'}
+            </small>
+            <small>
+              Manual measurement only. This does not move or track the rail.
+            </small>
+          </details>
+          <button
+            type="submit"
+            className="primary"
+            disabled={!enabled || invalid || missing}
+          >
+            <ScanLine />
+            {changed ? 'Save & calibrate' : 'Calibrate workspace'}
+          </button>
+          <small>
+            {!enabled
+              ? 'Stop the current action to calibrate.'
+              : 'Rechecks the table in Mask view and clears the take. No arm movement.'}
+          </small>
+        </div>
       </form>
       <div className="kicker">Object detection</div>
       {['Block', 'Tray'].map((label, i) => {

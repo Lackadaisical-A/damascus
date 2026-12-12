@@ -76,6 +76,8 @@ def app_for(simulate=False):
             "registered": bool(s.rig and s.rig.frame and s.rig.frame.calibrated),
             "height": s.workspace.height,
             "travel": s.workspace.travel,
+            "marker_mm": s.workspace.marker_mm,
+            "screen_mm": s.workspace.screen_mm,
             "arm": bool(s.rig and s.rig.online),
             "wearable": bool(s.rig and s.rig.fresh),
         }
@@ -83,6 +85,16 @@ def app_for(simulate=False):
     @app.get("/api/marker.svg")
     async def marker():
         return Response(marker_svg(), media_type="image/svg+xml")
+
+    @app.get("/phone-scan.png")
+    async def phone_scan():
+        return FileResponse(BASE / "output/phone/PAUL-scan.png", media_type="image/png")
+
+    @app.get("/phone-marker.png")
+    async def phone_marker():
+        return FileResponse(
+            BASE / "output/phone/PAUL-marker.png", media_type="image/png"
+        )
 
     @app.get("/table-marker.pdf")
     async def placement_sheet():
@@ -170,6 +182,8 @@ def app_for(simulate=False):
                                 "forward",
                                 "right",
                                 "travel",
+                                "marker_mm",
+                                "screen_mm",
                             )
                         },
                     )
