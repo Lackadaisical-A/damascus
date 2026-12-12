@@ -934,6 +934,11 @@ class Session:
             wearable=self.sim or rig.fresh,
             arm=self.sim or rig.online,
             armStatus=rig.reason if rig else "Simulated SO-101",
+            clawInput=(
+                rig.state.get("claw_input", "off")
+                if rig and rig.online and isinstance(getattr(rig, "state", None), dict)
+                else "off"
+            ),
             ports=rig.ports if rig else [],
             policy=self.policy.ready,
             policyStatus=self.policy.message,

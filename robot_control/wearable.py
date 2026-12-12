@@ -249,6 +249,7 @@ class WearableRobot:
             connected=False,
             enabled=False,
             claw_enabled=False,
+            claw_input="off",
             can_enable=False,
             message=f"Connecting to {port} (read only)",
             seen=None,
@@ -302,6 +303,7 @@ class WearableRobot:
                 connected=False,
                 enabled=False,
                 claw_enabled=False,
+                claw_input="off",
                 can_enable=False,
                 seen=None,
                 loads={},
@@ -806,7 +808,7 @@ class WearableRobot:
                         continue
                     self.enable_claw_control(arm, loads, generation, packet)
                     new_claw = True
-                    self.note("Claw enabled: Y=0 open, Y=4095 closed; neutral halfway")
+                    self.note("Gripper holding. Move joystick Y to take control.")
                     self.enable_reply(request_id, True, self.status["message"])
             except (
                 ValueError,
@@ -822,6 +824,23 @@ class WearableRobot:
         limited = []
         flags = {}
         try:
+            # Inspect the same telemetry before issuing any following target.
+            # The gripper stays latched until the first deliberate Y input.
+            claw_target = None
+            if self.claw.enabled and not new_claw:
+                if self.timer() - telemetry_started >= 0.25:
+                    raise ValueError("robot telemetry too slow/stale")
+                packet = self.checked_packet(self.claw_generation, self.claw_epoch)
+                if not torque["gripper"]:
+                    raise ValueError("claw torque switched off")
+                claw_target = self.claw.step(
+                    packet["joystick"],
+                    positions["gripper"],
+                    loads["gripper"],
+                    dt,
+                    self.clock(),
+                    aligning=self.aligning,
+                )
             if self.scan is not None and not new_arm:
                 permit = self.scan_guard(self.scan.ticket, telemetry_started)
                 targets = self.scan.step(
@@ -889,22 +908,12 @@ class WearableRobot:
                 arm.move_raw(target)
                 self.previous = target
                 targets.update(target)
-            if self.claw.enabled and not new_claw:
+            if claw_target is not None:
                 if self.timer() - telemetry_started >= 0.25:
                     raise ValueError("robot telemetry too slow/stale")
-                packet = self.checked_packet(self.claw_generation, self.claw_epoch)
-                if not torque["gripper"]:
-                    raise ValueError("claw torque switched off")
-                target = self.claw.step(
-                    packet["joystick"],
-                    positions["gripper"],
-                    loads["gripper"],
-                    dt,
-                    self.clock(),
-                )
                 self.checked_packet(self.claw_generation, self.claw_epoch)
-                arm.move_gripper(target)
-                targets["gripper"] = target
+                arm.move_gripper(claw_target)
+                targets["gripper"] = claw_target
         except (
             ValueError,
             KeyError,
@@ -930,6 +939,17 @@ class WearableRobot:
                 connected=True,
                 enabled=self.enabled,
                 claw_enabled=self.claw.enabled,
+                claw_input=(
+                    "off"
+                    if not self.claw.enabled
+                    else "aligning"
+                    if self.aligning
+                    else "center"
+                    if self.claw.needs_center
+                    else "waiting"
+                    if self.claw.waiting
+                    else "active"
+                ),
                 can_enable=can_enable,
                 seen=self.clock(),
                 positions=positions,
@@ -1099,6 +1119,7 @@ class WearableRobot:
                     connected=False,
                     enabled=False,
                     claw_enabled=False,
+                    claw_input="off",
                     can_enable=False,
                     aligning=False,
                     alignment_progress="",

@@ -241,6 +241,7 @@ export type Snapshot = {
   wearable: boolean
   arm: boolean
   armStatus: string
+  clawInput?: 'off' | 'aligning' | 'center' | 'waiting' | 'active'
   ports: string[]
   policy: boolean
   policyStatus: string

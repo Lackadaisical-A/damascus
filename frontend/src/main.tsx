@@ -904,7 +904,11 @@ function App() {
                           clock(s.elapsed) +
                           (hand
                             ? ' · Motors relaxed. Keep supporting the arm.'
-                            : '')
+                            : s.clawInput === 'center'
+                              ? ' · Center the joystick to unlock grip control.'
+                              : s.clawInput === 'waiting'
+                                ? ' · Gripper holding. Move joystick Y to take control.'
+                                : '')
                         : s.message}
             </p>
             {s?.savedSkill && (
@@ -1267,9 +1271,10 @@ function App() {
                       aligns and follows.
                     </p>
                     <p>
-                      Move the block with the wearable. Use joystick Y to open
-                      and close the gripper. Click once to finish. The preview
-                      runs on the digital twin.
+                      The gripper holds its starting position during alignment.
+                      When Teaching appears, center the stick, then move it
+                      along Y to take control. After that, center means half
+                      open. Click once to finish and preview on the digital twin.
                     </p>
                   </>
                 )}

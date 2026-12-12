@@ -115,7 +115,14 @@ def app_for(simulate=False):
             "arm": bool(s.rig and s.rig.online),
             "servos": {
                 key: s.rig.state.get(key)
-                for key in ("torque", "loads", "loop_hz", "tuning", "controls")
+                for key in (
+                    "torque",
+                    "loads",
+                    "loop_hz",
+                    "tuning",
+                    "controls",
+                    "claw_input",
+                )
             }
             if s.rig and s.rig.online
             else None,

@@ -154,7 +154,7 @@ In **Real**, select **PAUL** or **By hand** next to **Session** before starting 
 | Microphone or Ask PAUL | Speak or type a Gemini request. Try “Help me train PAUL with a demonstration.” |
 | Start setup | Perform the same device checks manually. The arm connects read-only. |
 | Single click when prompted or Calibrate & follow | Authorize the guided calibration, countdown, alignment and following sequence. |
-| Joystick Y during teaching | Control the gripper. Center is half open. |
+| Joystick Y during teaching | The jaws hold their starting position through alignment. Once Teaching appears, center the stick and move it toward open or closed to take control. Center then means half open. |
 | Single click while teaching or Finish teaching | Hold the arm and request a preview. |
 | Hold the joystick for 0.7 s, press Esc or click Hold | Cancel pending input and request a hold. New motion requires another confirmation. |
 | Stop · Torque off | End motion, request release of all six motors and check fresh torque readings. The arm can drop. |
@@ -163,7 +163,7 @@ For a new mounting, extend your arm straight forward, palm down. Hold still for 
 
 Following starts after a three-second countdown and alignment. Keep your arm still until **Teaching** appears. Pick up the block and put it in the tray. Click once to finish. Voice input during movement requests a hold before listening. Use **Hold** or **Esc** to pause.
 
-Wearable following uses the [original PAUL Fast settings](https://github.com/Lackadaisical-A/HackPrinceton26/blob/main/robot_control/wearable_config.json). The controller requests up to 240°/s with a 5 ms filter at a target 100 Hz. Gripper commands can cover two calibrated ranges per second. These are command limits. Actual motion depends on the hardware and load. Load stops remain enabled. Initial alignment runs at up to 20°/s and the multi-pose scan at up to 12°/s.
+Wearable following uses the [original PAUL Fast settings](https://github.com/Lackadaisical-A/HackPrinceton26/blob/main/robot_control/wearable_config.json) for the five arm joints. The controller requests up to 240°/s with a 5 ms filter at a target 100 Hz. The gripper waits for a deliberate Y input in the requested direction. Near an endpoint, move the stick far enough to pass the current opening. Gripper commands ramp up over 140 ms to a maximum of two calibrated ranges per second, with at most 3.5% of travel ahead of the measured jaws. Load stops remain enabled even while waiting for input. Initial alignment runs at up to 20°/s and the multi-pose scan at up to 12°/s.
 
 ## Review a demonstration
 
