@@ -79,6 +79,11 @@ def refine_plane(transform, depth, k, workspace):
                 "Remeasure the black square and the screen height. Check phone zoom."
             )
         raise ValueError("Check the 80 mm print scale and marker depth.")
+    # Rotate around the measured marker center, keeping the fitted table
+    # normal and the marker's translation independent of phone orientation.
+    angle = np.deg2rad(workspace.yaw)
+    c, s = np.cos(angle), np.sin(angle)
+    rotation = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ rotation
     pose = np.eye(4)
     pose[:3, :3] = rotation
     pose[:3, 3] = origin - rotation @ hit

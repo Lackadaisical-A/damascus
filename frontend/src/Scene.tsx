@@ -71,6 +71,7 @@ export default function Scene(props: Props) {
   const markerY = -(props.workspace ? markerRight(props.workspace) : 150) / 1000
   const side = (props.workspace?.marker_mm ?? 80) / 1000
   const rise = (props.workspace?.screen_mm ?? 0) / 1000
+  const markerYaw = ((props.workspace?.yaw ?? 0) * Math.PI) / 180
   useEffect(() => {
     const el = container.current!
     const abort = new AbortController()
@@ -295,6 +296,7 @@ export default function Scene(props: Props) {
         new T.MeshBasicMaterial({ map: marker, transparent: true }),
       )
       print.position.set(markerX, markerY, tableZ + thickness + 0.0001)
+      print.rotation.z = label.rotation.z = markerYaw
       scene.add(label, print)
       scene.traverse((obj) => {
         if (obj instanceof T.Mesh && obj !== block && obj.parent !== tray)
@@ -522,7 +524,7 @@ export default function Scene(props: Props) {
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [twin, tableZ, markerX, markerY, railHomeY, side, rise])
+  }, [twin, tableZ, markerX, markerY, railHomeY, side, rise, markerYaw])
   return (
     <div className="scene" ref={container}>
       {issue && <p className="sceneError">{issue}</p>}

@@ -20,6 +20,15 @@ export type Workspace = {
   travel: number
   marker_mm: number
   screen_mm: number
+  yaw: number
+}
+export type Point = { x: number; y: number }
+export type SurveyKind = 'base' | 'block' | 'tray'
+export type Projection = {
+  eye: number[]
+  rays: number[][]
+  pivotX: number
+  pivotZ: number
 }
 export function markerRight({
   right,
@@ -64,6 +73,7 @@ export type Preview = {
 }
 export type Snapshot = {
   workspace: Workspace
+  projection: Projection | null
   floor: number
   flatFallback: boolean
   blockYaw: number
@@ -95,6 +105,9 @@ export type Snapshot = {
   camera: boolean
   registered: boolean
   labels: string[]
+  targetIssues: Record<string, string>
+  manualTargets: boolean
+  stableTargets: boolean
   cameraError: string
   wearable: boolean
   arm: boolean
@@ -104,6 +117,37 @@ export type Snapshot = {
   policyStatus: string
   calibration: string
   mounted: boolean
+}
+export function objectPixel(
+  rect: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>,
+  clientX: number,
+  clientY: number,
+  width: number,
+  height: number,
+) {
+  // The live image is centered with object-fit: contain.
+  const scale = Math.min(rect.width / width, rect.height / height)
+  const x = (clientX - rect.left - rect.width / 2) / (width * scale) + 0.5
+  const y = (clientY - rect.top - rect.height / 2) / (height * scale) + 0.5
+  return x >= 0 && x < 1 && y >= 0 && y < 1 ? { x, y } : null
+}
+export function targetHint(s: Snapshot) {
+  if (!s.registered) return 'Waiting for table alignment.'
+  if (s.stableTargets && s.reach?.includes(false)) {
+    const which = ['Block', 'Tray'].filter((_, i) => !s.reach?.[i]).join(' & ')
+    return which + ' · vertical pose out of reach. Check base alignment.'
+  }
+  if (s.stableTargets) return 'Check Mask · orange block and blue tray.'
+  if (s.labels.length === 2) return 'Checking both objects…'
+  if (!s.manualTargets)
+    return 'Select both items in RGB. Matching colors are OK.'
+  for (const name of ['Block', 'Tray']) {
+    const issue = s.targetIssues?.[name]
+    if (issue && issue !== 'Click to select.') return name + ' · ' + issue
+  }
+  return s.labels.includes('Block')
+    ? 'Now select the tray.'
+    : 'Now select the block.'
 }
 export const START = [30, -25, 17, 60, 0, 72]
 export function samplePreview(prediction: Preview, fraction: number) {

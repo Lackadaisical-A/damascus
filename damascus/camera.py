@@ -6,8 +6,9 @@ import time
 
 import cv2
 import numpy as np
-from .workspace import PIVOT_X, Workspace
+from .workspace import PIVOT_X, PIVOT_Z, Workspace
 from .plane import Tracker, refine_plane
+from .targets import Pick, Targets
 
 DICT = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
 DETECT = cv2.aruco.ArucoDetector(DICT)
@@ -28,14 +29,57 @@ def marker_svg():
     return f'<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="80mm" viewBox="0 0 6 6" shape-rendering="crispEdges"><rect width="6" height="6" fill="white"/>{cells}</svg>'
 
 
+def phone_border(gray, corners):
+    # Estimate the four border lines from many black-to-white profiles.
+    # Refine against the border itself, skipping the heavily blurred corners.
+    along = np.linspace(0.15, 0.85, 19)
+    sweep = np.linspace(-1.75, 1.75, 15)
+    edge = np.roll(corners, -1, axis=0) - corners
+    length = np.linalg.norm(edge, axis=1)
+    if min(length) < 16 or min(length) > 55:
+        return corners
+    normal = np.stack((edge[:, 1], -edge[:, 0]), axis=1) / length[:, None]
+    centers = corners[:, None, :] + along[None, :, None] * edge[:, None, :]
+    coords = (
+        centers[:, :, None, :] + normal[:, None, None, :] * sweep[None, None, :, None]
+    )
+    samples = (
+        cv2.remap(
+            gray, np.float32(coords.reshape(-1, len(sweep), 2)), None, cv2.INTER_LINEAR
+        )
+        .astype(float)
+        .reshape(4, -1, len(sweep))
+    )
+    grad = np.maximum(np.diff(samples, axis=-1), 0)
+    offsets = (grad @ ((sweep[1:] + sweep[:-1]) * 0.5)) / np.maximum(grad.sum(-1), 1)
+    good = (samples[:, :, -1] - samples[:, :, 0]) > 55
+    if good.sum(1).min() < 10:
+        return corners
+    lines = []
+    for i in range(4):
+        ok = good[i]
+        m, b = np.polyfit(along[ok], offsets[i, ok], 1)
+        direction = edge[i] + m * normal[i]
+        n = np.array([direction[1], -direction[0]])
+        lines.append([*n, -n @ (corners[i] + b * normal[i])])
+    intersections = np.cross(np.roll(lines, 1, axis=0), lines)
+    if min(abs(intersections[:, 2])) < 1:
+        return corners
+    refined = intersections[:, :2] / intersections[:, 2:]
+    return refined if np.linalg.norm(refined - corners, axis=1).max() < 1.5 else corners
+
+
 def register(bgr, k, depth, workspace=None):
     """Estimate ID 0 pose. Only refine_plane can accept it for tracking."""
     workspace = workspace or Workspace.from_env()
     detector = PHONE_DETECT if workspace.screen_mm else DETECT
-    corners, ids, _ = detector.detectMarkers(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    corners, ids, _ = detector.detectMarkers(gray)
     if ids is None or np.count_nonzero(ids == 0) != 1:
         return None
     image = corners[list(ids.flat).index(0)][0].astype("d")
+    if workspace.screen_mm:
+        image = phone_border(gray, image)
     square = np.array([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]], dtype="d") * (
         workspace.marker_mm / 2000
     )
@@ -64,9 +108,21 @@ def register(bgr, k, depth, workspace=None):
     return transform
 
 
+def base_projection(transform, k, width, height):
+    """Map a normalized RGB pixel (x, y, 1) to a ray in base_link."""
+    return dict(
+        eye=transform[:3, 3].tolist(),
+        rays=(
+            transform[:3, :3] @ np.linalg.inv(k) @ np.diag([width, height, 1])
+        ).tolist(),
+        pivotX=PIVOT_X,
+        pivotZ=PIVOT_Z,
+    )
+
+
 def draw_reference(image, k, transform):
     """Reproject the shoulder pivot and the zero-pan forward direction on Mask."""
-    base = np.array([[PIVOT_X, 0, 0.0624], [PIVOT_X + 0.085, 0, 0.0624]])
+    base = np.array([[PIVOT_X, 0, PIVOT_Z], [PIVOT_X + 0.085, 0, PIVOT_Z]])
     camera = (base - transform[:3, 3]) @ transform[:3, :3]
     if np.min(camera[:, 2]) < 0.05:
         return
@@ -99,69 +155,9 @@ def draw_reference(image, k, transform):
 
 
 def segment(image, depth, k, transform, hues, workspace=None):
-    surface = (workspace or Workspace.from_env()).z
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    h, s, v = cv2.split(hsv)
-    overlay = cv2.convertScaleAbs(image, alpha=0.30)
-    clouds, labels = [], []
-    for center, name, color in zip(
-        hues, ["Block", "Tray"], [(33, 141, 255), (238, 204, 56)]
-    ):
-        delta = cv2.absdiff(h, int(center))
-        mask = (
-            (np.minimum(delta, 180 - delta) <= 12)
-            & (s > 85)
-            & (v > 45)
-            & (depth > 0.09)
-            & (depth < 1.7)
-        ).astype("uint8")
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        count, labels_map, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
-        for ix in np.argsort(-stats[1:, 4])[:4] + 1:
-            x, y, w, ht, n = stats[ix]
-            if n < 60:
-                break
-            segment_mask = labels_map == ix
-            rows, cols = np.where(segment_mask)
-            z = depth[rows, cols]
-            points = np.stack(
-                ((cols - k[0, 2]) * z / k[0, 0], (rows - k[1, 2]) * z / k[1, 1], z),
-                axis=-1,
-            )
-            if transform is not None:
-                points = points @ transform[:3, :3].T + transform[:3, 3]
-                good = (
-                    (points[:, 2] > surface + 0.004)
-                    & (points[:, 2] < max(0.42, surface + 0.42))
-                    & (np.linalg.norm(points[:, :2], axis=1) < 0.50)
-                )
-                if good.sum() < 50:
-                    continue
-                points = points[good]
-                spread = np.ptp(np.percentile(points, [5, 95], axis=0), axis=0)
-                if max(spread) > (0.12 if name == "Block" else 0.35):
-                    continue
-                clouds.append(points)
-            overlay[segment_mask] = color
-            cv2.rectangle(overlay, (x, y), (x + w, y + ht), color, 2)
-            cv2.putText(
-                overlay,
-                name,
-                (x, max(22, y - 7)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.65,
-                color,
-                2,
-                cv2.LINE_AA,
-            )
-            labels.append(name)
-            break
-    cloud = None
-    if len(clouds) == 2:
-        cloud = np.concatenate(
-            [p[np.linspace(0, len(p) - 1, 1024, dtype=int)] for p in clouds]
-        ).astype("f")
-    return overlay, cloud, labels
+    return Targets().segment(
+        image, depth, k, transform, (workspace or Workspace.from_env()).z, hues
+    )
 
 
 @dataclass
@@ -177,6 +173,10 @@ class Frame:
     generation: int = 0
     angle: float | None = None
     reach: list | None = None
+    picks: tuple = (None, None)
+    issues: dict | None = None
+    stable: bool = False
+    projection: dict | None = None
 
 
 class Camera:
@@ -185,7 +185,7 @@ class Camera:
         self.error = "Connecting to Gemini 2"
         self.frame = None
         self.close_event = threading.Event()
-        self.hues = (13, 93)
+        self.picks = (None, None)
         self.thread = threading.Thread(target=self.run, name="Orbbec", daemon=True)
 
     def configure(self, workspace):
@@ -198,23 +198,23 @@ class Camera:
             f
             if f
             and f.generation == self.request[0]
+            and f.picks == self.picks
             and time.perf_counter() - f.stamp < 0.5
             else None
         )
 
-    def pick(self, target, x, y):
+    def pick(self, target, x=None, y=None, outline=None):
         f = self.current()
-        if f is None or not (0 <= x < 1 and 0 <= y < 1):
-            raise ValueError("Click inside the RGB feed")
-        bgr = f.color[int(y * f.color.shape[0]), int(x * f.color.shape[1])]
-        h, s, v = cv2.cvtColor(bgr.reshape(1, 1, 3), cv2.COLOR_BGR2HSV)[0, 0]
-        if s < 90 or v < 50:
-            raise ValueError("Use a brighter, saturated target color")
-        hues = list(self.hues)
-        hues[["block", "tray"].index(target)] = int(h)
-        if abs((hues[0] - hues[1] + 90) % 180 - 90) < 26:
-            raise ValueError("Use two distinct object colors")
-        self.hues = tuple(hues)
+        if f is None or target not in ("block", "tray"):
+            raise ValueError("Select the block or tray on the live RGB image.")
+        picks = list(self.picks)
+        picks[("block", "tray").index(target)] = (
+            Pick.trace(f.color, outline)
+            if outline is not None
+            else Pick.sample(f.color, x, y)
+        )
+        self.picks = tuple(picks)
+        self.frame = None
 
     def run(self):
         import pyorbbecsdk as ob
@@ -259,6 +259,8 @@ class Camera:
         pipe.start(cfg)
         generation = -1
         tracker = Tracker()
+        targets = None
+        visible_since = None
         reach = None
         last_reach = -10.0
         checked = 0.0
@@ -304,6 +306,7 @@ class Camera:
                 if seq != generation:
                     generation = seq
                     tracker = Tracker()
+                    targets = None
                     checked = -10
                     last_reach = -10.0
                 if last - checked > 0.25:
@@ -318,11 +321,20 @@ class Camera:
                         except ValueError as exc:
                             tracker.update(last, reason=str(exc))
                 transform = tracker.pose
-                mask, cloud, labels = segment(
-                    bgr, depth, k, transform, self.hues, workspace
+                picks = self.picks
+                if targets is None or targets.picks is not picks:
+                    targets = Targets(picks)
+                    last_reach = -10.0
+                    visible_since = None
+                mask, cloud, labels = targets.segment(
+                    bgr, depth, k, transform, workspace.z
                 )
                 if cloud is None:
                     reach = None
+                    visible_since = None
+                elif visible_since is None:
+                    visible_since = last
+                    last_reach = -10.0
                 elif last - last_reach > 0.8:
                     from .simulation import reachability
 
@@ -356,6 +368,12 @@ class Camera:
                     if transform is not None
                     else None,
                     reach,
+                    picks,
+                    targets.issues,
+                    visible_since is not None and last - visible_since >= 0.35,
+                    base_projection(transform, k, bgr.shape[1], bgr.shape[0])
+                    if transform is not None
+                    else None,
                 )
                 self.error = ""
         finally:

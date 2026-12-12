@@ -11,6 +11,8 @@ import {
   CircleHelp,
   Cpu,
   Focus,
+  Crosshair,
+  Lasso,
   Glasses,
   LoaderCircle,
   Maximize2,
@@ -36,12 +38,16 @@ import {
 import Scene from './Scene'
 import {
   type Snapshot,
+  type SurveyKind,
   type Mode,
   samplePreview,
   START,
   modeShortcut,
+  objectPixel,
+  targetHint,
 } from './config'
 import Calibration from './Calibration'
+import Survey from './Survey'
 import './styles.css'
 
 const stages = ['Setup', 'Calibrate', 'Teach', 'Preview']
@@ -145,6 +151,8 @@ function App() {
   const [dialog, open] = useState('')
   const [text, type] = useState('')
   const [pick, choose] = useState('')
+  const [drawing, setDrawing] = useState<SurveyKind | null>(null)
+  const [miss, setMiss] = useState(false)
   const [fraction, seek] = useState(0)
   const [playing, play] = useState(false)
   const input = useRef<HTMLInputElement>(null)
@@ -160,6 +168,16 @@ function App() {
   const pred = s?.prediction
   const [showPath, trace] = useState(true)
   const canChange = !!s?.changeable && online
+  const canDraw = canChange && !simulation && s?.camera
+  useEffect(() => {
+    if (!canDraw) setDrawing(null)
+  }, [canDraw])
+  const survey = (kind: SurveyKind) => {
+    choose('')
+    open('')
+    zoom('')
+    setDrawing(kind)
+  }
   const changeMode = (target: 'simulation' | 'hardware') => {
     if (canChange && target !== s?.mode) send('mode', { target })
   }
@@ -173,6 +191,7 @@ function App() {
   }, [s?.mode])
   const end = () => {
     send('stop')
+    setDrawing(null)
     open('')
     zoom('')
     choose('')
@@ -184,6 +203,7 @@ function App() {
         end()
       }
       const editing =
+        !!drawing ||
         !!dialog ||
         (e.target instanceof HTMLElement &&
           !!e.target.closest('input,textarea,select,[contenteditable]'))
@@ -220,14 +240,29 @@ function App() {
   const armPose =
     pred && showPath ? samplePreview(pred, fraction) : s?.pose || START
   const risky = pred?.frames.filter((f) => !f.reachable).length || 0
+  const selectTarget = (name: string) => {
+    choose(name === pick ? '' : name)
+    setMiss(false)
+    setView('rgb')
+    open('')
+  }
   const cameraClick = (e: MouseEvent<HTMLImageElement>) => {
-    if (!pick) return
-    const rect = e.currentTarget.getBoundingClientRect()
-    const scale = Math.min(rect.width / 1280, rect.height / 720)
-    const x = (e.clientX - rect.left - rect.width / 2) / (1280 * scale) + 0.5
-    const y = (e.clientY - rect.top - rect.height / 2) / (720 * scale) + 0.5
-    send('pick', { target: pick, x, y })
+    if (!pick || !canChange || view !== 'rgb') return
+    const img = e.currentTarget
+    const point = objectPixel(
+      img.getBoundingClientRect(),
+      e.clientX,
+      e.clientY,
+      img.naturalWidth,
+      img.naturalHeight,
+    )
+    if (!point) {
+      setMiss(true)
+      return
+    }
+    send('pick', { target: pick, ...point })
     choose('')
+    setView('mask')
   }
   const devices = [
     {
@@ -293,7 +328,7 @@ function App() {
             aria-label="Controller mode"
             aria-keyshortcuts="m"
             title={
-              canChange
+              canChange && !drawing
                 ? 'Switch mode (M) · Clears the current take'
                 : 'Stop the session before switching modes'
             }
@@ -301,7 +336,7 @@ function App() {
             <button
               aria-label="Simulation"
               aria-pressed={online && simulation}
-              disabled={!canChange}
+              disabled={!canChange || !!drawing}
               onClick={() => changeMode('simulation')}
             >
               Sim
@@ -309,7 +344,7 @@ function App() {
             <button
               aria-label="Real hardware"
               aria-pressed={online && !simulation}
-              disabled={!canChange}
+              disabled={!canChange || !!drawing}
               onClick={() => changeMode('hardware')}
             >
               <i className="dot" />
@@ -328,6 +363,7 @@ function App() {
           <button
             className="icon"
             aria-label="Settings"
+            disabled={!!drawing}
             title="Settings"
             onClick={() => open('devices')}
           >
@@ -339,7 +375,7 @@ function App() {
           </button>
         </div>
       </header>
-      <main>
+      <main inert={!!drawing}>
         <div className="topline">
           <div>
             <div className="kicker">
@@ -401,7 +437,7 @@ function App() {
                   reset={0}
                   mode={view}
                 />
-              ) : online && s?.camera ? (
+              ) : drawing ? null : online && s?.camera ? (
                 <img
                   key={view}
                   src={'/api/view/' + view}
@@ -434,11 +470,6 @@ function App() {
               {s && s.remaining > 0 && (
                 <div className="countdown">{Math.ceil(s.remaining)}</div>
               )}
-              {pick && (
-                <button onClick={() => choose('')} className="pickHint">
-                  Click the {pick} to sample its color <X />
-                </button>
-              )}
               <div className="feedFoot">
                 <span>
                   {simulation ? <Orbit size={14} /> : <Camera size={14} />}
@@ -455,6 +486,51 @@ function App() {
                 </span>
               </div>
             </div>
+            {s && !simulation && (
+              <div className="objectStrip">
+                <div className="objectButtons">
+                  {['Block', 'Tray'].map((name) => {
+                    const found =
+                      s.camera && s.registered && s.labels.includes(name)
+                    const key = name.toLowerCase() as 'block' | 'tray'
+                    return (
+                      <div className="objectPair" key={name}>
+                        <button
+                          disabled={!s.camera || !canChange}
+                          aria-pressed={pick === key}
+                          onClick={() => selectTarget(key)}
+                          className={'pick-' + key}
+                        >
+                          <i
+                            className={
+                              'dot ' + (found ? 'green' : 'pendingDot')
+                            }
+                          />
+                          {pick === key ? 'Cancel' : 'Select'} {key}
+                          {found && <Check aria-label="Detected" />}
+                        </button>
+                        <button
+                          aria-label={'Outline ' + key}
+                          title={'Outline ' + key}
+                          disabled={!s.camera || !canChange}
+                          onClick={() => survey(key)}
+                        >
+                          <Lasso />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+                <span role="status">
+                  {pick
+                    ? (miss ? 'Click inside the picture. ' : '') +
+                      (pick === 'tray'
+                        ? 'Click a solid part of the tray rim.'
+                        : 'Click the middle of the block in RGB.')
+                    : targetHint(s)}
+                </span>
+              </div>
+            )}
             {s && !simulation && (
               <div className="alignmentStrip">
                 <i
@@ -475,9 +551,16 @@ function App() {
                   {waiting
                     ? 'Reconnecting…'
                     : s.registered
-                      ? 'Aligned · ' + s.planeRms + ' mm plane fit'
+                      ? 'Table fit · ' + s.planeRms + ' mm'
                       : s.alignment || 'Waiting for camera'}
                 </span>
+                <button
+                  disabled={!canChange || !s.projection}
+                  onClick={() => survey('base')}
+                  title="Mark the base pivot and forward direction"
+                >
+                  <Crosshair /> Align base
+                </button>
                 <button onClick={() => open('workspace')}>
                   <Focus />
                   Calibrate workspace
@@ -724,6 +807,19 @@ function App() {
           </form>
         </section>
       </main>
+      {drawing && canDraw && s && (
+        <Survey
+          key={drawing + JSON.stringify(s.workspace)}
+          s={s}
+          kind={drawing}
+          close={() => setDrawing(null)}
+          apply={(action, data) => {
+            send(action, data)
+            setDrawing(null)
+            setView('mask')
+          }}
+        />
+      )}
       {dialog && (
         <div className="backdrop" onClick={() => open('')}>
           <article
@@ -758,11 +854,8 @@ function App() {
                   setView('mask')
                   open('')
                 }}
-                sample={(target) => {
-                  choose(target)
-                  setView('rgb')
-                  open('')
-                }}
+                sample={selectTarget}
+                survey={survey}
               />
             ) : dialog === 'devices' ? (
               <>
@@ -827,14 +920,10 @@ function App() {
                         key={target}
                         disabled={!canChange || !s?.camera}
                         className="option"
-                        onClick={() => {
-                          choose(target)
-                          setView('rgb')
-                          open('')
-                        }}
+                        onClick={() => selectTarget(target)}
                       >
                         <MousePointer2 />
-                        Sample {target} color
+                        Select {target} in RGB
                         <ChevronRight />
                       </button>
                     ))}
@@ -880,9 +969,10 @@ function App() {
                   You can also use Start setup without Gemini.
                 </p>
                 <p>
-                  Use an orange block and a cyan tray. In hardware mode, check
-                  the mask and table marker. Clear the arm’s workspace before
-                  confirming calibration.
+                  In Real mode, Align base marks the bottom turning joint and
+                  the forward direction. Select or outline both objects in RGB.
+                  Check both highlights, the pivot and +X in Mask. Clear the
+                  arm’s workspace before confirming calibration.
                 </p>
                 <p>
                   Click once when prompted. Extend your arm straight ahead, palm

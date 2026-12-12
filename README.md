@@ -26,7 +26,7 @@ Setup uses a locked Windows Python 3.12 environment, installs the frontend, and 
 1. Secure the arm and work surface so neither shifts. If using a raised LeSlider, keep the carriage parked and the work surface parallel to the underside of the arm base. The support in the twin is illustrative. Keep the physical power cutoff accessible. Clear the arm's reach, including the path to its alignment pose. Software Stop requests a powered hold. It does not remove motor power.
 2. Choose a [phone marker](#use-a-phone-marker) or print the [US Letter sheet](output/pdf/PAUL-table-marker.pdf) at **100% / Actual size**. For paper, verify the 50 mm scale and the 80 mm outer black square. Use one copy. The upper outline illustrates the base and the crosshair marks the rotating shoulder axis.
 3. Keep one marker flat on the **same surface as the block and tray**. Point +X in the straight-ahead direction of the arm. Leave the white border intact. The sheet shows a center 150 mm right of the pivot with zero forward offset. If this position is obstructed or off the work surface, use another visible spot and measure its offsets.
-4. Fix the Orbbec Gemini 2 above or beside the table. Include all four marker corners, the gripper, a saturated orange block and a cyan tray. Keep similarly colored items out of view. Avoid occluding the block completely during the grasp.
+4. Fix the Orbbec Gemini 2 above or beside the table. Include all four marker corners, the gripper, the object and the tray. The default automatic detector looks for an orange block and a cyan tray. You can select different objects, including two dark ones, in the camera view. Leave a clear gap between them at the start.
 5. Wear the S3 sensors on the upper arm (IMU 1) and forearm (IMU 2). The WROOM sensor and joystick go on the hand. The included [WROOM](firmware/wroom_io) and [S3](firmware/bno085_reader_s3) firmware sources match PAUL's serial protocols. Already configured boards need no flashing.
 6. Use an existing LeRobot calibration from **this follower**. The default location is `~/.cache/huggingface/lerobot/calibration/robots/so_follower/my_so101_follower.json`. Override `ARM_CALIBRATION` locally if needed. The controller checks motor IDs, modes, offsets and bounds. Recheck the wrist trim and direction settings in [wearable_config.json](robot_control/wearable_config.json) for a different assembly.
 
@@ -40,9 +40,26 @@ Choose **Real** on the page to open the camera and wearable connections. The arm
 
 1. In [PAUL Studio](http://127.0.0.1:8765/), select **Real**. Check the live **RGB** and **Depth** views. Open **Calibrate workspace** beneath the image.
 2. Enter **Base drop** in millimeters, measured down from the underside of the stock SO-101 base to the work surface. Include the carriage in that distance. For 7¼ inches, enter **184.15**. This puts the surface at −0.18655 m in `base_link`, including the model’s 2.4 mm offset. Leave the LeRobot motor calibration unchanged.
-3. Measure the horizontal displacement from the shoulder pivot to the marker center. Enter **Forward** and **Right** in millimeters, using negative values for back or left. Save to restart alignment and open **Mask**. The console looks for three consistent marker and depth fits. Workspace calibration clears the current take and never starts following.
-4. Check the projected pivot crosshair and +X arrow against the physical base. A good depth fit alone cannot verify horizontal offsets, yaw or parallel mounting. Recheck print size, orientation, measurements and stability if they disagree. If the camera, base, slider or surface moves, repeat this check before teaching.
-5. Check that **Mask** identifies both objects. Use **Sample color** for each in **Calibrate workspace** and click on the object in RGB if needed. The reach estimate checks for a vertical pose using the arm model. It does not model collisions or prove the physical path is clear.
+3. Save to detect the table. The camera needs three consistent fits to the marker and depth plane. **Align base** estimates the marker position and angle from the live RGB image. For manual entry, measure the horizontal displacement from the pivot at rail home to the marker center. Enter **Forward** and **Right** in millimeters, using negative values for back or left. Use a marker angle of zero when its arrow points straight ahead. Workspace calibration clears the current take and never starts following.
+4. Check the pivot and +X in **Mask**. A good table fit alone cannot verify their position, direction or parallel mounting. Repeat this check if the camera, base, marker, rail or surface moves.
+5. Select or outline both items. The reach estimate checks a vertical pose with the arm model. It cannot verify physical clearance.
+
+### Align the base in RGB
+
+Leave the camera, marker and carriage fixed. In **Real → Align base**, click the center of the lowest joint where the arm turns left and right. This is the **pivot**. The model places that joint 64.8 mm above the base mounting surface. **+X** is straight ahead from the fixed base, independent of the current arm pose.
+
+- **LeSlider edge** works when the rail runs perpendicular to +X and parallel to the table. Click two widely spaced points at the same height on one straight edge of the rail. Avoid the end brackets. Use **Flip +X** if the arrow points backward.
+- **Table point** works when the rail is angled or obscured. Click the bare work surface straight ahead of the pivot, at least 10 cm away horizontally. The app accounts for the drop between the pivot and the table. No physical dot is required.
+
+Review the arrow and measurements before **Save base**. The position and angle are estimates. If the joint is hidden, use the manual measurements. Check your measurements if the crosshair or arrow is off. Keep the rail parked throughout the demonstration.
+
+### Select the block and tray
+
+In **Calibrate workspace**, use **Select** for a single click or **Outline** for a shape. The lasso buttons under the feed also open the outline tool. Click corners or drag along the visible edge of each object and press **Use outline**. Keep the shapes separate at first. For a single click, choose the middle of the block and a solid part of the tray rim.
+
+After either manual selection PAUL needs both objects selected. The mask shows the block in orange and the tray in blue regardless of their actual colors. An empty outline or a cross indicates a missing target. PAUL tracks an outlined block by matching its appearance near its last position. Large rotations or occlusion can break tracking. A green check can also be an automatic match, so check the highlighted regions.
+
+Keep the tray still, move the block slowly and leave part of it visible to the camera while gripping. Keeping the tray fixed lets PAUL distinguish a dark block above a dark tray by depth. If depth is missing, try a broad strip of light matte tape on the visible face and select it again. Re-select both objects after moving the camera, resetting the setup or changing modes. Selections are held in memory.
 
 The app saves measurements locally in `.runtime/workspace.local.json`. This overrides the initial `.env` defaults `BASE_HEIGHT_MM`, `MARKER_X` and `MARKER_Y` (the latter two in meters in `base_link`). A legacy `MARKER_Z` is read if the drop is unset. Simulation uses the same height for the virtual block transfer when reachable. **Flat fixture** indicates a fallback to the flat example.
 

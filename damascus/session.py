@@ -103,7 +103,9 @@ class Session:
             self.set("switching", "Releasing the camera and serial ports…", "")
             self.releasing = self.pool.submit(retired.close)
 
-    def calibrate_table(self, height, forward, right, travel, marker_mm, screen_mm):
+    def calibrate_table(
+        self, height, forward, right, travel, marker_mm, screen_mm, yaw=0
+    ):
         if (
             not self.rig
             or self.phase not in IDLE | {"preparing", "ready"}
@@ -113,7 +115,7 @@ class Session:
                 "Select Real and stop the current demonstration before calibration."
             )
             return
-        workspace = Workspace(height, forward, right, travel, marker_mm, screen_mm)
+        workspace = Workspace(height, forward, right, travel, marker_mm, screen_mm, yaw)
         workspace.save()
         self.reset_take()
         self.workspace = workspace
@@ -283,6 +285,7 @@ class Session:
                     args.get("travel", self.workspace.travel),
                     args.get("marker_mm", self.workspace.marker_mm),
                     args.get("screen_mm", self.workspace.screen_mm),
+                    args.get("yaw", self.workspace.yaw),
                 )
                 return
             if action == "sound":
@@ -297,9 +300,25 @@ class Session:
                 and self.rig
                 and self.phase in IDLE | {"preparing", "ready"}
             ):
-                self.rig.camera.pick(args["target"], float(args["x"]), float(args["y"]))
-                if self.phase == "ready":
-                    self.set("preparing", "Rechecking the objects.")
+                try:
+                    self.rig.camera.pick(
+                        args["target"],
+                        args.get("x"),
+                        args.get("y"),
+                        args.get("outline"),
+                    )
+                except ValueError as exc:
+                    self.notice = str(exc)
+                    return
+                except (TypeError, KeyError):
+                    self.notice = "Click inside the live RGB image to select an object."
+                    return
+                self.rig.frame = None
+                self.notice = ""
+                if self.phase in {"preparing", "ready"}:
+                    self.set("preparing", "Rechecking the objects.", "")
+                else:
+                    self.revision += 1
                 return
             if action == "click":
                 action = {"ready": "confirm", "teaching": "finish"}.get(self.phase)
@@ -474,12 +493,16 @@ class Session:
             floor = self.workspace.z
         return dict(
             workspace=asdict(self.workspace),
+            projection=f.projection if f else None,
             floor=floor,
             flatFallback=self.sim and floor != self.workspace.z,
             alignment=f.alignment if f else "",
             planeRms=f.rms if f else None,
             viewAngle=f.angle if f else None,
             reach=f.reach if f else None,
+            targetIssues=(f.issues or {}) if f else {},
+            manualTargets=bool(f and any(f.picks)),
+            stableTargets=self.sim or bool(f and f.stable),
             changeable=self.phase in IDLE | {"preparing", "ready"}
             and not self.voice_state
             and not self.releasing,

@@ -67,6 +67,7 @@ def app_for(simulate=False):
     @app.get("/api/status")
     async def status():
         s = app.state.session
+        frame = s.rig.frame if s.rig else None
         return {
             "app": "damascus",
             "mode": "simulation" if s.sim else "hardware",
@@ -74,10 +75,18 @@ def app_for(simulate=False):
             "policy": s.policy.ready,
             "camera": bool(s.rig and s.rig.frame),
             "registered": bool(s.rig and s.rig.frame and s.rig.frame.calibrated),
+            "alignment": frame.alignment if frame else "",
+            "planeRms": frame.rms if frame else None,
+            "labels": frame.labels if frame else [],
+            "targetIssues": frame.issues if frame else {},
+            "stableTargets": bool(frame and frame.stable),
+            "manualTargets": bool(frame and any(frame.picks)),
+            "reach": frame.reach if frame else None,
             "height": s.workspace.height,
             "travel": s.workspace.travel,
             "marker_mm": s.workspace.marker_mm,
             "screen_mm": s.workspace.screen_mm,
+            "yaw": s.workspace.yaw,
             "arm": bool(s.rig and s.rig.online),
             "wearable": bool(s.rig and s.rig.fresh),
         }
@@ -176,6 +185,8 @@ def app_for(simulate=False):
                             in (
                                 "text",
                                 "target",
+                                "outline",
+                                "yaw",
                                 "x",
                                 "y",
                                 "height",

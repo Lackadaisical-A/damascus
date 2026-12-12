@@ -9,11 +9,30 @@ import numpy as np
 import pytest
 
 from damascus import workspace
-from damascus.camera import DETECT, DICT, register, segment
+from damascus.camera import (
+    DETECT,
+    DICT,
+    register,
+    segment,
+    base_projection,
+    phone_border,
+)
 from damascus.plane import refine_plane
 from damascus.workspace import Workspace
 
 TARGETS = Path(__file__).resolve().parents[1] / "output/phone"
+
+
+def test_small_phone_border_uses_the_full_edge_and_rejects_low_contrast():
+    image = np.full((70, 90), 255, np.uint8)
+    image[20:41, 27:66] = 0
+    image = cv2.GaussianBlur(image, (5, 5), 0.65)
+    true = np.array([[26.5, 19.5], [65.5, 19.5], [65.5, 40.5], [26.5, 40.5]])
+    guess = np.array([[27.0, 20.0], [65.0, 19.0], [65.0, 40.0], [26.0, 41.0]])
+    corrected = phone_border(image, guess)
+    np.testing.assert_allclose(corrected, true, atol=0.18)
+    np.testing.assert_array_equal(phone_border(np.zeros_like(image), guess), guess)
+    np.testing.assert_array_equal(phone_border(image, guess * 0.3), guess * 0.3)
 
 
 def test_qr_contains_only_the_standalone_marker_page():
@@ -36,9 +55,12 @@ def test_qr_contains_only_the_standalone_marker_page():
 
 def test_phone_geometry_roundtrip_and_validation(monkeypatch, tmp_path):
     monkeypatch.setattr(workspace, "FILE", tmp_path / "workspace.json")
-    phone = Workspace(184.15, 70, 165, 40, 48.45, 7.4)
+    phone = Workspace(184.15, 70, 165, 40, 48.45, 7.4, -42)
     phone.save()
     assert Workspace.load() == phone
+    for angle in (181, -184, float("nan"), True):
+        with pytest.raises(ValueError):
+            Workspace(yaw=angle)
     assert phone.z == pytest.approx(-0.18655)
     assert phone.origin == pytest.approx((0.1088353, -0.125, -0.17915))
     for width, height in [
@@ -88,6 +110,17 @@ def test_iphone_at_table_edge_with_no_screen_depth(tilt):
     raw = register(image, k, depth, ws)
     assert raw is not None
     pose, rms = refine_plane(raw, depth, k, ws)
+    from dataclasses import replace
+
+    rotated, _ = refine_plane(raw, depth, k, replace(ws, yaw=90))
+    np.testing.assert_allclose(
+        rotated[:3, :3],
+        np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]]) @ pose[:3, :3],
+        atol=1e-9,
+    )
+    geom = base_projection(rotated, k, 1280, 720)
+    ray = np.array(geom["rays"]) @ [0.5, 0.5, 1]
+    np.testing.assert_allclose(geom["eye"] + ray * 0.6, ws.origin, atol=0.001)
     assert rms < 0.1
     np.testing.assert_allclose(
         pose[:3, :3] @ center + pose[:3, 3], ws.origin, atol=0.001

@@ -9,11 +9,14 @@ import {
   Smartphone,
   FileText,
   Expand,
+  Crosshair,
+  Lasso,
 } from 'lucide-react'
 import {
   IPHONE_12_PRO,
   markerRight,
   type Snapshot,
+  type SurveyKind,
   type Workspace,
 } from './config'
 type Props = {
@@ -21,15 +24,23 @@ type Props = {
   enabled: boolean
   apply: (measurements: Workspace) => void
   sample: (target: string) => void
+  survey: (kind: SurveyKind) => void
 }
 
-export default function Calibration({ s, enabled, apply, sample }: Props) {
+export default function Calibration({
+  s,
+  enabled,
+  apply,
+  sample,
+  survey,
+}: Props) {
   const [phone, setPhone] = useState(s.workspace.screen_mm > 0)
   const [values, set] = useState({
     height: String(s.workspace.height),
     forward: String(s.workspace.forward),
     right: String(s.workspace.right),
     travel: String(s.workspace.travel ?? 0),
+    yaw: String(s.workspace.yaw ?? 0),
     marker_mm: phone ? String(s.workspace.marker_mm) : '',
     screen_mm: phone ? String(s.workspace.screen_mm) : '',
   })
@@ -38,6 +49,7 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
     forward: Number(values.forward),
     right: Number(values.right),
     travel: Number(values.travel),
+    yaw: Number(values.yaw),
     marker_mm: phone ? Number(values.marker_mm) : 80,
     screen_mm: phone ? Number(values.screen_mm) : 0,
   }
@@ -61,12 +73,14 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
           step="0.01"
           min={min}
           max={max}
-          aria-label={label + ' in millimeters'}
+          aria-label={
+            label + (name === 'yaw' ? ' in degrees' : ' in millimeters')
+          }
           value={values[name]}
           required
           onChange={(e) => set({ ...values, [name]: e.target.value })}
         />
-        <small>mm</small>
+        <small>{name === 'yaw' ? '°' : 'mm'}</small>
       </div>
     </label>
   )
@@ -82,7 +96,7 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
           {changed
             ? 'Measurements pending'
             : s.registered
-              ? 'Table aligned'
+              ? 'Table detected'
               : 'Alignment pending'}
         </div>
         <p>
@@ -116,7 +130,7 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
         <>
           <p>
             Park the slider. Tape marker 0 flat on the same surface as the block
-            and tray. Point its +X arrow forward from the arm.
+            and tray. Point its +X arrow forward or use Align base.
           </p>
           <a
             className="option"
@@ -184,16 +198,17 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
                 {input('screen_mm', 'Screen height', 0.01, 50)}
               </div>
               <small>
-                Park the slider. Lay the phone flat outside the arm’s path with
-                +X forward. Keep the screen awake and the table clear around it.
+                Park the slider. Keep the phone flat outside the arm’s path, the
+                screen awake and the table clear around it.
               </small>
             </section>
           )}
           <div className="kicker">Table & marker</div>
           <p>
-            Measure from the underside of the SO-101 base to the table. At your
-            marked home position, measure from the shoulder pivot to the marker
-            center. Use negative values for back or left.
+            Measure down from the underside of the SO-101 base to the table.
+            Align base can fill in the marker offsets. For manual entry, measure
+            from the pivot at rail home to the marker center. Back and left are
+            negative.
           </p>
           <div className="measurements">
             {input('height', 'Base drop', -300, 600)}
@@ -205,6 +220,24 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
             {(Number(values.height) / 25.4).toFixed(2)} in drop · Keep the table
             parallel to the base
           </small>
+          <details className="railSettings">
+            <summary>
+              Marker angle <span>{measurements.yaw}°</span>
+            </summary>
+            <p>
+              Use 0° if the marker’s +X points straight ahead from the base.
+              Positive angles turn left.
+            </p>
+            <div className="measurements">
+              {input('yaw', 'Angle', -180, 180)}
+              <button
+                type="button"
+                onClick={() => set({ ...values, yaw: '0' })}
+              >
+                Use 0°
+              </button>
+            </div>
+          </details>
           <details className="railSettings" open={s.workspace.travel !== 0}>
             <summary>
               LeSlider position <span>{Number(values.travel) || 0} mm</span>
@@ -253,6 +286,21 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
           </small>
         </div>
       </form>
+      <div className="kicker">Base alignment</div>
+      <p>
+        The pivot is the center of the bottom turning joint. +X points straight
+        ahead from the fixed base, even when the arm turns.
+      </p>
+      <button
+        className="option"
+        disabled={!enabled || changed || !s.projection}
+        onClick={() => survey('base')}
+      >
+        <Crosshair /> Align base
+      </button>
+      {changed && (
+        <small>Save measurements before marking the base or objects.</small>
+      )}
       <div className="kicker">Object detection</div>
       {['Block', 'Tray'].map((label, i) => {
         const found = s.registered && s.labels.includes(label)
@@ -265,7 +313,7 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
                 {!s.registered
                   ? 'Awaiting alignment'
                   : !found
-                    ? 'Not detected'
+                    ? s.targetIssues?.[label] || 'Not detected'
                     : s.reach?.[i] === false
                       ? 'Vertical pose out of reach'
                       : s.reach?.[i]
@@ -274,11 +322,20 @@ export default function Calibration({ s, enabled, apply, sample }: Props) {
               </small>
             </span>
             <button
-              disabled={!s.camera || !enabled}
+              disabled={!s.camera || !enabled || changed}
+              aria-label={'Select ' + label.toLowerCase() + ' in RGB'}
               onClick={() => sample(label.toLowerCase())}
             >
               <MousePointer2 />
-              Sample color
+              Select
+            </button>
+            <button
+              disabled={!s.camera || !enabled || changed}
+              aria-label={'Outline ' + label.toLowerCase()}
+              onClick={() => survey(i ? 'tray' : 'block')}
+            >
+              <Lasso />
+              Outline
             </button>
           </div>
         )

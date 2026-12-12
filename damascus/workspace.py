@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 PIVOT_X = 0.0388353
+PIVOT_Z = 0.0624  # SO-101 shoulder_pan joint in base_link
 BASE_BOTTOM = -0.0024
 FILE = Path(__file__).resolve().parents[1] / ".runtime/workspace.local.json"
 
@@ -23,6 +24,8 @@ class Workspace:
     # The printed sheet is flush. A phone needs both measured dimensions.
     marker_mm: float = 80.0
     screen_mm: float = 0.0
+    # Marker +X relative to the zero-pan direction, positive toward the left.
+    yaw: float = 0.0
 
     def __post_init__(self):
         if any(
@@ -34,9 +37,12 @@ class Workspace:
                 self.travel,
                 self.marker_mm,
                 self.screen_mm,
+                self.yaw,
             )
         ):
-            raise ValueError("Use millimetres for all workspace measurements.")
+            raise ValueError("Use finite numbers for all workspace measurements.")
+        if not -180 <= self.yaw <= 180:
+            raise ValueError("Use a marker angle between −180° and 180°.")
         if not (25 <= self.marker_mm <= 120 and 0 <= self.screen_mm <= 50):
             raise ValueError("Use a 25–120 mm square and a screen height up to 50 mm.")
         if self.screen_mm == 0 and self.marker_mm != 80:

@@ -172,7 +172,15 @@ class Rig:
         elif not self.frame.calibrated:
             gaps.append("table marker and valid desk depth")
         elif self.frame.cloud is None:
-            gaps.append("block and tray colors")
+            gaps.extend(
+                name.lower() + " selection"
+                for name in ("Block", "Tray")
+                if name not in self.frame.labels
+            )
+            if len(self.frame.labels) == 2:
+                gaps.append("valid object depth")
+        elif not self.frame.stable:
+            gaps.append("a steady view of both objects")
         return gaps
 
     def begin_capture(self):

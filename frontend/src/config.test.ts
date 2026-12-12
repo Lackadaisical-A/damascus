@@ -3,8 +3,17 @@ import {
   IPHONE_12_PRO,
   markerRight,
   modeShortcut,
+  objectPixel,
   samplePreview,
 } from './config'
+
+it('samples the right image pixel and ignores letterbox clicks', () => {
+  const rect = { left: 10, top: 40, width: 800, height: 600 }
+  expect(objectPixel(rect, 210, 340, 1280, 720)).toEqual({ x: 0.25, y: 0.5 })
+  expect(objectPixel(rect, 410, 50, 1280, 720)).toBeNull()
+  expect(objectPixel({ ...rect, width: 1500 }, 20, 340, 1280, 720)).toBeNull()
+  expect(objectPixel(rect, 410, 340, 0, 0)).toBeNull()
+})
 
 it('scales the iPhone target from the displayed black border', () => {
   expect(IPHONE_12_PRO).toEqual({ marker_mm: '48.45', screen_mm: '7.4' })
