@@ -1,7 +1,7 @@
 """Local SO-101 pad inference on synchronized Orbbec frames.
 
-Same 96x96 masks, OIHW weights and peak test as frontend/src/robot/pad.ts.
-No PyTorch, browser-provided pixels or network calls on the motion path.
+Use the same 96x96 network and peak test as the manual pad check, with
+depth-guided recentering when the current camera alignment is off.
 """
 
 from functools import lru_cache
@@ -21,6 +21,7 @@ LAYERS = (
     (1, 1, 1, 1),
 )
 Y, X = np.mgrid[:96, :96].astype("f")
+SEARCH_Y, SEARCH_X = np.mgrid[-40:136, -40:136].astype("f")
 V, U = np.mgrid[:24, :24]
 
 
@@ -95,8 +96,8 @@ def candidate(masks):
     return center
 
 
-def detect_pad(frame, pose):
-    """Return the visible candidate in original RGB pixels, never a fallback TCP."""
+def locate_pad(frame, pose):
+    """Return a measured pixel and diagnostic. Never substitute a model point."""
     if frame.color.shape != (720, 1280, 3):
         raise ValueError("Use the 1280 × 720 Orbbec profile.")
     t = tool(pose)
@@ -107,29 +108,64 @@ def detect_pad(frame, pose):
     shift = 2.2 * 1.28 / np.linalg.norm(np.asarray(projection["rays"])[:, 0]) / z[0]
     dy = pad - base
     if np.linalg.norm(dy) < 12 * shift:
-        return None
+        return None, "Wrist points into the camera"
     dy = dy / np.linalg.norm(dy)
     dx = np.array([dy[1], -dy[0]])
     if abs((side - pad) @ dx) < 0.5:
-        return None
+        return None, "Fingers overlap in this view"
     if (side - pad) @ dx < 0:
         dx = -dx
-    grid = (pad + shift * ((X - 48)[..., None] * dx + (Y - 56)[..., None] * dy)).astype(
-        "f"
-    )
+    # Registration is the unknown. In particular a 70-100 px projection
+    # error can clip one finger and the motor out of the original crop.
+    grid = (
+        pad
+        + shift * ((SEARCH_X - 48)[..., None] * dx + (SEARCH_Y - 56)[..., None] * dy)
+    ).astype("f")
     b, g, r = cv2.split(
         cv2.remap(frame.color, grid, None, cv2.INTER_LINEAR).astype("f")
     )
     color = (r > g * 1.35) & (r > b * 1.18) & (r > g + 30) & (r > b + 16)
-    masks = [color & (r > level) for level in (74, 84, 94)]
-    if not masks[0].any():
-        return None
-    point = candidate(masks)
-    if point is None:
-        return None
-    u, v = pad + shift * ((point[0] - 48) * dx + (point[1] - 56) * dy)
-    if not (6 < u < 1274 and 6 < v < 714):
-        return None
+    depth = cv2.remap(frame.images.depth, grid, None, cv2.INTER_NEAREST)
+    near = (depth > min(z[:2]) - 0.105) & (depth < max(z[:2]) + 0.105)
+    red = color & (r > 74)
+    if red.sum() < 40:
+        return None, "Red gripper outside the search area"
+    support = red & near
+    if support.sum() < 24:
+        return None, "No matching depth on the red gripper"
+    # Use only red plastic at wrist depth to aim the crop. Retain holes
+    # in the depth image as the Gemini often misses thin plastic edges.
+    center = np.array([np.median(SEARCH_X[support]), np.median(SEARCH_Y[support])])
+    # Project a point near the middle of the housing, behind the finger.
+    hub, _ = project(projection, tip + t[:3, :3] @ [-0.012, 0, -0.048])
+    predicted = np.array([48, 56]) + np.array([dx, dy]) @ (hub - pad) / shift
+    offset = np.clip(np.rint(center - predicted), -38, 38).astype(int)
+    red_values = np.where(color & (near | (depth <= 0.1)), r, 0)
+    reason = "No distinct fixed finger in the red mask"
+    for sx, sy in crop_offsets(*offset):
+        crop = red_values[40 + sy : 136 + sy, 40 + sx : 136 + sx]
+        point = candidate([crop > level for level in (74, 84, 94)])
+        if point is None:
+            continue
+        x, y = point + [sx, sy]
+        # The moving jaw lies on the negative side of the pad axis.
+        if x < center[0] - 4 or np.hypot(x - 48, y - 56) > 52:
+            reason = "Competing jaw or distant red object"
+            continue
+        u, v = pad + shift * ((x - 48) * dx + (y - 56) * dy)
+        if 6 < u < 1274 and 6 < v < 714 and depth_supported(frame, u, v, z[0]):
+            return np.array([u, v]), "Pad found"
+        reason = "Missing depth at the fixed fingertip"
+    return None, reason
+
+
+def crop_offsets(x, y):
+    # Vary the sampling phase of the strided network on a second crop.
+    # Always remap to original pixels before checking frame agreement.
+    return dict.fromkeys([(x, y), (round(x * 0.65), min(40, y + 10)), (0, 0)])
+
+
+def depth_supported(frame, u, v, expected):
     # Reject distant red distractors. Only sample red pixels, since adjacent
     # depth pixels can be the table behind a thin finger.
     i, j = round(v), round(u)
@@ -141,8 +177,10 @@ def detect_pad(frame, pose):
         & (r > g * 1.35)
         & (r > b * 1.18)
         & (depths > 0.1)
-        & (abs(depths - z[0]) < 0.105)
+        & (abs(depths - expected) < 0.105)
     )
-    if support.sum() < 5:
-        return None
-    return np.array([u, v])
+    return support.sum() >= 5
+
+
+def detect_pad(frame, pose):
+    return locate_pad(frame, pose)[0]

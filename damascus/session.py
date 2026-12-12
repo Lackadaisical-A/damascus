@@ -12,7 +12,7 @@ import numpy as np
 from . import simulation as sim
 from . import voice
 from .grasp_check import hand_states, live_opening
-from .pad_scan import IDLE_SCAN, PadScan
+from .pad_scan import PadScan, idle_scan
 from .policy import MAX_SAMPLES, validate_samples
 from .rollout import MAX_QUERIES, geometry, table_points
 from .workspace import Workspace
@@ -680,6 +680,8 @@ class Session:
             except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
                 self.stop(str(exc), True)
             return
+        if self.pad_scan and self.phase == "idle":
+            self.pad_scan.preview(self)
         if self.voice_job and self.voice_job.done():
             try:
                 self.handle_reply()
@@ -824,7 +826,7 @@ class Session:
             pose, cloud = rig.pose, f.cloud if f else None
             floor = self.workspace.z
         return dict(
-            scan=self.pad_scan.data if self.pad_scan else IDLE_SCAN,
+            scan=self.pad_scan.data if self.pad_scan else idle_scan(rig),
             workspace=asdict(self.workspace),
             locked=bool(rig and getattr(rig.camera, "fixed", None) is not None),
             lockable=bool(f and getattr(f, "lock_data", None) is not None),

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from bno085_reader.joystick_calibration import JoystickCalibration
-from damascus import pad_scan, session
+from damascus import pad_detector, pad_scan, session
 from damascus.pad_detector import heatmap, project
 from damascus.policy import tool
 from damascus.scan_fit import adjust, path_check, solve
@@ -126,10 +126,40 @@ def test_recheck_from_paused_roll(roll):
 
 
 def test_recheck_from_downward_return():
+    # Actual stop on High right with a loaded shoulder.
+    assert path_check((26.49, 59.76, -22.61, -7.79, -34.49), W, P)[1] >= 65
     for _, pose in POSES[7:]:
         assert path_check(pose, W, P)[1] >= 65
     with pytest.raises(ValueError):
         path_check((15, 63, -38, -13, -45), W, P)
+
+
+def test_pad_depth_guides_crop_and_rejects_distractors(monkeypatch):
+    pose = POSES[7][1]
+    tcp = tool(pose)
+    pad, z = project(P, tcp[:3, 3])
+    frame = SimpleNamespace(
+        projection=P,
+        color=np.zeros((720, 1280, 3), np.uint8),
+        images=SimpleNamespace(depth=np.full((720, 1280), z + 0.25, dtype="f")),
+    )
+    assert "outside" in pad_detector.locate_pad(frame, pose)[1]
+    x, y = np.round(pad + [30, 75]).astype(int)
+    window = np.s_[y - 20 : y + 21, x - 20 : x + 21]
+    frame.color[window] = [65, 45, 160]
+    assert "depth" in pad_detector.locate_pad(frame, pose)[1]
+    frame.images.depth[window] = z
+
+    def centroid(masks):
+        return np.array(
+            [pad_detector.X[masks[0]].mean(), pad_detector.Y[masks[0]].mean()]
+        )
+
+    monkeypatch.setattr(pad_detector, "candidate", centroid)
+    point = pad_detector.detect_pad(frame, pose)
+    assert np.linalg.norm(point - [x, y]) < 3
+    frame.images.depth[y - 10 : y + 11, x - 10 : x + 11] = 0
+    assert pad_detector.detect_pad(frame, pose) is None
 
 
 @pytest.mark.parametrize("jam", [False, True])
@@ -155,6 +185,8 @@ def test_encoder_progress_under_load(jam):
     if jam:
         assert robot.scan is None
         assert "Front stalled. shoulder_lift" in robot.snapshot()["message"]
+        with pytest.raises(ValueError, match="Front stalled"):
+            robot.refresh_scan("t", 0)
         arm.hold_enabled.assert_called_once_with(body_only=True)
     else:
         assert robot.scan and robot.scan.settled
@@ -314,9 +346,9 @@ def test_supervised_route(monkeypatch, tmp_path, interruption):
     monkeypatch.setattr(session.Workspace, "load_pair", lambda: (W, None))
 
     def sample(frame, pose):
-        return project(P, adjust(tool(pose)[:3, 3], W, [15, -11, 2]))[0]
+        return project(P, adjust(tool(pose)[:3, 3], W, [15, -11, 2]))[0], "Pad found"
 
-    monkeypatch.setattr(pad_scan, "detect_pad", sample)
+    monkeypatch.setattr(pad_scan, "locate_pad", sample)
 
     def poll():
         rig.state = robot.snapshot()
@@ -338,6 +370,13 @@ def test_supervised_route(monkeypatch, tmp_path, interruption):
         s.tick(timer.now)
     s.command("scan_plan", owner="one")
     assert s.pad_scan and s.pad_scan.data["state"] == "ready", s.notice
+    for _ in range(16):
+        timer.now += 0.02
+        s.tick(timer.now)
+    assert s.pad_scan.data["probe"]["point"]
+    assert s.pad_scan.data["accepted"] == 0
+    arm.latch_and_enable.assert_not_called()
+    arm.move_raw.assert_not_called()
     for args in [{"owner": "two", "clear": True}, {"owner": "one", "clear": False}]:
         s.command("scan_begin", **args)
         assert s.phase == "idle"
@@ -372,6 +411,10 @@ def test_supervised_route(monkeypatch, tmp_path, interruption):
         return
     assert s.phase == "stopped", s.message
     assert s.pad_scan.data["accepted"] == 13, s.message
+    assert len(s.pad_scan.data["checks"]) == 13
+    assert all(
+        c["hits"] == 3 and c["reason"] == "Confirmed" for c in s.pad_scan.data["checks"]
+    )
     assert s.pad_scan.proposal.forward == pytest.approx(145, abs=0.1)
     assert s.workspace == W
     assert s.pad_scan.proposal.height == W.height

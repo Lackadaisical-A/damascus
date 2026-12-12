@@ -66,6 +66,29 @@
   color: #cba4ff;
   font: 500 13px var(--mono);
 }
+.padNote {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #dcc0ff;
+  background: #bc88ff0e;
+  border-left: 2px solid currentColor;
+  border-radius: 2px 9px 9px 2px;
+}
+.padNote span {
+  font: 500 13px var(--mono);
+}
+.padNote.warning {
+  color: #ffcf91;
+  background: #ffb35b0c;
+}
+.padNote.success {
+  color: #7ceacb;
+  background: #53f1c609;
+}
 .scanDetails label {
   display: flex;
   align-items: flex-start;

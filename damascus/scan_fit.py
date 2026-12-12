@@ -17,10 +17,10 @@ JAW = np.array(list(product([-0.114, 0.03], [-0.03, 0.03], [-0.105, 0.011])))
 MIN_MATCHES = 7
 
 
-def path_check(start, workspace, projection):
+def start_issue(start):
     q = np.asarray(start, dtype=float)
     if q.shape != (5,) or not np.isfinite(q).all():
-        raise ValueError("Invalid measured start pose.")
+        return "Waiting for five measured joint angles."
     # A stop during the extended wrist roll leaves lift above the usual
     # start range. Only admit that known corridor. Check the entire new
     # segment to Front against the same clearance and joint tests below.
@@ -30,13 +30,26 @@ def path_check(start, workspace, projection):
         # No new goal goes beyond 55 degrees.
         and MIN_START_ROLL < q[4] < 149
     )
-    if not extended and not (
-        np.all(q > [-28, -56, -46, -40, MIN_START_ROLL])
-        and np.all(q < [43, 59, 42, 79, 152])
-    ):
-        raise ValueError(
-            "Start in a raised, forward-facing pose with the gripper clear of the table."
-        )
+    # A stop on High right can settle a few degrees below the target under
+    # gravity. Restrict this recovery to the neighborhood of the known pose.
+    recovery = np.all(abs(q - POSES[7][1]) < [4, 6, 4, 4, 4])
+    if extended or recovery:
+        return ""
+    bounds = ((-28, 43), (-56, 59), (-46, 42), (-40, 79), (MIN_START_ROLL, 152))
+    labels = ("Base turn", "Shoulder", "Elbow", "Wrist bend", "Wrist roll")
+    outside = [
+        f"{name} {value:.0f}° → {low + 1}…{high - 1}°"
+        for name, value, (low, high) in zip(labels, q, bounds, strict=True)
+        if not low < value < high
+    ]
+    return " · ".join(outside)
+
+
+def path_check(start, workspace, projection):
+    issue = start_issue(start)
+    if issue:
+        raise ValueError("Start with the gripper raised and facing forward. " + issue)
+    q = np.asarray(start, dtype=float)
     points = []
     clearance = math.inf
     low, high = np.rad2deg(BOUNDS)
@@ -90,7 +103,7 @@ def solve(observations, workspace, projection):
     """Only fit forward/right/yaw. No attempt to fit ambiguous servo zeros."""
     if len(observations) < MIN_MATCHES:
         raise ValueError(
-            f"Only {len(observations)} reliable poses. Need at least {MIN_MATCHES}. Check lighting and the pad view."
+            f"The camera confirmed the fixed pad at {len(observations)} stops. Alignment needs {MIN_MATCHES}."
         )
     points = np.array([tool(pose)[:3, 3] for pose, _ in observations])
     pixels = np.array([point for _, point in observations])

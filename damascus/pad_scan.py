@@ -3,17 +3,24 @@
 import json
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict
 
 import numpy as np
 
 from robot_control.pose_scan import POSES, targets
 
-from .pad_detector import detect_pad, network
+from .pad_detector import locate_pad, network
 from .policy import BASE
-from .scan_fit import MIN_MATCHES, path_check, solve
+from .scan_fit import MIN_MATCHES, path_check, solve, start_issue
 
 IDLE_SCAN = {"state": "idle"}
+
+
+def idle_scan(rig):
+    if not rig or not rig.online or not isinstance(rig.pose, (list, tuple, np.ndarray)):
+        return IDLE_SCAN
+    return {"state": "idle", "startIssue": start_issue(rig.pose[:5])}
 
 
 def sensor_check(rig):
@@ -47,9 +54,11 @@ def stationary(rig):
 class PadScan:
     def __init__(self, rig, workspace, owner):
         frame = sensor_check(rig)
-        if not owner or not frame.lock_data or not stationary(rig):
+        if not owner or not frame.lock_data:
+            raise ValueError("Show all four corners of the table marker and recheck.")
+        if not stationary(rig):
             raise ValueError(
-                "Keep the marker visible and arm still, then check the route again."
+                "The arm is moving. Keep it still for half a second and recheck."
             )
         if (
             rig.state["enabled"]
@@ -75,6 +84,8 @@ class PadScan:
             "index": 0,
             "accepted": 0,
             "observations": [],
+            "checks": [],
+            "probe": {"message": "Looking for the fixed pad…"},
             "start": self.start,
         }
         self.index = 0
@@ -85,6 +96,55 @@ class PadScan:
         self.last_frame = -1.0
         self.proposal = None
         self.powered = False
+        self.reasons = Counter()
+        self.completed = 0
+
+    def preview(self, session):
+        """Test the actual RGB-D pipeline at rest without arming or counting a pose."""
+        if self.data["state"] != "ready":
+            return
+        rig = session.rig
+        if (
+            session.now - self.entered > 120
+            or not rig.online
+            or np.max(abs(np.subtract(self.start, rig.pose[:5]))) >= 1.5
+        ):
+            session.pad_scan = None
+            session.notice = "Path expired or arm moved. Check path again."
+            session.revision += 1
+            return
+        probe = self.data["probe"]
+        if "done" in probe:
+            return
+        try:
+            frame = self.check(rig, session.workspace)
+            match = self.sample(session, frame)
+        except (ValueError, RuntimeError, OSError) as exc:
+            probe.update(done=True, message=str(exc))
+            return
+        if match is not None:
+            probe.update(
+                done=True, point=match[1], message="Fixed pad confirmed in 3 frames."
+            )
+        elif session.now - self.entered > 2.1:
+            probe.update(done=True, message=self.summary()["reason"])
+
+    def reset_samples(self):
+        self.job = None
+        self.capture_time = None
+        self.readings = []
+        self.reasons.clear()
+        self.completed = 0
+        self.last_frame = -1.0
+
+    def summary(self):
+        hits = len(self.readings)
+        reason = (
+            "Pad positions disagree" if hits >= 3 else "Too few synchronized frames"
+        )
+        if hits < 3 and self.reasons:
+            reason = self.reasons.most_common(1)[0][0]
+        return dict(frames=self.completed, hits=hits, reason=reason)
 
     def check(self, rig, workspace):
         frame = sensor_check(rig)
@@ -122,6 +182,8 @@ class PadScan:
                 "Check the route and confirm a clear workspace in this tab."
             )
         self.check_start(rig, workspace)
+        self.reset_samples()
+        self.data.pop("probe", None)
         self.entered = self.watch = now
         self.data["state"] = "countdown"
 
@@ -157,9 +219,7 @@ class PadScan:
             raise ValueError(state["message"])
         rig.robot.refresh_scan(self.ticket, self.index)
         if state["scan_index"] != self.index or not state["scan_settled"]:
-            self.readings = []
-            self.capture_time = None
-            self.job = None
+            self.reset_samples()
             self.data["state"] = "moving"
             session.message = "Moving to " + POSES[self.index][0] + ". Stay clear."
             return
@@ -167,31 +227,38 @@ class PadScan:
             self.capture_time = now
             self.data["state"] = "sampling"
             session.message = "Checking the fixed pad at " + POSES[self.index][0] + "."
+        match = self.sample(session, frame)
+        if match is not None or now - self.capture_time >= 2.1:
+            self.finish_pose(session, match)
+
+    def sample(self, session, frame):
+        rig = session.rig
         if self.job is not None and self.job.done():
-            point = self.job.result()
+            point, reason = self.job.result()
             self.job = None
+            self.completed += 1
             if point is not None:
                 self.readings.append((self.sample_pose, point))
+            else:
+                self.reasons[reason] += 1
         match = self.consensus()
-        if match is not None or now - self.capture_time >= 1.45:
-            self.finish_pose(session, match)
-            return
-        if (
-            self.job is not None
-            or frame.stamp - self.last_frame < 0.07
-            or not rig.history
-        ):
-            return
-        stamp, pose, _ = min(rig.history, key=lambda h: abs(frame.stamp - h[0]))
-        if (
-            abs(stamp - frame.stamp) > 0.05
-            or not stationary(rig)
-            or not frame.lock_data
-        ):
+        if match is not None:
+            return match
+        if self.job is not None or frame.stamp - self.last_frame < 0.07:
             return
         self.last_frame = frame.stamp
+        if not rig.history or not stationary(rig):
+            self.reasons["Arm still settling"] += 1
+            return
+        if not frame.lock_data:
+            self.reasons["Table marker hidden"] += 1
+            return
+        stamp, pose, _ = min(rig.history, key=lambda h: abs(frame.stamp - h[0]))
+        if abs(stamp - frame.stamp) > 0.05:
+            self.reasons["Camera and arm more than 50 ms apart"] += 1
+            return
         self.sample_pose = tuple(pose)
-        self.job = session.pool.submit(detect_pad, frame, self.sample_pose)
+        self.job = session.pool.submit(locate_pad, frame, self.sample_pose)
 
     def consensus(self):
         if len(self.readings) < 3:
@@ -209,9 +276,11 @@ class PadScan:
         ).tolist()
 
     def finish_pose(self, session, match):
-        self.job = None
-        self.capture_time = None
-        self.readings = []
+        check = self.summary()
+        if match:
+            check["reason"] = "Confirmed"
+        self.data["checks"].append(check)
+        self.reset_samples()
         self.data["observations"].append(match[1] if match else None)
         if match:
             self.matches.append(match)
@@ -234,7 +303,15 @@ class PadScan:
             )
         except ValueError as exc:
             self.data["state"] = "rejected"
-            message = f"{exc} The arm is holding. Calibration unchanged."
+            causes = Counter(
+                c["reason"] for c in self.data["checks"] if c["reason"] != "Confirmed"
+            )
+            why = (
+                (" " + causes.most_common(1)[0][0] + ".")
+                if causes and len(self.matches) < MIN_MATCHES
+                else ""
+            )
+            message = f"{exc}{why} The arm is holding. Calibration unchanged."
         session.set("stopped", message, "")
         # Keep only numeric observations and the original calibration. No RGB.
         path = BASE / ".runtime" / "pad-scan.local.json"

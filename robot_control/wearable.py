@@ -238,6 +238,7 @@ class WearableRobot:
         self.reference_state = None
         self.generation = 0
         self.scan = self.scan_permit = None
+        self.scan_failure = None
         self.pause_pending = None
         self.pending_reply = None
         self.enabled = False
@@ -408,11 +409,16 @@ class WearableRobot:
             if self.closed.is_set() or self.pause_pending or self.scan_permit:
                 raise ValueError("Wait for the arm to stop before scanning.")
             now = self.clock()
+            self.scan_failure = None
             self.scan_permit = ScanPermit(ticket, self.generation, now, 0, tuple(start))
             self.commands.put(("scan", self.generation, now, ticket))
 
     def refresh_scan(self, ticket, index):
         with self.lock:
+            # A hold can cancel the permit between two published snapshots.
+            # Surface the motor fault instead of misreporting a lost heartbeat.
+            if self.scan_failure and self.scan_failure[0] == ticket:
+                raise ValueError(self.scan_failure[1])
             now = self.clock()
             permit = require_permit(self.scan_permit, ticket, self.generation, now)
             self.scan_permit = replace(permit, seen=now, index=index)
@@ -564,8 +570,10 @@ class WearableRobot:
         if self.haptics is not None:
             self.haptics.stop(reason)
         scanning = self.scan is not None
-        self.scan = None
         with self.lock:
+            if scanning:
+                self.scan_failure = (self.scan.ticket, reason)
+            self.scan = None
             self.scan_permit = None
         had_control = self.enabled or self.claw.enabled
         self.clicks.reset()

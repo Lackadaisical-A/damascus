@@ -24,6 +24,9 @@ export default function PadScan({ s, online, send, close }: Props) {
   const observations = scan?.observations ?? []
   const report = scan?.report
   const prepared = scan?.state === 'ready'
+  const probe = prepared ? scan?.probe : undefined
+  const checkedPose = scan?.checks?.at(-1)
+  const issue = scan?.startIssue
   const canCheck =
     online && s.camera && s.registered && !s.locked && s.arm && live && !s.voice
   const digits = (value: number) => Math.round(value * 10) / 10
@@ -49,22 +52,28 @@ export default function PadScan({ s, online, send, close }: Props) {
   }, [active, online, live])
   const info = !online
     ? 'Controller disconnected. Check the arm.'
-    : s.notice ||
-      (active ||
-      report ||
-      scan?.state === 'rejected' ||
-      s.phase === 'error' ||
-      s.phase === 'stopped'
-        ? s.message
-        : s.locked
-          ? 'Replace the marker and unlock alignment first.'
-          : !s.arm
-            ? 'Connect for measurements. This step leaves motor power unchanged.'
-            : !s.registered
-              ? 'Show all four marker corners and wait for table alignment.'
-              : prepared
-                ? 'Only the five arm joints move. The jaw and LeSlider receive no commands.'
-                : 'Keep the arm at rest with the gripper raised. Check the path before enabling motor power.')
+    : !live
+      ? 'Waiting for live camera video.'
+      : !active && s.notice?.startsWith('Start with the gripper')
+        ? issue
+          ? 'Raise the gripper and face forward. See the joint readings above.'
+          : 'Start angles in range. Hold still, then check the path again.'
+        : s.notice ||
+          (active ||
+          report ||
+          scan?.state === 'rejected' ||
+          s.phase === 'error' ||
+          s.phase === 'stopped'
+            ? s.message
+            : s.locked
+              ? 'Replace the marker and unlock alignment first.'
+              : !s.arm
+                ? 'Connect for measurements. This step leaves motor power unchanged.'
+                : !s.registered
+                  ? 'Show all four marker corners and wait for table alignment.'
+                  : prepared
+                    ? 'Path checked. Only the five arm joints move.'
+                    : 'Keep the arm at rest with the gripper raised. Check the path before enabling motor power.')
   const plan = () => {
     confirm(null)
     submit(false)
@@ -143,6 +152,16 @@ export default function PadScan({ s, online, send, close }: Props) {
                     />
                   ),
               )}
+              {probe?.point && (
+                <circle
+                  cx={probe.point[0]}
+                  cy={probe.point[1]}
+                  r="13"
+                  fill="none"
+                  stroke="#53f1c6"
+                  strokeWidth="5"
+                />
+              )}
             </svg>
           )}
           {scan?.state === 'countdown' && (
@@ -171,7 +190,11 @@ export default function PadScan({ s, online, send, close }: Props) {
                   : scan?.poses?.[current]?.name
                 : scan?.state === 'rejected'
                   ? 'No change saved'
-                  : '13 stops · about 1 min'}
+                  : prepared
+                    ? 'Path checked'
+                    : issue
+                      ? 'Adjust starting pose'
+                      : '13 stops · about 1 min'}
           </h3>
           {report ? (
             <div className="scanStats">
@@ -215,13 +238,19 @@ export default function PadScan({ s, online, send, close }: Props) {
                 <>
                   <p>
                     {active ? 'Pose ' + (current + 1) + ' of 13 · ' : ''}
-                    {scan?.accepted} reliable measurements
+                    {scan?.accepted} of {observations.length} pad matches · 7
+                    needed
                   </p>
                   <div className="scanTicks">
                     {scan?.poses?.map((p, i) => (
                       <i
                         key={p.name}
                         title={p.name}
+                        aria-label={
+                          p.name +
+                          ' · ' +
+                          (scan?.checks?.[i]?.reason ?? 'Pending')
+                        }
                         className={
                           observations[i]
                             ? 'ok'
@@ -234,6 +263,15 @@ export default function PadScan({ s, online, send, close }: Props) {
                       />
                     ))}
                   </div>
+                  {checkedPose && checkedPose.reason !== 'Confirmed' && (
+                    <div className="padNote warning">
+                      <b>
+                        {scan?.poses?.[observations.length - 1]?.name} ·{' '}
+                        {checkedPose.hits}/{checkedPose.frames} frames
+                      </b>
+                      {checkedPose.reason}
+                    </div>
+                  )}
                   <p>{info}</p>
                   <p>
                     Keep this tab visible. Hold or Esc pauses motion. Stop cuts
@@ -242,10 +280,40 @@ export default function PadScan({ s, online, send, close }: Props) {
                 </>
               ) : (
                 <>
-                  <p>
-                    The arm extends and rolls from 55° to −35° with the fixed
-                    pad underneath. It returns to center at up to 12°/s.
-                  </p>
+                  {issue ? (
+                    <div className="padNote warning" role="status">
+                      <b>Raise the gripper and face forward</b>
+                      {issue.split(' · ').map((value) => (
+                        <span key={value}>{value}</span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p>
+                      The arm extends and rolls from 55° to −35° with the fixed
+                      pad underneath. It returns to center at up to 12°/s.
+                    </p>
+                  )}
+                  {probe && (
+                    <div
+                      className={
+                        'padNote ' +
+                        (probe.point ? 'success' : probe.done ? 'warning' : '')
+                      }
+                      role="status"
+                    >
+                      <b>
+                        {probe.point
+                          ? 'Camera match · mint ring'
+                          : 'Stationary pad check'}
+                      </b>
+                      {probe.message}
+                    </div>
+                  )}
+                  {!prepared && !issue && s.notice && (
+                    <div className="padNote warning" role="status">
+                      {s.notice}
+                    </div>
+                  )}
                   {!!scan?.clearance && (
                     <p className="scanClearance">
                       Modeled table clearance ≥ {scan.clearance} mm

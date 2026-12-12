@@ -144,6 +144,9 @@ export type Snapshot = {
     index?: number
     accepted?: number
     observations?: (number[] | null)[]
+    checks?: { frames: number; hits: number; reason: string }[]
+    startIssue?: string
+    probe?: { point?: number[]; message: string; done?: boolean }
     start?: number[]
     poses?: { name: string; angles: number[] }[]
     report?: {
