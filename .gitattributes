@@ -2,6 +2,7 @@
 *.sh text eol=lf
 *.lock text eol=lf
 *.stl binary
+*.f32 binary
 *.pdf binary
 *.png binary
 *.jpg binary

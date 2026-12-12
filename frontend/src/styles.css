@@ -1348,6 +1348,80 @@ article p {
   color: #17111d;
   font-weight: 650;
 }
+.padCheck .traceBar > span {
+  color: var(--muted);
+  font: 500 13px var(--mono);
+}
+.padLayout {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(22px, 4vw, 72px);
+  padding: 10px 0;
+}
+.padPhoto {
+  width: min(52vw, max(270px, 100dvh - 240px), 680px);
+  aspect-ratio: 1;
+  position: relative;
+  cursor: crosshair;
+  overflow: hidden;
+  border-radius: 15px;
+  user-select: none;
+  box-shadow: 0 0 0 1px #ffffff17;
+}
+.padPhoto canvas,
+.padPhoto svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.padPhoto svg {
+  stroke-width: 1.4;
+  filter: drop-shadow(0 1px 1px #000c);
+}
+.padInfo {
+  max-width: 340px;
+}
+.padInfo strong {
+  display: block;
+  font: 550 clamp(28px, 4vw, 48px)/1.3 var(--mono);
+  margin-bottom: 14px;
+}
+.padKey {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.padKey span {
+  text-align: center;
+  width: 20px;
+  font: 600 24px/1.2 var(--mono);
+}
+.padInfo h3 {
+  font: 650 17px var(--display);
+  margin-top: 24px;
+}
+.padInfo p {
+  color: #c9c6d2;
+  margin-top: 9px;
+}
+.padInfo button {
+  margin-top: 15px;
+  color: var(--plum);
+}
+@media (max-width: 760px) {
+  .padLayout {
+    flex-direction: column;
+  }
+  .padPhoto,
+  .padInfo {
+    width: min(100%, 440px);
+    max-width: none;
+  }
+}
 @media (max-width: 680px) {
   .tracer {
     inset: 60px 0 0;

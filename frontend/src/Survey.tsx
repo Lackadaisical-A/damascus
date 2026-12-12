@@ -1,4 +1,4 @@
-import { useState, type PointerEvent } from 'react'
+import { useRef, useState, type PointerEvent } from 'react'
 import {
   Check,
   Crosshair,
@@ -18,6 +18,7 @@ import {
 } from './alignment'
 import { armLandmarks } from './robot/so101'
 import LiveFeed from './LiveFeed'
+import PadCheck, { padStill, type PadStill } from './PadCheck'
 import {
   objectPixel,
   type Point,
@@ -44,6 +45,9 @@ export default function Survey({ s, kind, close, apply }: Props) {
   const base = kind === 'base'
   const [landmarks] = useState(() => (base ? armLandmarks() : null))
   const [showArm, toggleArm] = useState(true)
+  const feed = useRef<HTMLDivElement>(null)
+  const [still, setStill] = useState<PadStill | null>(null)
+  const [checkError, setCheckError] = useState(false)
   const [measured, setMeasured] = useState(false)
   const [unit, setUnit] = useState<'mm' | 'in'>('mm')
   const [forward, setForward] = useState(String(s.workspace.forward))
@@ -79,6 +83,20 @@ export default function Survey({ s, kind, close, apply }: Props) {
         )
       : []
   const pad = chain.at(-1)
+  const canCheck =
+    !!pad &&
+    s.camera &&
+    s.mode === 'hardware' &&
+    ['idle', 'stopped'].includes(s.phase) &&
+    !n &&
+    !measured
+  const checkPad = () => {
+    const img = feed.current?.querySelector('img')
+    if (!canCheck || !img || !landmarks) return
+    const frame = padStill(img, s, landmarks(s.pose, true))
+    setCheckError(!frame)
+    if (frame) setStill(frame)
+  }
   const area = base
     ? 0
     : Math.abs(
@@ -162,6 +180,17 @@ export default function Survey({ s, kind, close, apply }: Props) {
     else if (!base)
       apply('pick', { target: kind, outline: outlinePixels(points) })
   }
+  if (still)
+    return (
+      <PadCheck
+        still={still}
+        close={close}
+        back={() => {
+          ready(false)
+          setStill(null)
+        }}
+      />
+    )
   return (
     <section
       className={'tracer trace-' + kind}
@@ -289,6 +318,7 @@ export default function Survey({ s, kind, close, apply }: Props) {
       </div>
       <div
         className="traceImage"
+        ref={feed}
         onPointerDown={(e) => add(e, false)}
         onPointerMove={(e) => {
           if (
@@ -435,7 +465,20 @@ export default function Survey({ s, kind, close, apply }: Props) {
           </>
         ) : base ? (
           pad ? (
-            'Compare the yellow joints and fixed pad with the stationary arm. The overlay updates as you preview alignment.'
+            canCheck ? (
+              <>
+                <span>
+                  {checkError
+                    ? 'Keep the projected pad in frame and try again.'
+                    : 'Keep the arm still to compare the yellow cross with the fixed finger.'}
+                </span>
+                <button onClick={checkPad}>
+                  <Crosshair /> Check pad
+                </button>
+              </>
+            ) : (
+              'Compare the yellow joints and fixed pad with the stationary arm. The overlay updates as you preview alignment.'
+            )
           ) : (
             'Keep the camera, marker and slider fixed. Use Table point if the rail is angled or hidden.'
           )

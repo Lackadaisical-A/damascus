@@ -31,7 +31,7 @@ export function armLandmarks() {
   loader.parseVisual = false
   const model = loader.parse(description)
   const chain = [...MODEL_JOINTS.slice(0, 5), 'gripper_frame_joint']
-  return (pose: number[]) => {
+  return (pose: number[], includePadAxis = false) => {
     if (pose.length !== 6 || !pose.every(Number.isFinite)) return []
     for (const [index, name] of chain.slice(0, 5).entries()) {
       const joint = model.joints[name]
@@ -39,9 +39,15 @@ export function armLandmarks() {
       joint.ignoreLimits = true
       joint.setJointValue((pose[index] * Math.PI) / 180)
     }
-    return chain.map((name) =>
+    const points = chain.map((name) =>
       model.joints[name].getWorldPosition(new Vector3()),
     )
+    // A second point in the pad frame resolves the mirror direction on roll.
+    if (includePadAxis)
+      points.push(
+        model.joints.gripper_frame_joint.localToWorld(new Vector3(0.018, 0, 0)),
+      )
+    return points
   }
 }
 

@@ -54,6 +54,15 @@ Leave the camera, marker and carriage fixed. In **Real → Align base**, click t
 
 Review the arrow and measurements before **Save base**. The position and angle are estimates. If the joint is hidden, use the manual measurements. Check your measurements if the crosshair or arrow is off. Keep the rail parked throughout the demonstration.
 
+### Check the fixed finger
+
+With the SO-101 connected, stationary and idle or stopped, open **Real → Align base → Check pad** before drawing any points. Keep **Show arm** enabled. The check freezes the RGB crop and the current projection. Camera and joint updates arrive separately, so a moving arm can give a misleading gap.
+
+- The yellow cross projects the SO-101 model’s contact point. The mint ring suggests its location on the red finger. Leave it alone if it looks right. For a manual comparison, click the center of the inner contact face on the finger that stays still as the gripper opens, about 6 mm back from the rounded end. Skip this if the face is hidden.
+- **Back to alignment** discards the check and returns to live RGB. **Done** closes it. Neither changes calibration, saves a photo, adjusts motor settings or adds pivot points. The gap is in original image pixels. One view cannot isolate a camera, base or joint error.
+
+The browser runs a small landmark detector on red masks near the projected gripper. It can miss or confuse the jaws with poor lighting, occlusion, a large projection error or other red objects. The detector is independent of Instant Policy and the part tracker. Its training data comes from the local SO-101 mesh. To retrain in the CUDA policy environment, run `python tools/train_pad.py`. This writes a candidate to `.runtime/pad.f32`. Check its synthetic results and validate new weights on stationary poses before replacing `frontend/src/robot/pad.f32` and rebuilding the frontend. The numerical regression test references the shipped weights.
+
 ### Lock a fixed camera
 
 Mark the carriage home position and two corners of the paper on the table so you can restore both the position and angle of the square. A known square and depth tell the camera where the paper is. They cannot tell whether it slid relative to the arm.
