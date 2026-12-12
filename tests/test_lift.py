@@ -120,3 +120,42 @@ def test_no_jump_to_distant_navy_distractor():
         assert tracker.segment(*printed_part(missing=True), K, POSE, TABLE.z)[1] is None
         assert tracker.tracking == "missing"
     assert tracker.segment(*printed_part(x=82), K, POSE, TABLE.z)[1] is not None
+
+
+@pytest.mark.parametrize("outline", [True, False])
+def test_intact_surface_stays_visible_if_the_silhouette_merges(outline):
+    tracker = selected(outline)
+    image, depth = printed_part()
+    # A neighboring dark patch enlarges the connected component beyond the
+    # original shape. All measured points on the selected surface still agree.
+    image[110:153, :50] = NAVY
+    depth[110:153, :50] = 0.416
+    depth[117:144, 50:95] = 0.448
+    for _ in range(12):
+        _, cloud, _ = tracker.segment(image, depth, K, POSE, TABLE.z)
+        assert tracker.tracking == "visible" and cloud is not None
+        np.testing.assert_allclose(cloud[:1024, 2], 0.052, atol=1e-6)
+        assert tracker.estimate is None
+
+
+def test_depth_holes_do_not_shrink_the_reference_or_hide_real_cover():
+    tracker = selected(True)
+    image, depth = printed_part()
+    # A seam of invalid depth divides the same surface into two components.
+    depth[:, 69:76] = 0
+    for _ in range(15):
+        _, cloud, _ = tracker.segment(image, depth, K, POSE, TABLE.z)
+        assert tracker.tracking == "visible"
+        assert cloud[:1024, 0].min() < -0.09 and cloud[:1024, 0].max() > -0.065
+    # A closer, solid object at that seam is different from missing returns.
+    depth[:, 69:76] = 0.28
+    image[:, 69:76] = RED
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is not None
+    assert tracker.tracking == "partial"
+    depth[:, 56:89] = 0
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is not None
+    assert tracker.tracking == "partial"
+    assert tracker.estimate is None
+    depth[:, 48:95] = 0
+    assert tracker.segment(image, depth, K, POSE, TABLE.z)[1] is None
+    assert tracker.tracking == "missing"

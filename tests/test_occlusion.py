@@ -4,11 +4,11 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from damascus.rig import Rig
-from damascus.targets import Pick, Targets
-from damascus.session import Session
 from damascus.policy import Observation, batch
-from tests.test_targets import scene, select, box, POSE, K, TABLE
+from damascus.rig import Rig
+from damascus.session import Session
+from damascus.targets import Pick, Targets
+from tests.test_targets import POSE, TABLE, K, box, scene, select
 
 
 def gripper(x, closed):
@@ -90,6 +90,20 @@ def test_covered_frame_is_never_a_live_query():
     assert Rig.observe(r, allow_covered=True).estimated
     r.frame.stamp = 5.2
     assert Rig.observe(r, allow_covered=True) is None
+
+
+def test_empty_same_color_tray_cannot_confirm_a_projected_part():
+    t = Targets((select(68), select(213)))
+    for x in range(55, 206, 10):
+        assert covered_frame(t, x=x, closed=True)[1] is not None
+    # Lower the projected part to within 5 mm of the empty tray floor.
+    tcp, closed = gripper(205, True)
+    tcp[2, 3] -= 0.03
+    _, cloud, labels = t.segment(
+        *scene(hidden=True), K, POSE, TABLE.z, gripper=(tcp, closed)
+    )
+    assert cloud is None and labels == ["Tray"]
+    assert not t.memory.intact and t.memory.matched is None
 
 
 def test_only_reacquired_short_gaps_enter_a_take():

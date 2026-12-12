@@ -7,6 +7,8 @@ Only current RGB-D measurements are reported as visible points.
 import cv2
 import numpy as np
 
+TRAY_TOLERANCE = 0.014
+
 
 def measured(rows, cols, depth, k, transform, surface):
     z = depth[rows, cols]
@@ -28,7 +30,8 @@ class BlockMemory:
         self.grip = None
         self.appearance = None
         self.covered = False
-        self.partial = None
+        self.matched = None
+        self.intact = False
 
     def remember(self, region, image, depth, k, transform, surface):
         rows, cols, _ = region
@@ -41,8 +44,11 @@ class BlockMemory:
         self.points = pts[indices]
         self.appearance = image[rows[indices], cols[indices]].astype(np.int16)
 
-    def inspect(self, image, depth, k, transform, surface, gripper, model=None):
-        self.partial = None
+    def inspect(
+        self, image, depth, k, transform, surface, gripper, model=None, tray=None
+    ):
+        self.matched = None
+        self.intact = False
         self.covered = False
         self.obstructed = False
         if self.points is None or transform is None:
@@ -83,6 +89,10 @@ class BlockMemory:
             & (np.abs(delta) < 0.014)
             & (np.max(np.abs(image[v, u] - self.appearance[inside]), axis=1) < 55)
         )
+        if tray is not None:
+            # The same surface cannot confirm both the part and its tray.
+            ref = tray[v, u]
+            same &= (ref == 0) | (z < ref - TRAY_TOLERANCE)
         if model is not None and same.any():
             same[same] = model.mask(image[v[same], u[same]][None, :])[0]
         # Require real foreground support. Missing depth or a bare table is
@@ -94,7 +104,15 @@ class BlockMemory:
             rows, cols = np.divmod(pixels, w)
             pts, good = measured(rows, cols, depth, k, transform, surface)
             if good.sum() >= max(50, len(same) * 0.15):
-                self.partial = (rows[good], cols[good], pts[good])
+                self.matched = (rows[good], cols[good], pts[good])
+                # Count unique measured pixels against the entire reference,
+                # including invalid and out-of-frame samples in the denominator.
+                # A split silhouette can still show both sides of the part.
+                if not self.obstructed and good.sum() >= max(
+                    60, len(self.points) * 0.72
+                ):
+                    span = np.ptp(np.column_stack((cols[good], rows[good])), axis=0)
+                    self.intact = bool(np.all(span >= np.ptp(xy, axis=0) * 0.75))
         self.bounds = cv2.boundingRect(xy[inside])
         # On release the last projected location can be far from the old
         # tabletop position. Search there even as the jaws open.

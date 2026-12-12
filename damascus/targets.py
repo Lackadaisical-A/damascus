@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .occlusion import BlockMemory, measured
-from .tracking import TRAY_TOLERANCE, Appearance, SurfaceTrack
+from .occlusion import TRAY_TOLERANCE, BlockMemory, measured
+from .tracking import Appearance, SurfaceTrack
 
 NAMES = ("Block", "Tray")
 COLORS = (
@@ -246,6 +246,7 @@ class Targets:
             surface,
             gripper,
             self.track.model if self.track else None,
+            self.tray_depth,
         )
         found = {}
         # Establish tray support first. Policy input order stays block, tray.
@@ -257,7 +258,14 @@ class Targets:
                 # A lifted object is itself closer to the camera. Look for the
                 # selected part before treating the change as an obstruction.
                 region, partial = self.track.search(
-                    image, depth, k, transform, surface, self.tray_depth, prediction
+                    image,
+                    depth,
+                    k,
+                    transform,
+                    surface,
+                    self.tray_depth,
+                    prediction,
+                    self.memory.matched if self.memory.intact else None,
                 )
                 why = "Lost the selected part. Check Mask and reselect it if needed."
                 if partial:
@@ -277,10 +285,15 @@ class Targets:
                 if region is not None and self.tracking != "partial":
                     if self.track is None and pick and pick.model is not None:
                         self.track = SurfaceTrack(region, depth, pick.model)
-                    self.memory.remember(region, image, depth, k, transform, surface)
+                    # Never shrink the saved reference by learning from a
+                    # subset of itself. Refresh it only from a new detection.
+                    if region is not self.memory.matched:
+                        self.memory.remember(
+                            region, image, depth, k, transform, surface
+                        )
                     self.tracking = "visible"
-                elif region is None and self.memory.partial is not None:
-                    region = self.memory.partial
+                elif region is None and self.memory.matched is not None:
+                    region = self.memory.matched
                     self.tracking = "partial"
                 elif region is None and self.memory.covered:
                     self.tracking = "covered"
@@ -308,7 +321,9 @@ class Targets:
                 )
             cv2.putText(
                 overlay,
-                "Block (partial)" if i == 0 and self.tracking == "partial" else name,
+                "Block (partial match)"
+                if i == 0 and self.tracking == "partial"
+                else name,
                 (x, max(22, y - 7)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.65,

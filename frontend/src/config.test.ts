@@ -20,7 +20,15 @@ it('distinguishes automatic color matches from the selected part', () => {
   expect(targetHint({ ...s, manualTargets: true })).toContain('your selection')
   expect(
     targetHint({ ...s, manualTargets: true, tracking: 'partial' }),
-  ).toContain('partly visible')
+  ).toContain('Partial match')
+  expect(
+    targetHint({
+      ...s,
+      manualTargets: true,
+      tracking: 'partial',
+      phase: 'teaching',
+    }),
+  ).toContain('color and depth')
   expect(
     targetHint({ ...s, manualTargets: true, tracking: 'covered', covered: 2 }),
   ).toContain('2 s')

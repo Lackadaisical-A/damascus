@@ -4,9 +4,7 @@ import cv2
 import numpy as np
 from scipy.ndimage import gaussian_filter
 
-from .occlusion import measured
-
-TRAY_TOLERANCE = 0.014
+from .occlusion import TRAY_TOLERANCE, measured
 
 
 def bins(image):
@@ -66,7 +64,9 @@ class SurfaceTrack:
         self.size = extent(rows, cols) * self.z
         self.area = len(rows) * self.z**2
 
-    def search(self, image, depth, k, transform, surface, tray, prediction):
+    def search(
+        self, image, depth, k, transform, surface, tray, prediction, confirmed=None
+    ):
         # Keep the last visual measurement as a second search origin. A wide
         # object need not trigger PAUL's closed-jaw heuristic, and a grasp
         # can slip. Tool motion only guides the search.
@@ -130,10 +130,22 @@ class SurfaceTrack:
             )
             if score < cost:
                 cost = score
-                best = ((rows, cols, points), distance, ratio < 0.58)
-        if best is None:
+                best = ((rows, cols, points), distance, ratio)
+        # A depth seam can split a part, or similar colors can join it to a
+        # neighbor. Prefer current pixels verified on the reference surface
+        # when the silhouette is missing, split, or unexpectedly large.
+        if confirmed is not None and (best is None or not 0.58 <= best[2] <= 1.50):
+            rows, cols, _ = confirmed
+            region, self.z, partial = (
+                confirmed,
+                float(np.median(depth[rows, cols])),
+                False,
+            )
+        elif best is None:
             return None, False
-        region, self.z, partial = best
+        else:
+            region, self.z, ratio = best
+            partial = ratio < 0.58
         rows, cols, _ = region
         self.center = np.array([np.median(cols), np.median(rows)])
         return region, partial

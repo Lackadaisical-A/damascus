@@ -145,7 +145,9 @@ export function targetHint(s: Snapshot) {
       ? 'Block covered · uncover within 2 s to check the estimated position.'
       : 'Block covered. Reveal the block to check its position.'
   if (s.tracking === 'partial' && s.labels.includes('Tray'))
-    return 'Block partly visible · using the exposed depth pixels.'
+    return s.phase === 'teaching'
+      ? 'Partial match · tracking from the pixels with matching color and depth.'
+      : 'Partial match · clear the gripper or redraw the part closely for setup.'
   if (s.stableTargets && s.reach?.includes(false)) {
     const which = ['Block', 'Tray'].filter((_, i) => !s.reach?.[i]).join(' & ')
     return auto
