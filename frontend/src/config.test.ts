@@ -1,0 +1,30 @@
+import { expect, it } from 'vitest'
+import { samplePreview } from './config'
+import { jointAngles, MODEL_JOINTS } from './robot/so101'
+
+it('interpolates between the observed stance and each policy pose', () => {
+  const frame = (n: number) => ({
+    pose: [n, n * 2],
+    xyz: [0, 0, 0],
+    reachable: true,
+    mm: 0,
+    degrees: 0,
+  })
+  const prediction = { start: [0, 0], frames: [frame(2), frame(4)] }
+  expect(samplePreview(prediction, -1)).toEqual([0, 0])
+  expect(samplePreview(prediction, 0.25)).toEqual([1, 2])
+  expect(samplePreview(prediction, 0.5)).toEqual([2, 4])
+  expect(samplePreview(prediction, 1)).toEqual([4, 8])
+})
+
+it('converts telemetry into bounded URDF angles and rejects invalid telemetry', () => {
+  const limits = Object.fromEntries(
+    MODEL_JOINTS.map((name) => [name, { lower: -1, upper: 1 }]),
+  )
+  const q = jointAngles([30, 180, 0, -180, 0, 75], limits)
+  expect(q.shoulder_pan).toBeCloseTo(Math.PI / 6)
+  expect(q.shoulder_lift).toBe(1)
+  expect(q.wrist_flex).toBe(-1)
+  expect(q.gripper).toBe(0.5)
+  expect(() => jointAngles([NaN, 0, 0, 0, 0, 0], limits)).toThrow()
+})

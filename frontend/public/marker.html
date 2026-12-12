@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>PAUL · Table marker</title>
+    <style>
+      body {
+        font: 16px/1.5 system-ui;
+        color: #111;
+        background: white;
+        text-align: center;
+        max-width: 165mm;
+        margin: 15mm auto;
+      }
+      img {
+        display: block;
+        width: 80mm;
+        height: 80mm;
+        margin: 12mm auto;
+      }
+      p {
+        margin: 8mm;
+      }
+      button {
+        padding: 10px;
+      }
+      @media print {
+        button {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <h2>PAUL · Table marker</h2>
+    <p>
+      Print at 100% scale. The outside of the black square must measure 80 mm.
+      Keep at least 10 mm of plain white paper on each side.
+    </p>
+    <div>↑ +Y</div>
+    <img src="/api/marker.svg" alt="ArUco 4×4 marker zero" />
+    <div>+X →</div>
+    <p>
+      Lay flat at table height. Place the marker center 150 mm to the robot’s
+      right of the shoulder pivot. Point the printed +X arrow in the robot’s
+      forward direction. Keep all four corners visible. In Mask view, check that
+      the crosshair lines up with the shoulder pivot.
+    </p>
+    <p>
+      <a href="/table-marker.pdf"
+        >Download the full-size placement guide and marker (US Letter)</a
+      >
+    </p>
+    <button onclick="window.print()">Print marker</button>
+  </body>
+</html>

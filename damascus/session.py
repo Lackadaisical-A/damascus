@@ -1,0 +1,401 @@
+"""One state machine for the browser and wearable. No AI output can authorize alignment."""
+
+from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
+
+from . import voice, simulation as sim
+
+
+def table_points(cloud, simulated):
+    """Two sets of 256 XYZ points, millimetres in the robot base frame."""
+    if cloud is None:
+        return None
+    import numpy as np
+
+    split = 800 if simulated else 1024
+    return [
+        np.rint(part[np.linspace(0, len(part) - 1, 256, dtype=int)] * 1000)
+        .astype(int)
+        .ravel()
+        .tolist()
+        for part in (cloud[:split], cloud[split:])
+    ]
+
+
+MOTION = {"capture", "return", "countdown", "aligning", "teaching"}
+IDLE = {"idle", "stopped", "error", "preview"}
+MAX_SAMPLES = 1200
+
+
+class Session:
+    def __init__(self, rig, policy, speaker):
+        self.rig, self.policy, self.speaker = rig, policy, speaker
+        self.sim = rig is None
+        self.pool = ThreadPoolExecutor(max_workers=2)
+        self.now = time.monotonic()
+        self.phase, self.entered, self.revision = "idle", self.now, 0
+        self.message = "Double-press the joystick or ask me to help train PAUL."
+        self.samples = []
+        self.prediction = self.job = self.voice_job = None
+        self.voice_cancel = threading.Event()
+        self.voice_state, self.transcript, self.level = "", "", 0.0
+        self.elapsed = self.remaining = 0
+        self.capture_stage = ""
+        self.use_mounts = False
+        self.notice = ""
+        self.last_heartbeat = self.now
+        self.authorized = False
+        self.cached_key = bool(voice.key())
+        self.last_sample = 0
+        self.live_query = False
+
+    def set(self, phase, message, prompt=None):
+        self.phase, self.message = phase, message
+        self.entered = self.now
+        self.remaining, self.notice = 0, ""
+        self.revision += 1
+        if prompt != "":
+            self.speaker.say(prompt or message)
+
+    def cancel_input(self):
+        self.voice_cancel.set()
+        self.voice_job, self.voice_state, self.level = None, "", 0.0
+        self.speaker.say("")
+
+    def hold(self):
+        self.authorized = False
+        if self.rig:
+            self.rig.stop()
+
+    def stop(self, reason="Stopped. The arm is on hold.", error=False):
+        self.hold()
+        self.cancel_input()
+        self.job = None
+        self.set("error" if error else "stopped", reason)
+
+    def prepare(self, redo=False):
+        if self.phase not in IDLE | {"ready", "preparing"}:
+            raise ValueError("Stop the current demonstration first.")
+        self.hold()
+        self.prediction = None
+        self.samples.clear()
+        self.capture_stage = ""
+        self.elapsed = 0
+        self.use_mounts = not redo and bool(self.rig and self.rig.model.mounts)
+        self.set(
+            "preparing",
+            "Checking the arm, wearable and camera.",
+            "Let’s get your demonstration ready.",
+        )
+        if self.rig:
+            self.rig.connect()
+
+    def capture(self, stage):
+        self.capture_stage = stage
+        text = (
+            "Lower your straight arm toward the floor."
+            if stage == "b"
+            else "Arm straight forward, palm down."
+        )
+        self.set("capture", text + " Hold still.")
+        self.collecting = False
+
+    def start_prediction(self, live=False):
+        if len(self.samples) < 10:
+            raise ValueError(
+                "I need at least ten clear observations. Please demonstrate again."
+            )
+        if not self.policy.ready:
+            raise ValueError(self.policy.message)
+        # First preview conditions on the scene at the beginning of the take.
+        current = self.samples[0]
+        if live:
+            current = sim.observe(0) if self.sim else self.rig.observe()
+            if current is None or (self.rig and not self.rig.online):
+                raise ValueError(
+                    "Need a fresh view of the block, tray and measured robot pose."
+                )
+        self.live_query = live
+        self.preview_points = table_points(current.cloud, self.sim)
+        self.prediction = None
+        self.set(
+            "processing",
+            "Predicting the next movement.",
+            "Got it. Let me show you what I learned.",
+        )
+        self.job = self.pool.submit(self.policy.infer, list(self.samples), current)
+
+    def finish(self):
+        self.hold()
+        self.start_prediction()
+
+    def voice_request(self, text=""):
+        if self.voice_state:
+            self.cancel_input()
+            return
+        if self.phase in MOTION:
+            self.stop("Voice requested. Motion paused.")
+        if not self.cached_key:
+            raise ValueError("Gemini key missing. Use the manual controls.")
+        self.speaker.say("")
+        self.transcript = ""
+        self.voice_cancel = threading.Event()
+        cancel = self.voice_cancel
+        self.voice_state = "thinking" if text else "listening"
+        self.voice_rev = self.revision
+
+        def process():
+            def meter(v):
+                if not cancel.is_set():
+                    self.level = v
+
+            data = text or voice.listen(cancel, meter)
+            if cancel.is_set():
+                return None
+            self.voice_state = "thinking"
+            return voice.interpret(data)
+
+        self.voice_job = self.pool.submit(process)
+
+    def handle_reply(self):
+        future, self.voice_job = self.voice_job, None
+        self.voice_state, self.level = "", 0
+        answer = future.result()
+        if not answer:
+            return
+        intent, self.transcript = answer
+        if intent == "stop":
+            self.stop()
+        elif self.voice_rev != self.revision:
+            self.notice = "Session changed. Ask again."
+        elif intent == "prepare":
+            self.prepare()
+        elif (
+            intent in ("finish", "preview")
+            and self.phase in IDLE
+            and len(self.samples) >= 10
+        ):
+            self.start_prediction()
+        elif intent == "status":
+            missing = [] if self.sim else self.rig.missing()
+            self.notice = ("Check " + ", ".join(missing)) if missing else self.message
+            self.speaker.say(self.notice)
+        else:
+            self.notice = "Say “Help me train PAUL” to start the guided setup."
+            self.speaker.say(self.notice)
+
+    def command(self, action, **args):
+        self.notice = ""
+        try:
+            if action == "stop":
+                self.stop()
+                return
+            if action == "sound":
+                self.speaker.enabled = not self.speaker.enabled
+                self.speaker.say(self.message)
+                return
+            if action == "voice":
+                self.voice_request(str(args.get("text", ""))[:400].strip())
+                return
+            if (
+                action == "pick"
+                and self.rig
+                and self.phase in IDLE | {"preparing", "ready"}
+            ):
+                self.rig.camera.pick(args["target"], float(args["x"]), float(args["y"]))
+                if self.phase == "ready":
+                    self.set("preparing", "Rechecking the objects.")
+                return
+            if action == "click":
+                action = {"ready": "confirm", "teaching": "finish"}.get(self.phase)
+                if not action:
+                    return
+            self.cancel_input()
+            if action in ("prepare", "remount"):
+                self.prepare(action == "remount")
+            elif action == "confirm" and self.phase == "ready":
+                if not self.policy.ready or (self.rig and self.rig.missing()):
+                    raise ValueError("Recheck your devices before calibration.")
+                self.authorized = True
+                self.capture("recenter" if self.use_mounts else "a")
+            elif action == "finish" and self.phase == "teaching":
+                self.finish()
+            elif action in ("preview", "live") and self.phase in IDLE:
+                self.start_prediction(action == "live")
+            else:
+                raise ValueError("That step isn’t available yet.")
+        except (ValueError, OSError, RuntimeError, TypeError, KeyError) as exc:
+            if self.phase in MOTION or self.phase == "preparing":
+                self.stop(str(exc), True)
+            else:
+                self.notice = str(exc)
+
+    def tick(self, now):
+        self.now = now
+        if self.rig:
+            action = self.rig.poll()
+            if self.rig.reset_detected and self.phase in MOTION:
+                self.stop("Wearable restarted. Recenter before following.", True)
+                return
+            if action:
+                self.command(action)
+        if self.voice_job and self.voice_job.done():
+            try:
+                self.handle_reply()
+            except Exception as exc:
+                self.notice = str(exc)
+                if self.phase == "preparing":
+                    self.stop(self.notice, True)
+        age = now - self.entered
+        if self.phase in MOTION:
+            if not self.authorized or now - self.last_heartbeat > 1.5:
+                self.stop("Console disconnected. Start setup again.", True)
+                return
+            if not self.policy.ready:
+                self.stop("Instant Policy went offline. Restart the console.", True)
+                return
+            if self.rig:
+                if not self.rig.online or not self.rig.fresh:
+                    raise ValueError("Arm or wearable disconnected. Motion stopped.")
+                if not self.rig.frame or not self.rig.frame.calibrated:
+                    raise ValueError(
+                        "Lost the calibrated camera view. Recheck the marker."
+                    )
+        if self.phase == "preparing":
+            gaps = [] if self.sim else self.rig.missing()
+            if not self.policy.ready:
+                gaps.append("Instant Policy")
+            if gaps:
+                self.message = "Waiting for " + ", ".join(gaps) + "."
+                if age > 60:
+                    raise ValueError(self.message)
+            elif age >= 1.5:
+                action = "recenter" if self.use_mounts else "calibrate"
+                self.set(
+                    "ready",
+                    f"Click once to {action}. The arm will align and follow after the countdown.",
+                    "Clear the workspace. The robot will follow after calibration. Click once when you’re ready for calibration.",
+                )
+        elif self.phase == "ready" and (
+            not self.policy.ready or (self.rig and self.rig.missing())
+        ):
+            self.set("preparing", "Rechecking devices.")
+        elif self.phase == "capture":
+            delay = 1.5 if self.sim else 5
+            self.remaining = max(0, delay - age)
+            if self.rig and age >= 3 and not self.collecting:
+                self.rig.begin_capture()
+                self.collecting = True
+            if age >= delay:
+                complete = self.sim or self.rig.complete(self.capture_stage)
+                if not complete:
+                    self.capture("b")
+                elif self.capture_stage == "b":
+                    self.set(
+                        "return", "Return to the straight forward pose, palm down."
+                    )
+                else:
+                    self.countdown()
+        elif self.phase == "return":
+            if age > 30:
+                raise ValueError("Return pose timed out. Start setup again.")
+            if self.rig.at_reference():
+                self.countdown()
+        elif self.phase == "countdown":
+            self.remaining = max(0, 3 - age)
+            if self.rig and (not self.rig.centered or not self.rig.at_reference()):
+                self.set("return", "Return to pose A and release the joystick.")
+            elif age >= 3:
+                if self.rig:
+                    self.rig.align()
+                self.set("aligning", "Aligning the arm. Hold still.")
+        elif self.phase == "aligning":
+            if age > 35:
+                raise ValueError("Alignment timed out.")
+            if (self.sim and age > 0.6) or (self.rig and self.rig.aligned()):
+                self.set(
+                    "teaching",
+                    "Move the block into the tray. Click once when you’re done.",
+                )
+                self.last_sample = now - 0.11
+                self.last_good = now
+        elif self.phase == "teaching":
+            self.elapsed = round(age, 2)
+            if self.rig and not self.rig.aligned():
+                raise ValueError("Following stopped. Recheck calibration.")
+            if now - self.last_sample >= 0.097:
+                obs = sim.observe(age) if self.sim else self.rig.observe()
+                if obs is not None and (
+                    not self.samples or obs.stamp > self.samples[-1].stamp
+                ):
+                    self.samples.append(obs)
+                    self.last_sample, self.last_good = now, now
+                if now - self.last_good > 0.5:
+                    raise ValueError(
+                        "Object tracking interrupted. Check the mask and try again."
+                    )
+            if (
+                len(self.samples) >= MAX_SAMPLES
+                or age >= 120
+                or (self.sim and age >= sim.END)
+            ):
+                self.finish()
+        elif self.phase == "processing" and self.job and self.job.done():
+            self.prediction = self.job.result()
+            self.prediction["points"] = self.preview_points
+            self.job = None
+            self.set("preview", "Prediction ready. Watch the digital twin.")
+
+    def countdown(self):
+        self.set("countdown", "Hold still. Following starts in three seconds.")
+
+    def view(self):
+        rig = self.rig
+        f = rig.frame if rig else None
+        pose = rig.pose if rig else sim.pose_at(self.elapsed)
+        cloud = (
+            sim.observe(self.elapsed).cloud if self.sim else (f.cloud if f else None)
+        )
+        return dict(
+            points=table_points(cloud, self.sim),
+            phase=self.phase,
+            revision=self.revision,
+            message=self.message,
+            notice=self.notice,
+            mode="simulation" if self.sim else "hardware",
+            sound=self.speaker.enabled,
+            remaining=round(self.remaining, 1),
+            elapsed=self.elapsed,
+            samples=len(self.samples),
+            pose=pose,
+            goal=rig.preview if rig and self.phase == "countdown" else None,
+            block=None if rig else list(sim.block_at(self.elapsed, pose)),
+            tray=list(sim.TRAY),
+            prediction=self.prediction if self.phase == "preview" else None,
+            liveQuery=self.live_query,
+            voice=self.voice_state,
+            level=self.level,
+            transcript=self.transcript,
+            gemini=self.cached_key,
+            camera=self.sim or bool(f),
+            registered=self.sim or bool(f and f.calibrated),
+            labels=["Block", "Tray"] if self.sim else (f.labels if f else []),
+            cameraError=rig.camera.error if rig else "",
+            wearable=self.sim or rig.fresh,
+            arm=self.sim or rig.online,
+            armStatus=rig.reason if rig else "Simulated SO-101",
+            ports=rig.ports if rig else [],
+            policy=self.policy.ready,
+            policyStatus=self.policy.message,
+            calibration=self.capture_stage,
+            mounted=bool(rig and rig.model.mounts),
+        )
+
+    def close(self):
+        self.hold()
+        self.voice_cancel.set()
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        if self.rig:
+            self.rig.close()
+        self.policy.close()

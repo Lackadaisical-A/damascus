@@ -1,0 +1,757 @@
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  Aperture,
+  ArrowRight,
+  AudioLines,
+  Box,
+  Camera,
+  Check,
+  ChevronRight,
+  CircleHelp,
+  Cpu,
+  Focus,
+  Glasses,
+  LoaderCircle,
+  Maximize2,
+  Mic,
+  Minimize2,
+  Move3D,
+  Pause,
+  Play,
+  RotateCcw,
+  Scan,
+  SendHorizontal,
+  Settings2,
+  Square,
+  Volume2,
+  VolumeX,
+  X,
+  AlertCircle,
+  Orbit,
+  MousePointer2,
+  Radio,
+} from 'lucide-react'
+import Scene from './Scene'
+import { type Snapshot, type Mode, samplePreview, START } from './config'
+import './styles.css'
+
+const stages = ['Setup', 'Calibrate', 'Teach', 'Preview']
+const stageOf: Record<string, number> = {
+  ready: 1,
+  capture: 1,
+  return: 1,
+  countdown: 1,
+  aligning: 1,
+  teaching: 2,
+  processing: 3,
+  preview: 3,
+}
+const phaseName: Record<string, string> = {
+  idle: 'Ready to teach',
+  preparing: 'Checking devices',
+  ready: 'Ready to calibrate',
+  capture: 'Calibrating',
+  return: 'Return to pose A',
+  countdown: 'Starting soon',
+  aligning: 'Aligning',
+  teaching: 'Teaching',
+  processing: 'Predicting',
+  preview: 'Preview ready',
+  error: 'Needs attention',
+  stopped: 'On hold',
+}
+const actions: Record<string, [string, string]> = {
+  idle: ['prepare', 'Start setup'],
+  error: ['prepare', 'Retry setup'],
+  stopped: ['prepare', 'Start again'],
+  ready: ['confirm', 'Calibrate & follow'],
+  teaching: ['finish', 'Finish teaching'],
+  preview: ['prepare', 'New demonstration'],
+}
+const views: Mode[] = ['rgb', 'depth', 'mask']
+function clock(seconds: number) {
+  return [Math.floor(seconds / 60), Math.floor(seconds % 60)]
+    .map((t) => String(t).padStart(2, '0'))
+    .join(':')
+}
+function useStation() {
+  const [s, set] = useState<Snapshot>()
+  const [online, connected] = useState(false)
+  const socket = useRef<WebSocket | null>(null)
+  useEffect(() => {
+    let alive = true,
+      timer = 0
+    const connect = () => {
+      if (!alive) return
+      const ws = new WebSocket('ws://' + location.host + '/ws')
+      socket.current = ws
+      let received = performance.now()
+      const ping = () => {
+        if (performance.now() - received > 1500) {
+          connected(false)
+          ws.close()
+          return
+        }
+        if (ws.readyState === 1) ws.send('{"action":"heartbeat"}')
+      }
+      const beat = window.setInterval(ping, 350)
+      ws.onopen = ping
+      ws.onmessage = (e) => {
+        if (alive) {
+          received = performance.now()
+          set(JSON.parse(e.data))
+          connected(true)
+        }
+      }
+      ws.onclose = () => {
+        window.clearInterval(beat)
+        if (alive) {
+          connected(false)
+          timer = window.setTimeout(connect, 1300)
+        }
+      }
+    }
+    connect()
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+      socket.current?.close()
+    }
+  }, [])
+  const send = (action: string, extra?: object) => {
+    if (socket.current?.readyState === 1)
+      socket.current.send(
+        JSON.stringify({ action, revision: s?.revision, ...extra }),
+      )
+  }
+  return { s, online, send }
+}
+
+function App() {
+  const { s, online, send } = useStation()
+  const [view, setView] = useState<Mode>('rgb')
+  const [reset, home] = useState(0)
+  const [expand, zoom] = useState('')
+  const [dialog, open] = useState('')
+  const [text, type] = useState('')
+  const [pick, choose] = useState('')
+  const [fraction, seek] = useState(0)
+  const [playing, play] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const expanded = expand !== ''
+  const simulation = s?.mode === 'simulation'
+  const phase = s?.phase || 'idle'
+  const index = stageOf[phase] ?? 0
+  const waiting = !online || !s
+  const main = actions[phase]
+  const isVoice = !!s?.voice
+  const pred = s?.prediction
+  const [showPath, trace] = useState(true)
+  const end = () => {
+    send('stop')
+    open('')
+    zoom('')
+    choose('')
+  }
+  useEffect(() => {
+    const fn = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        end()
+      }
+      if (e.key === '/' && document.activeElement !== input.current) {
+        e.preventDefault()
+        input.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', fn)
+    return () => window.removeEventListener('keydown', fn)
+  })
+  useEffect(() => {
+    if (phase === 'preview') {
+      seek(0)
+      play(true)
+      trace(true)
+    } else play(false)
+  }, [phase])
+  useEffect(() => {
+    if (!playing) return
+    const t = performance.now(),
+      start = fraction >= 1 ? 0 : fraction
+    const timer = window.setInterval(() => {
+      const f = (performance.now() - t) / 3900 + start
+      seek(Math.min(f, 1))
+      if (f >= 1) play(false)
+    }, 32)
+    return () => clearInterval(timer)
+  }, [playing])
+  const armPose =
+    pred && showPath ? samplePreview(pred, fraction) : s?.pose || START
+  const risky = pred?.frames.filter((f) => !f.reachable).length || 0
+  const cameraClick = (e: MouseEvent<HTMLImageElement>) => {
+    if (!pick) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const scale = Math.min(rect.width / 1280, rect.height / 720)
+    const x = (e.clientX - rect.left - rect.width / 2) / (1280 * scale) + 0.5
+    const y = (e.clientY - rect.top - rect.height / 2) / (720 * scale) + 0.5
+    send('pick', { target: pick, x, y })
+    choose('')
+  }
+  const devices = [
+    {
+      name: 'Gemini 2',
+      status: s?.camera,
+      icon: Camera,
+      info: simulation
+        ? 'Simulated RGB-D'
+        : s?.camera
+          ? 'Orbbec · 1280 × 720'
+          : s?.cameraError,
+    },
+    { name: 'SO-ARM101', status: s?.arm, icon: Move3D, info: s?.armStatus },
+    {
+      name: 'PAUL IMU',
+      status: s?.wearable,
+      icon: Radio,
+      info: simulation ? 'Simulated wearable' : s?.ports.slice(1).join(' + '),
+    },
+    {
+      name: 'Instant Policy',
+      status: s?.policy,
+      icon: Cpu,
+      info: s?.policyStatus,
+    },
+  ]
+  const maximize = (which: string) => (
+    <button
+      className="icon"
+      aria-label={expanded ? 'Collapse' : 'Expand ' + which}
+      onClick={() => zoom(expanded ? '' : which)}
+    >
+      {expanded ? <Minimize2 /> : <Maximize2 />}
+    </button>
+  )
+  const assistantText = waiting
+    ? 'Connecting to the local controller…'
+    : s.notice ||
+      (s.voice === 'listening'
+        ? 'Listening…'
+        : s.voice
+          ? 'Asking Gemini…'
+          : s.message)
+  return (
+    <div className={'app ' + (expanded ? 'expanded' : '')}>
+      <header>
+        <div className="flex items-center brand">
+          <img src="/symbol.svg" alt="" />
+          Damascus
+          <span className="divide" />
+          <span className="studio">PAUL Studio</span>
+        </div>
+        <div className="flex items-center tools">
+          <button
+            className={'mode ' + (!online ? 'down' : '')}
+            onClick={() => open('devices')}
+          >
+            <span className="dot" />
+            {waiting ? 'Connecting' : simulation ? 'Simulation' : 'Hardware'}
+          </button>
+          <button
+            className="icon sound"
+            aria-label={s?.sound ? 'Mute voice' : 'Enable voice'}
+            title="Spoken instructions"
+            onClick={() => send('sound')}
+          >
+            {s?.sound ? <Volume2 /> : <VolumeX />}
+          </button>
+          <button
+            className="icon"
+            aria-label="Settings"
+            title="Settings"
+            onClick={() => open('devices')}
+          >
+            <Settings2 />
+          </button>
+          <button className="stop" onClick={end}>
+            <Square size={13} fill="currentColor" />
+            Stop <kbd>Esc</kbd>
+          </button>
+        </div>
+      </header>
+      <main>
+        <div className="topline">
+          <div>
+            <div className="kicker">
+              <span /> DEMONSTRATION
+            </div>
+            <h1>Block to tray</h1>
+          </div>
+          <div className="stepper">
+            {stages.map((name, i) => (
+              <div
+                key={name}
+                className={i < index ? 'passed' : i === index ? 'current' : ''}
+              >
+                <b>{i < index ? <Check /> : i + 1}</b>
+                {name}
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="desk">
+          <section
+            className={
+              'panel workspace ' + (expand === 'camera' ? 'large' : '')
+            }
+          >
+            <div className="bar">
+              <h2>
+                <Scan />
+                Workspace
+              </h2>
+              <div className="flex items-center gap-3">
+                <div className="tabs">
+                  {views.map((v, i) => (
+                    <button
+                      key={v}
+                      onClick={() => {
+                        setView(v)
+                        choose('')
+                      }}
+                      aria-pressed={view === v}
+                    >
+                      {['RGB', 'Depth', 'Mask'][i]}
+                    </button>
+                  ))}
+                </div>
+                {maximize('camera')}
+              </div>
+            </div>
+            <div className="picture">
+              {simulation ? (
+                <Scene
+                  pose={s.pose}
+                  block={s.block}
+                  tray={s.tray}
+                  reset={0}
+                  mode={view}
+                />
+              ) : s?.camera ? (
+                <img
+                  src={'/api/view/' + view}
+                  onClick={cameraClick}
+                  alt="Local Orbbec tabletop feed"
+                  className={pick ? 'picking' : ''}
+                />
+              ) : (
+                <div className="empty">
+                  <Aperture size={40} />
+                  <strong>
+                    {online
+                      ? 'Connect the Orbbec Gemini 2'
+                      : 'Waiting for the console'}
+                  </strong>
+                  {online && s?.cameraError}
+                </div>
+              )}
+              <div className="hud topLeft">
+                <i className={'dot ' + (phase === 'teaching' ? 'red' : '')} />
+                {phase === 'teaching'
+                  ? 'TEACHING'
+                  : simulation
+                    ? 'SIMULATED'
+                    : s?.camera
+                      ? 'LIVE'
+                      : 'OFFLINE'}
+              </div>
+              <div className="hud topRight">{clock(s?.elapsed || 0)}</div>
+              {s && s.remaining > 0 && (
+                <div className="countdown">{Math.ceil(s.remaining)}</div>
+              )}
+              {pick && (
+                <button onClick={() => choose('')} className="pickHint">
+                  Click the {pick} to sample its color <X />
+                </button>
+              )}
+              <div className="feedFoot">
+                <span>
+                  <Camera size={14} />
+                  {simulation ? 'Virtual camera' : 'Orbbec Gemini 2'}
+                </span>
+                <span>{simulation ? 'SO-101 scene' : '1280 × 720'}</span>
+              </div>
+            </div>
+            <div className="devices">
+              {devices.map((d) => (
+                <button
+                  key={d.name}
+                  onClick={() => open('devices')}
+                  title={d.info}
+                >
+                  <i
+                    className={'dot ' + (online && d.status ? 'green' : 'off')}
+                  />
+                  {d.name}
+                </button>
+              ))}
+            </div>
+          </section>
+          <section
+            className={'panel twin ' + (expand === 'arm' ? 'large' : '')}
+          >
+            <div className="bar">
+              <h2>
+                <Box />
+                Digital twin
+              </h2>
+              <div className="flex gap-2 items-center">
+                <button
+                  className="icon"
+                  title="Reset view"
+                  aria-label="Reset view"
+                  onClick={() => home(reset + 1)}
+                >
+                  <RotateCcw />
+                </button>
+                {maximize('arm')}
+              </div>
+            </div>
+            <div className="armScene">
+              <Scene
+                twin
+                pose={armPose}
+                reset={reset}
+                goal={s?.goal}
+                prediction={showPath ? pred : null}
+                points={pred && showPath ? pred.points : s?.points}
+              />
+              <div className="axis">
+                <Orbit size={13} />
+                {s?.goal
+                  ? 'Alignment target'
+                  : pred && showPath
+                    ? 'Predicted'
+                    : !s?.arm
+                      ? 'Reference'
+                      : 'SO-101'}
+              </div>
+              {pred && (
+                <button className="compare" onClick={() => trace(!showPath)}>
+                  {showPath ? 'Show current' : 'Show prediction'}
+                </button>
+              )}
+            </div>
+            {pred && showPath && (
+              <div className="scrub">
+                <button
+                  className="icon"
+                  aria-label={playing ? 'Pause preview' : 'Play preview'}
+                  onClick={() => play(!playing)}
+                >
+                  {playing ? <Pause /> : <Play />}
+                </button>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.001"
+                  aria-label="Preview timeline"
+                  value={fraction}
+                  onChange={(e) => {
+                    play(false)
+                    seek(e.target.valueAsNumber)
+                  }}
+                />
+                <span>
+                  {Math.round(fraction * pred.frames.length)} /{' '}
+                  {pred.frames.length}
+                </span>
+              </div>
+            )}
+          </section>
+          <section className="panel training">
+            <div className="trainHeading">
+              <span className="kicker">SESSION</span>
+              <button
+                className="icon"
+                onClick={() => open('help')}
+                title="How to teach"
+                aria-label="How to teach"
+              >
+                <CircleHelp />
+              </button>
+            </div>
+            <h3>
+              {waiting ? 'Connecting' : phaseName[phase]}
+              {s?.remaining ? <span> · {Math.ceil(s.remaining)}s</span> : null}
+            </h3>
+            <p>
+              {waiting
+                ? 'Waiting for Damascus…'
+                : phase === 'idle'
+                  ? 'Guide PAUL with the wearable and preview what it learns.'
+                  : phase === 'preview'
+                    ? risky
+                      ? String(risky) +
+                        ' poses out of reach. Held at last reachable pose.'
+                      : (s.liveQuery ? 'Current scene' : 'Starting scene') +
+                        ' · ' +
+                        pred?.frames.length +
+                        ' predicted poses · preview only'
+                    : phase === 'teaching'
+                      ? String(s.samples) +
+                        ' observations · ' +
+                        clock(s.elapsed)
+                      : s.message}
+            </p>
+            <div className="row">
+              <button
+                disabled={waiting || !main}
+                className="primary"
+                onClick={() => main && send(main[0])}
+              >
+                {main ? main[1] : phaseName[phase]}
+                {!main ? <LoaderCircle className="spin" /> : <ArrowRight />}
+              </button>
+              {phase === 'preview' && (
+                <button
+                  title="Predict again using the current scene"
+                  className="again"
+                  onClick={() => send('live')}
+                >
+                  <RotateCcw /> Retry
+                </button>
+              )}
+              {(phase === 'error' || phase === 'stopped') &&
+                (s?.samples ?? 0) >= 10 && (
+                  <button className="again" onClick={() => send('preview')}>
+                    Preview
+                  </button>
+                )}
+            </div>
+          </section>
+        </div>
+        <section className={'panel agent ' + (isVoice ? 'hearing' : '')}>
+          <button
+            aria-label="Talk to PAUL"
+            title="Talk to PAUL"
+            className="orb"
+            onClick={() => send('voice')}
+          >
+            <span />
+            {Array.from({ length: 7 }, (_, i) => (
+              <i
+                key={i}
+                style={{
+                  height:
+                    [6, 13, 23, 31, 17, 22, 8][i] * (1 + (s?.level || 0) * 0.5),
+                  animationDelay: i * 83 + 'ms',
+                }}
+              />
+            ))}
+          </button>
+          <div className="speech" aria-live="polite">
+            <div className="name">
+              PAUL <span>✦ Gemini</span>
+            </div>
+            <div className={s?.notice ? 'warn' : ''}>{assistantText}</div>
+            {s?.transcript && !isVoice && <small>You · {s.transcript}</small>}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (text.trim()) {
+                send('voice', { text })
+                type('')
+              }
+            }}
+          >
+            <input
+              aria-label="Ask PAUL"
+              ref={input}
+              placeholder={isVoice ? assistantText : 'Ask PAUL…'}
+              disabled={waiting || isVoice}
+              value={text}
+              onChange={(e) => type(e.target.value)}
+            />
+            <button
+              disabled={waiting}
+              type="button"
+              className="mic"
+              aria-label={
+                isVoice ? 'Cancel listening' : text ? 'Send' : 'Speak'
+              }
+              onClick={() => {
+                send('voice', text ? { text } : {})
+                type('')
+              }}
+            >
+              {isVoice ? <X /> : text ? <SendHorizontal /> : <Mic />}
+            </button>
+          </form>
+        </section>
+      </main>
+      {dialog && (
+        <div className="backdrop" onClick={() => open('')}>
+          <article
+            role="dialog"
+            aria-label="PAUL controls"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-center">
+              <h2>
+                {dialog === 'devices' ? 'Devices & settings' : 'Teaching PAUL'}
+              </h2>
+              <button
+                className="icon"
+                aria-label="Close"
+                onClick={() => open('')}
+              >
+                <X />
+              </button>
+            </div>
+            {dialog === 'devices' ? (
+              <>
+                {[
+                  ...devices,
+                  {
+                    name: 'Gemini API',
+                    status: s?.gemini,
+                    info: s?.gemini
+                      ? 'Key configured · voice and text only'
+                      : 'No key · use manual controls',
+                    icon: AudioLines,
+                  },
+                ].map((d) => (
+                  <div key={d.name} className="device">
+                    <d.icon />
+                    <div>
+                      <strong>{d.name}</strong>
+                      <small>{d.info}</small>
+                    </div>
+                    <i className={'dot ' + (d.status ? 'green' : 'off')} />
+                  </div>
+                ))}
+                <p>
+                  {simulation
+                    ? 'Simulation uses generated observations and the local policy. Run .\\demo.ps1 to use hardware.'
+                    : s?.registered
+                      ? 'Marker located. Check the pivot crosshair in Mask. Detected ' +
+                        (s.labels.join(', ') || 'none')
+                      : 'Place the printed marker beside the robot base.'}
+                </p>
+                <a
+                  className="option"
+                  href="/table-marker.pdf"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Focus />
+                  Print 80 mm marker
+                  <ChevronRight />
+                </a>
+                {!simulation && (
+                  <>
+                    {['block', 'tray'].map((target) => (
+                      <button
+                        key={target}
+                        disabled={
+                          ![
+                            'idle',
+                            'preparing',
+                            'ready',
+                            'error',
+                            'stopped',
+                            'preview',
+                          ].includes(phase)
+                        }
+                        className="option"
+                        onClick={() => {
+                          choose(target)
+                          setView('rgb')
+                          open('')
+                        }}
+                      >
+                        <MousePointer2 />
+                        Sample {target} color
+                        <ChevronRight />
+                      </button>
+                    ))}
+                    {s?.mounted &&
+                      [
+                        'idle',
+                        'preparing',
+                        'ready',
+                        'error',
+                        'stopped',
+                        'preview',
+                      ].includes(phase) && (
+                        <button
+                          className="option"
+                          onClick={() => {
+                            send('remount')
+                            open('')
+                          }}
+                        >
+                          <Glasses />
+                          Redo wearable mounting
+                          <ChevronRight />
+                        </button>
+                      )}
+                  </>
+                )}
+                <button className="option" onClick={() => send('sound')}>
+                  {s?.sound ? <Volume2 /> : <VolumeX />}
+                  {s?.sound ? 'Mute spoken guidance' : 'Enable spoken guidance'}
+                  <ChevronRight />
+                </button>
+                <button className="option" onClick={() => open('help')}>
+                  <CircleHelp />
+                  How to teach
+                  <ChevronRight />
+                </button>
+              </>
+            ) : (
+              <>
+                <p>
+                  Double-press the joystick or tap the microphone, then say
+                  “Help me train PAUL.” Wait for a pause to send the request.
+                  You can also use Start setup without Gemini.
+                </p>
+                <p>
+                  Use an orange block and a cyan tray. In hardware mode, check
+                  the mask and table marker. Clear the arm’s workspace before
+                  confirming calibration.
+                </p>
+                <p>
+                  Click once when prompted. Extend your arm straight ahead, palm
+                  down. For a new mounting, lower it when prompted and return to
+                  the first pose. After the countdown the arm aligns and
+                  follows.
+                </p>
+                <p>
+                  Move the block with the wearable. Use joystick Y to open and
+                  close the gripper. Click once to finish. The preview shows
+                  only the next predicted movement.
+                </p>
+                <p className="warn">
+                  <AlertCircle /> Hold the joystick for 0.7 seconds, press Esc
+                  or click Stop to pause. Keep hardware power cutoff within
+                  reach.
+                </p>
+                <button className="option" onClick={() => open('devices')}>
+                  <Settings2 />
+                  Devices & settings
+                  <ChevronRight />
+                </button>
+              </>
+            )}
+          </article>
+        </div>
+      )}
+    </div>
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)

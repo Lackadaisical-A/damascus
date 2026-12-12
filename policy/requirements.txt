@@ -1,0 +1,15 @@
+torch==2.2.0+cu118
+torch-geometric==2.5.0
+torch-cluster==1.6.3+pt22cu118
+torch-scatter==2.1.2+pt22cu118
+pyg-lib==0.4.0+pt22cu118
+numpy==1.26.4
+scipy==1.14.1
+open3d==0.18.0
+lightning==2.4.0
+torchmetrics==1.5.2
+diffusers==0.31.0
+huggingface-hub==0.26.2
+transformers==4.46.2
+accelerate==1.1.1
+gdown==5.2.0

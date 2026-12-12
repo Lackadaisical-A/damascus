@@ -1,0 +1,251 @@
+"""Adapter for PAUL. One serial owner, independent of voice, camera and inference."""
+
+from collections import deque
+import os
+from pathlib import Path
+import time
+import uuid
+
+from bno085_reader.joystick_calibration import load_calibration
+from robot_control.gestures import ClickGestures
+from robot_control.haptics import HapticFeedback
+from robot_control.wearable import WearableRobot, Arm, BODY
+from wearable_test.configuration import load_model, save_model
+from wearable_test.io import WearableHub, fresh_frame
+from wearable_test.model import stable_average, quaternion_angle
+
+from .camera import Camera
+from .policy import BASE, HOME, Observation
+
+CACHE = BASE / ".runtime"
+MOUNTS = CACHE / "wearable.local.json"
+
+
+class Rig:
+    def __init__(self):
+        self.ports = [
+            os.getenv(k, p)
+            for k, p in zip(
+                ("ROBOT_PORT", "WROOM_PORT", "S3_PORT"), ("COM6", "COM7", "COM8")
+            )
+        ]
+        if len(set(x.upper() for x in self.ports)) != 3:
+            raise ValueError("Robot, WROOM and S3 need separate serial ports")
+        self.camera = Camera()
+        self.hub = WearableHub(*self.ports[1:])
+        self.gestures = ClickGestures()
+        self.epoch = None
+        self.revision = 0
+        self.calibration = Path(
+            os.getenv(
+                "ARM_CALIBRATION",
+                Path.home()
+                / ".cache/huggingface/lerobot/calibration/robots/so_follower/my_so101_follower.json",
+            )
+        )
+        self.model, _ = load_model(CACHE / "settings.local.json", MOUNTS)
+        self.joy = load_calibration()
+        self.robot = WearableRobot(
+            self.ports[0],
+            self.joy,
+            arm_factory=lambda port: Arm(port, self.calibration),
+        )
+        self.robot.bind_hub(self.hub)
+        self.robot.haptics = HapticFeedback(self.hub, self.robot)
+        self.history = deque(maxlen=60)
+        self.started = False
+        self.online = self.fresh = self.centered = False
+        self.pose = HOME
+        self.preview = None
+        self.state = {}
+        self.reason = "Waiting for hardware"
+        self.frame = None
+        self.capture = None
+        self.ticket = None
+        self.reset_detected = False
+
+    def start(self):
+        self.camera.thread.start()
+        self.hub.start()
+        self.robot.haptics.start()
+
+    def connect(self):
+        if not self.calibration.exists():
+            raise ValueError(
+                "Missing LeRobot SO-101 calibration. Set ARM_CALIBRATION in .env."
+            )
+        if not self.started:
+            self.robot.start()
+            self.started = True
+        elif self.robot.snapshot()["can_reconnect"]:
+            self.robot.reconnect()
+
+    def poll(self):
+        self.frame = self.camera.current()
+        self.robot.haptics.heartbeat()
+        snap = self.hub.snapshot()
+        now = time.monotonic()
+        epoch = tuple(b["epoch"] for b in snap.values())
+        self.reset_detected = self.epoch is not None and epoch != self.epoch
+        if self.reset_detected:
+            self.model.invalidate_reference()
+            self.stop()
+        self.epoch = epoch
+        joy = snap["wroom"]["joystick"]
+        click = None
+        if joy and 0 <= now - joy["seen"] < 0.25:
+            # This input remains available before the robot is connected or calibrated.
+            click = self.gestures.update(joy["pressed"], epoch, now)
+            self.centered = not joy["pressed"] and not any(
+                self.joy.normalized(joy["x"], joy["y"]).values()
+            )
+        else:
+            self.centered = False
+            self.gestures.reset()
+            joy = None
+        self.fresh = False
+        try:
+            frame, seq = fresh_frame(snap, now)
+            self.imu_frame = frame
+            self.fresh = bool(joy and all(b["connected"] for b in snap.values()))
+            if self.fresh and self.capture is not None:
+                for key, q in frame.items():
+                    if self.last_seq.get(key) != seq[key]:
+                        self.capture[key].append(q)
+                        self.last_seq[key] = seq[key]
+        except ValueError:
+            pass
+        self.robot.submit_reference(
+            self.model,
+            snap,
+            self.fresh and self.model.calibrated and self.capture is None,
+            "Wearable not ready",
+            self.revision,
+            {},
+            now,
+        )
+        s = self.state = self.robot.snapshot()
+        self.online = s["connected"] and 0 <= time.monotonic() - s["seen"] < 0.25
+        self.reason = (
+            s["message"] if self.started else "Arm connection starts during setup"
+        )
+        self.preview = None
+        if self.online:
+            lo, hi = self.grip_bounds
+            pct = 100 * (s["positions"]["gripper"] - lo) / (hi - lo)
+            self.pose = [s["matching"][key]["actual_deg"] for key in BODY] + [
+                max(0, min(pct, 100))
+            ]
+            if s["can_enable"] and all(
+                s["matching"][key]["preview_deg"] is not None for key in BODY
+            ):
+                self.preview = [s["matching"][key]["preview_deg"] for key in BODY] + [
+                    50
+                ]
+            if not self.history or self.history[-1][0] != s["sample_time"]:
+                self.history.append(
+                    (
+                        s["sample_time"],
+                        self.pose,
+                        pct >= 36 and not s["grasp"]["holding"],
+                    )
+                )
+        return click
+
+    @property
+    def grip_bounds(self):
+        if not hasattr(self, "_bounds"):
+            import json
+
+            c = json.loads(self.calibration.read_text())["gripper"]
+            self._bounds = (c["range_min"], c["range_max"])
+        return self._bounds
+
+    def missing(self):
+        gaps = []
+        if not self.online:
+            gaps.append(f"SO-101 on {self.ports[0]}")
+        if not self.fresh:
+            gaps.append(f"wearable on {self.ports[1]} and {self.ports[2]}")
+        if self.frame is None:
+            gaps.append("Gemini 2 camera")
+        elif not self.frame.calibrated:
+            gaps.append("80 mm table marker")
+        elif self.frame.cloud is None:
+            gaps.append("block and tray colors")
+        return gaps
+
+    def begin_capture(self):
+        self.capture = {n: [] for n in ("wroom", "s3_imu1", "s3_imu2")}
+        self.last_seq = {}
+
+    def at_reference(self):
+        return (
+            self.fresh
+            and self.centered
+            and self.model.calibrated
+            and all(
+                quaternion_angle(self.imu_frame[k], q) < 15
+                for k, q in self.model.reference.items()
+            )
+        )
+
+    def complete(self, stage):
+        avg = {k: stable_average(samples) for k, samples in self.capture.items()}
+        self.capture = None
+        if stage == "b":
+            self.model.calibrate(self.a, avg)
+        elif stage == "recenter":
+            self.model.recenter(avg)
+        elif all(a != "Auto" for a in self.model.settings["axes"].values()):
+            self.model.calibrate(avg)
+        else:
+            self.a = avg
+            return False
+        self.revision += 1
+        save_model(self.model, MOUNTS)
+        return True
+
+    def align(self):
+        if (
+            self.missing()
+            or not self.centered
+            or not self.preview
+            or not self.model.calibrated
+        ):
+            raise ValueError(
+                "Recheck setup, release the button and center the joystick."
+            )
+        self.ticket = uuid.uuid4().hex
+        self.robot.request("enable_arm", self.ticket)
+
+    def aligned(self):
+        answer = self.state["enable_request"]
+        if not answer or answer["id"] != self.ticket:
+            return False
+        if not answer["ok"]:
+            raise ValueError(answer["detail"])
+        if not self.state["enabled"] or not self.state["claw_enabled"]:
+            raise ValueError(self.reason)
+        return not self.state["aligning"]
+
+    def observe(self):
+        if not self.history or self.frame is None or self.frame.cloud is None:
+            return None
+        f = self.frame
+        stamp, pose, opened = min(self.history, key=lambda x: abs(x[0] - f.stamp))
+        if abs(stamp - f.stamp) > 0.075:
+            return None
+        return Observation(pose, f.cloud, opened, f.stamp)
+
+    def stop(self):
+        self.capture = None
+        self.ticket = None
+        self.robot.pause("Operator hold")
+        self.history.clear()
+
+    def close(self):
+        self.stop()
+        self.robot.close()
+        self.hub.close()
+        self.camera.close()

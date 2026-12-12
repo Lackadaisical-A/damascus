@@ -1,0 +1,43 @@
+[CmdletBinding()]
+param([switch]$Simulate,[switch]$NoBrowser,[switch]$Quiet,[int]$Port=0,
+      [string]$RobotPort,[string]$WroomPort,[string]$S3Port)
+$ErrorActionPreference="Stop"
+Push-Location $PSScriptRoot
+try {
+    if (!$Port) { $Port=if($Simulate){8767}else{8765} }
+    if (!(Test-Path .venv\Scripts\python.exe) -or !(Test-Path frontend\dist\index.html)) { & .\setup.ps1 }
+    if ($RobotPort) { $env:ROBOT_PORT=$RobotPort }
+    if ($WroomPort) { $env:WROOM_PORT=$WroomPort }
+    if ($S3Port) { $env:S3_PORT=$S3Port }
+    $url="http://127.0.0.1:$Port"
+    $mode=if($Simulate){"simulation"}else{"hardware"}
+    $serverArgs=@("-m","damascus.server","--port",$Port)
+    if ($Simulate) { $serverArgs+="--simulate" }
+    if ($Quiet) { $serverArgs+="--quiet" }
+    $existing=$null
+    try { $existing=Invoke-RestMethod -Uri "$url/api/status" -TimeoutSec 1 } catch {}
+    if ($existing) {
+        if ($existing.mode -ne $mode) { throw "Port $Port is already in use." }
+        Write-Host "Already running at $url"
+        if (!$NoBrowser) { Start-Process $url }
+        return
+    }
+    Write-Host "PAUL $mode  $url"
+    if (!$NoBrowser) {
+        $open=Start-Job -ArgumentList $url,$mode -ScriptBlock {
+            param($url,$mode)
+            foreach($i in 1..75) {
+                try {
+                    $reply=Invoke-RestMethod -Uri "$url/api/status" -TimeoutSec 1
+                    if ($reply.mode -eq $mode) {Start-Process $url; return}
+                } catch {}
+                Start-Sleep -Milliseconds 250
+            }
+        }
+    }
+    & .\.venv\Scripts\python.exe @serverArgs
+    if ($LASTEXITCODE) {throw "Damascus server stopped with exit code $LASTEXITCODE"}
+} finally {
+    if ($open) {Remove-Job -Job $open -Force}
+    Pop-Location
+}

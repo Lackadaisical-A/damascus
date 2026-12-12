@@ -1,0 +1,183 @@
+"""Loopback-only HTTP/WebSocket bridge for the local PAUL console."""
+
+import argparse
+import asyncio
+from contextlib import asynccontextmanager, suppress
+import logging
+import os
+import time
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Response, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+import uvicorn
+
+from .camera import marker_svg
+from .policy import BASE, Policy
+from .rig import Rig
+from .session import Session, MOTION
+from .voice import Speaker
+
+
+def app_for(simulate=False):
+    @asynccontextmanager
+    async def lifespan(app):
+        (BASE / ".runtime").mkdir(exist_ok=True)
+        policy = Policy()
+        rig = None if simulate else Rig()
+        session = Session(rig, policy, Speaker())
+        app.state.session = session
+        policy.start()
+        if rig:
+            rig.start()
+
+        async def update():
+            while True:
+                try:
+                    session.tick(time.monotonic())
+                except Exception as exc:
+                    logging.exception("Session held")
+                    session.stop(str(exc), True)
+                    await asyncio.sleep(0.2)
+                await asyncio.sleep(0.016)
+
+        task = asyncio.create_task(update())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+            session.close()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+
+    @app.middleware("http")
+    async def local_only(request, call_next):
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/api/status")
+    async def status():
+        s = app.state.session
+        return {
+            "mode": "simulation" if s.sim else "hardware",
+            "phase": s.phase,
+            "policy": s.policy.ready,
+        }
+
+    @app.get("/api/marker.svg")
+    async def marker():
+        return Response(marker_svg(), media_type="image/svg+xml")
+
+    @app.get("/table-marker.pdf")
+    async def placement_sheet():
+        return FileResponse(
+            BASE / "output/pdf/PAUL-table-marker.pdf", media_type="application/pdf"
+        )
+
+    @app.get("/api/view/{mode}")
+    async def view(mode: str):
+        rig = app.state.session.rig
+        if not rig or mode not in ("rgb", "depth", "mask"):
+            raise HTTPException(404)
+
+        async def frames():
+            last = None
+            while True:
+                f = rig.camera.current()
+                if f and f.stamp != last:
+                    last = f.stamp
+                    yield (
+                        b"--paul\r\nContent-Type: image/jpeg\r\n\r\n"
+                        + f.images[mode]
+                        + b"\r\n"
+                    )
+                await asyncio.sleep(0.04)
+
+        return StreamingResponse(
+            frames(),
+            media_type="multipart/x-mixed-replace; boundary=paul",
+            headers={
+                "Cache-Control": "no-store",
+                "Cross-Origin-Resource-Policy": "same-origin",
+            },
+        )
+
+    @app.websocket("/ws")
+    async def control(sock: WebSocket):
+        if sock.headers.get("origin") != "http://" + sock.headers.get("host", ""):
+            await sock.close(code=1008)
+            return
+        await sock.accept()
+        s = app.state.session
+
+        async def publish():
+            while True:
+                await sock.send_json(s.view())
+                await asyncio.sleep(0.075)
+
+        sender = asyncio.create_task(publish())
+        try:
+            while True:
+                msg = await sock.receive_json()
+                if not isinstance(msg, dict):
+                    continue
+                action = msg.get("action")
+                if action == "heartbeat":
+                    s.last_heartbeat = time.monotonic()
+                elif action == "stop":
+                    s.command("stop")
+                elif msg.get("revision") == s.revision and action in (
+                    "voice",
+                    "confirm",
+                    "prepare",
+                    "remount",
+                    "finish",
+                    "preview",
+                    "live",
+                    "sound",
+                    "pick",
+                ):
+                    s.command(
+                        action,
+                        **{
+                            k: v
+                            for k, v in msg.items()
+                            if k in ("text", "target", "x", "y")
+                        },
+                    )
+        except (WebSocketDisconnect, ValueError):
+            pass
+        finally:
+            sender.cancel()
+            if s.phase in MOTION or s.voice_state:
+                s.stop("Console disconnected. Start setup again.")
+
+    app.mount("/", StaticFiles(directory=BASE / "frontend/dist", html=True))
+    return app
+
+
+if __name__ == "__main__":
+    load_dotenv(BASE / ".env")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--simulate", action="store_true")
+    ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--port", type=int, default=8765)
+    args = ap.parse_args()
+    if args.quiet:
+        os.environ["PAUL_SPEECH"] = "0"
+    uvicorn.run(
+        app_for(args.simulate),
+        host="127.0.0.1",
+        port=args.port,
+        ws_max_size=4096,
+        access_log=False,
+        ws="websockets-sansio",
+    )
