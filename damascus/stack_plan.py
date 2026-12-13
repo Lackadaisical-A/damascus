@@ -28,7 +28,7 @@ from .stack_vision import (
 from .transfer_plan import clearance, decode, hull
 from .workspace import PIVOT_X
 
-OPEN = 12.0
+OPEN = 18.0
 CLOSED = 1.65  # approximately 5 mm at the tapered pad tips
 CRUISE = 0.128
 THREAD = 0.074  # Only the rounded 2 mm of the taper enters before release.
@@ -48,11 +48,29 @@ class StackLayout:
     @property
     def grip_z(self):
         # The pad origin is above the last 6 mm of the fixed finger.
-        return 0.013 if self.raised else 0.0203
+        return 0.013 if self.raised else 0.0209
 
     @property
     def inside(self):
         return 0.01315 if self.raised else 0.01375
+
+    @property
+    def slide(self):
+        # The TCP is on the *face* of the fixed finger, not its center.
+        # Half the thickness of the STL at the insertion depth goes into
+        # the bore on each side of center. The loose ring then slides inward.
+        return self.inside - (0.0045 if self.raised else 0.00325)
+
+    @property
+    def pinch(self):
+        return CLOSED if self.raised else 1.4
+
+    @property
+    def grasped(self):
+        radial = np.subtract(self.ring[:2], [PIVOT_X, 0])
+        return (
+            np.array(self.ring) - np.r_[self.slide * radial / np.linalg.norm(radial), 0]
+        )
 
     @classmethod
     def example(cls, floor, rise=0):
@@ -131,22 +149,23 @@ def moves(layout, initial):
     ring, peg, floor = layout.ring, layout.peg, layout.floor
     high = floor + CRUISE
     mid = (high + ring[2]) / 2
-    # Insert the fixed pad in the hole before moving radially out to the
-    # inner lip. Do not translate while the outer finger closes.
-    hover = aligned(layout, ring, high, initial[5], 0.006)
-    grip = aligned(layout, ring, ring[2], OPEN)
-    thread = aligned(layout, peg, floor + THREAD, CLOSED)
+    # Center the solid tip in the bore. Finish correcting the approach in
+    # free space. No lateral sweep inside the ring or arm motion on closure.
+    seated = layout.grasped
+    hover = aligned(layout, seated, high, initial[5])
+    grip = aligned(layout, seated, ring[2], OPEN)
+    thread = aligned(layout, peg, floor + THREAD, layout.pinch)
     return [
         ("Approach", hover),
         ("Set opening", [*hover[:5], OPEN]),
-        ("Lower", aligned(layout, ring, mid, OPEN, 0.006)),
-        ("Straddle", aligned(layout, ring, ring[2], OPEN, 0.006)),
-        ("Align", grip),
-        ("Grip", [*grip[:5], CLOSED]),
-        ("Lift", aligned(layout, ring, mid, CLOSED)),
-        ("Clear post", aligned(layout, ring, high, CLOSED)),
-        ("Over peg", aligned(layout, peg, high, CLOSED)),
-        ("Above tip", aligned(layout, peg, floor + 0.090, CLOSED)),
+        ("Lower", aligned(layout, seated, mid, OPEN)),
+        ("Center", aligned(layout, seated, ring[2] + 0.021, OPEN)),
+        ("Straddle", grip),
+        ("Grip", [*grip[:5], layout.pinch]),
+        ("Lift", aligned(layout, seated, mid, layout.pinch)),
+        ("Clear post", aligned(layout, seated, high, layout.pinch)),
+        ("Over peg", aligned(layout, peg, high, layout.pinch)),
+        ("Above tip", aligned(layout, peg, floor + 0.090, layout.pinch)),
         ("Thread", thread),
         ("Release", [*thread[:5], OPEN]),
         ("Withdraw", aligned(layout, peg, high, OPEN)),
@@ -165,7 +184,9 @@ def check_obstacles(pose, layout, *, low=False):
     at_lip = (
         low
         and not layout.raised
-        and np.linalg.norm(center_of_grip(pose, layout)[:2] - ring[:2]) < 0.012
+        and np.linalg.norm(center_of_grip(pose, layout)[:2] - layout.grasped[:2])
+        < 0.012
+        and tcp[2, 2] < -0.995
     )
     if gap < (0.012 if at_lip else 0.018):
         raise ValueError("Raise the empty arm above the fixtures before checking.")
@@ -185,6 +206,29 @@ def check_obstacles(pose, layout, *, low=False):
     if np.any(at_peg & (above < TOP + 0.003)):
         raise ValueError("A jaw would touch the peg.")
     return gap
+
+
+def predicted_ring(layout, opening):
+    """Approximate the free slide for display. Never certify a lift with this."""
+    # The swept jaw mesh first touches the outer lip at these openings.
+    touch = 8.0 if layout.raised else 8.9
+    fraction = np.clip((touch - opening) / (touch - layout.pinch), 0.0, 1.0)
+    return np.array(layout.ring) + fraction * (layout.grasped - layout.ring)
+
+
+@dataclass(frozen=True)
+class StackGuard:
+    layout: StackLayout
+    encoder: object
+    bounds: tuple
+
+    def __call__(self, label, raw):
+        """Check adjusted motor targets against the same fitted arm and fixtures."""
+        pose = decode(raw, self.encoder, self.bounds)
+        q = np.deg2rad(pose[:5])
+        if np.any(q < BOUNDS[0]) or np.any(q > BOUNDS[1]):
+            raise ValueError(f"{label} adjustment would exceed the joint range.")
+        check_obstacles(pose, self.layout, low=label not in ("Approach", "Set opening"))
 
 
 def plan_stack(layout, start, encoder, bounds):
@@ -217,12 +261,18 @@ def plan_stack(layout, start, encoder, bounds):
             minimum = min(minimum, gap)
             final = i == len(segment) - 1
             if (
-                label in ("Lower", "Straddle", "Align")
+                label in ("Lower", "Center", "Straddle")
                 and gap < layout.ring[2] - layout.floor + RING_HEIGHT + 0.003
             ) and min(rim_distances(pose, ring)) < -0.50:
                 raise ValueError(
                     "The entry would catch the ring. Move it toward its guide."
                 )
+            if label == "Grip":
+                ring = predicted_ring(layout, pose[5])
+                if min(rim_distances(pose, ring)) < -1:
+                    raise ValueError(
+                        "The moving finger would snag the rim before closing."
+                    )
             if label == "Grip" and final:
                 contacts = rim_distances(pose, ring)
                 if max(abs(contacts)) > 0.75:
@@ -266,7 +316,9 @@ def plan_stack(layout, start, encoder, bounds):
                 {**frames[-1], "time": time, "ring": ring.tolist(), "label": "Settle"}
             )
         previous = q
-    route = Route(origin, tuple(goals), limits)
+    route = Route(
+        origin, tuple(goals), limits, guard=StackGuard(layout, encoder, bounds)
+    )
     route.validate(origin, limits)
     return route, {
         "start": list(start),
@@ -275,5 +327,6 @@ def plan_stack(layout, start, encoder, bounds):
         "ring": list(layout.ring),
         "peg": list(layout.peg),
         "reason": "stack",
+        "slideMm": round(layout.slide * 1000, 1),
         "clearanceMm": int(minimum * 1000),
     }

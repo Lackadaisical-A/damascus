@@ -1134,6 +1134,11 @@ class WearableRobot:
                 else None,
                 scan_index=self.scan.index if self.scan is not None else None,
                 scan_settled=bool(self.scan and self.scan.settled),
+                scan_correcting=bool(getattr(self.scan, "trimming", False)),
+                scan_trim=(
+                    {n: round(v, 2) for n, v in self.scan.trim.items()}
+                    if isinstance(self.scan, TransferDrive) and self.scan.route.guard else None
+                ),
                 scan_closing=bool(
                     self.scan and self.scan.grip and not self.scan.grip.ready
                 ),

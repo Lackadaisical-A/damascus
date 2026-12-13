@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from damascus.camera import Camera, Frame
+from damascus.policy import tool
 from damascus.stack_plan import (
     StackLayout,
     aligned,
@@ -17,9 +18,11 @@ from damascus.stack_plan import (
     rim_distances,
 )
 from damascus.stack_run import StackTransfer, carried, verify_waypoint
-from damascus.stack_vision import TOP, circle, measure_stack, project, shape
+from damascus.stack_vision import TOP, circle, measure_stack, outlines, project, shape
 from damascus.targets import Targets
-from robot_control.joints import JOINTS
+from robot_control.joints import BODY, JOINTS
+from robot_control.transfer import TransferDrive
+from robot_control.wearable import load_config
 from tests.test_rim_track import PROJECTION, K, T
 from tests.test_transfer import station
 
@@ -67,6 +70,20 @@ def test_dark_ring_uses_hole_and_light_support_and_real_post_height():
             assert measure_stack(rgb, d, K, T, layout.floor, 0.03, rgb.copy())["issues"]
 
 
+def test_shadow_connected_to_ring_requires_a_real_hole():
+    layout = StackLayout.example(-0.181)
+    for hole in (True, False):
+        rgb, d = picture(layout, hole=hole)
+        u, v = np.rint(project(np.array(layout.ring) + [0, 0, 0.009], K, T)).astype(int)
+        cv2.rectangle(rgb, (u - 6, v - 65), (u + 6, v - 11), (65, 65, 65), -1)
+        gray = cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY)
+        assert not outlines(rgb, gray, d, K, T, layout.floor, 0, 112)[0]
+        measured = measure_stack(rgb, d, K, T, layout.floor, 0, rgb.copy())
+        assert ("ring" in measured) == hole
+        if hole:
+            np.testing.assert_allclose(measured["ring"], layout.ring, atol=0.002)
+
+
 def test_stack_never_generates_an_instant_policy_measurement():
     camera = Camera()
     layout = StackLayout.example(-0.181)
@@ -97,12 +114,20 @@ def test_quantized_route_pinches_one_wall_and_threads_before_release(rise):
         route.validate(route.origin, route.limits)
         frames = {f["label"]: f for f in preview["frames"]}
         grip = frames["Grip"]["pose"]
-        assert min(rim_distances(frames["Straddle"]["pose"], layout.ring)) > 1
-        assert max(abs(rim_distances(grip, layout.ring))) < 0.75
-        assert frames["Align"]["pose"][:5] == grip[:5]
+        entry = frames["Straddle"]["pose"]
+        assert min(rim_distances(entry, layout.ring)) > 5
+        assert max(abs(rim_distances(grip, layout.grasped))) < 0.75
+        assert entry[:5] == grip[:5]
+        assert frames["Straddle"]["ring"] == list(layout.ring)
+        assert preview["slideMm"] == pytest.approx(8.65 if rise else 10.5, abs=0.06)
+        tcp = tool(entry)
+        tip = tcp[:3, 3] + tcp[:3, 0] * (layout.inside - layout.slide)
+        np.testing.assert_allclose(tip[:2], layout.ring[:2], atol=0.0006)
         np.testing.assert_allclose(
-            center_of_grip(grip, layout), layout.ring, atol=0.0006
+            center_of_grip(grip, layout), layout.grasped, atol=0.0006
         )
+        verify_waypoint("Straddle", SimpleNamespace(stack={}), entry, layout)
+        verify_waypoint("Grip", SimpleNamespace(stack={}), grip, layout)
         assert frames["Thread"]["holding"] and not frames["Release"]["holding"]
         assert frames["Thread"]["ring"][2] < layout.floor + TOP
         np.testing.assert_allclose(
@@ -125,6 +150,9 @@ def test_lift_verification_requires_measured_surfaces():
         images=SimpleNamespace(depth=d),
         projection=PROJECTION,
     )
+    with pytest.raises(ValueError, match="still at pickup"):
+        verify_waypoint("Lift", frame, pose, layout)
+    frame.stack["ring"] = layout.grasped
     with pytest.raises(ValueError, match="still at pickup"):
         verify_waypoint("Lift", frame, pose, layout)
     del frame.stack["ring"]
@@ -208,6 +236,58 @@ def test_merged_ring_and_peg_still_need_the_disk_and_real_post():
     assert "peg" not in inspect(overlap_at(0, post=False))
     rgb, d = overlap_at(0)
     assert "peg" not in inspect((rgb * 0, d))
+
+
+def test_stack_corrects_steady_error_and_stops_on_a_blocked_shoulder():
+    s, _ = station()
+    try:
+        rig = s.rig
+        layout = StackLayout.example(s.workspace.z)
+        start = aligned(layout, layout.ring, layout.floor + 0.158, 38)
+        route, _ = plan_stack(layout, start, rig.encoder, rig.grip_bounds)
+    finally:
+        s.close()
+
+    def approach(jammed=False, load=90):
+        pos = dict(zip(JOINTS, route.origin, strict=True))
+        torque = dict.fromkeys(JOINTS, 1)
+        loads = dict.fromkeys(JOINTS, 0)
+        loads["shoulder_lift"] = load
+        drive = TransferDrive(
+            SimpleNamespace(route=route, ticket="a"),
+            pos,
+            route.limits,
+            load_config(),
+            0,
+        )
+        assert not any(drive.trim.values())
+        goal = route.goals[0][1]
+        for i in range(1, 900):
+            raw = drive.step(0, pos, loads, torque, 0.01, i / 100)
+            assert drive.grip_command is None
+            for n, bias in zip(BODY, (-6, 55, -5, 3, 3), strict=True):
+                pos[n] = round(raw[n] + bias * min(1, i / 45))
+            if jammed and drive.progress >= 1:
+                pos["shoulder_lift"] = goal[1] + 40
+            if drive.settled:
+                np.testing.assert_allclose(list(pos.values()), goal, atol=1)
+                assert -60 < drive.trim["shoulder_lift"] < -50
+                # Only the outer finger can change during an opening stroke.
+                before = drive.trim.copy()
+                for j in range(1, 200):
+                    drive.step(1, pos, loads, torque, 0.01, (i + j) / 100)
+                    pos["gripper"] = round(drive.grip_command)
+                    assert drive.trim == before
+                    if drive.settled:
+                        return
+                pytest.fail("Opening never settled")
+        pytest.fail("Approach never settled")
+
+    approach()
+    with pytest.raises(ValueError, match="shoulder_lift not responding"):
+        approach(jammed=True)
+    with pytest.raises(ValueError, match="shoulder_lift loaded"):
+        approach(load=410)
 
 
 def test_vertical_stack_worker_completes_all_stops_on_fake_encoders():

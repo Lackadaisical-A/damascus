@@ -9,6 +9,7 @@ type Props = {
   online: boolean
   gap?: number
   feedback: boolean
+  stack?: boolean
   width?: number
   send: (action: string, data?: object) => void
 }
@@ -21,6 +22,7 @@ export default function TransferRun({
   send,
   gap,
   feedback,
+  stack,
   width,
 }: Props) {
   const [clear, confirm] = useState(false)
@@ -87,6 +89,7 @@ export default function TransferRun({
           onChange={(e) => confirm(e.target.checked)}
         />
         Empty jaws, rail secured, everyone clear. I’m at the power switch.
+        {stack && ' Allow small position corrections from joint readings while held.'}
         {feedback && ' Allow live adjustments and one retry while held.'}
       </label>
       <button
@@ -124,7 +127,7 @@ export default function TransferRun({
             ? 'Check real path again'
             : 'Hold to run on SO-101'}
       </button>
-      {!active && (s.notice || stale) && (
+      {!active && ((s.notice && !(stack && s.arm && s.notice.startsWith('Connecting to the SO-101'))) || stale) && (
         <span role="status">
           {s.notice ||
             (s.revision !== revision

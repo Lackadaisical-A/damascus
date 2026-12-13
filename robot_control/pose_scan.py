@@ -203,6 +203,9 @@ class ScanDrive:
         self.last_progress = now
         self.best_gap = math.inf
 
+    def commanded(self, name):
+        return self.previous[name]
+
     def step(self, index, positions, loads, torque, dt, now):
         if not 0 < dt <= 0.1:
             raise ValueError("Calibration motor feedback stalled.")
@@ -220,7 +223,7 @@ class ScanDrive:
             if torque[n] != 1 or not lo <= positions[n] <= hi:
                 raise ValueError(f"Lost torque or out of bounds on {n}.")
             lead = 6.0 if n in ("shoulder_lift", "elbow_flex") else 4.5
-            lag = (self.previous[n] - positions[n]) / TICKS_PER_DEGREE
+            lag = (self.commanded(n) - positions[n]) / TICKS_PER_DEGREE
             if abs(lag) > lead + 1 or (self.settled and abs(lag) > lead):
                 raise ValueError(
                     f"{label} tracking error on {n}: {abs(lag):.1f}° behind command, load {abs(loads[n]):g}."

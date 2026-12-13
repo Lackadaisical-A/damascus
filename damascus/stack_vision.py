@@ -152,7 +152,28 @@ def find_pair(image, depth, k, transform, floor, rise):
     Reject multiple candidates instead of guessing which roll is intended.
     """
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    binary = cv2.inRange(gray, 0, 112)
+    ring, stand = outlines(image, gray, depth, k, transform, floor, rise, 112)
+    if ring:
+        return ring, stand
+    # A dark shadow can join the black ring to the wrist silhouette. Split
+    # them at darker levels. Require the bore, CAD size and the same center
+    # at two contrasts. A shadow alone or the prior is never an observation.
+    matches = []
+    for threshold in (44, 37, 55):
+        found, _ = outlines(image, gray, depth, k, transform, floor, rise, threshold)
+        if len(found) > 1:
+            return found, stand
+        if found:
+            if matches and np.linalg.norm(found[0][0] - matches[0][0]) > 0.002:
+                return [matches[0], found[0]], stand
+            matches.extend(found)
+            if len(matches) == 2:
+                return [max(matches, key=lambda c: c[1])], stand
+    return [], stand
+
+
+def outlines(image, gray, depth, k, transform, floor, rise, threshold):
+    binary = cv2.inRange(gray, 0, threshold)
     contours, hierarchy = cv2.findContours(
         binary, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE
     )
@@ -170,6 +191,8 @@ def find_pair(image, depth, k, transform, floor, rise):
         for kind, (radius, base, mid) in enumerate(
             ((RING_RADIUS, floor + rise, 0.009), (BASE_RADIUS, floor, 0.003))
         ):
+            if kind == 1 and threshold != 112:
+                break
             try:
                 center = plane(ellipse, k, transform, base + mid)
             except ValueError:

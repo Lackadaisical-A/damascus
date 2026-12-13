@@ -16,7 +16,7 @@ import TransferRun from './TransferRun'
 import { usePlayer } from './usePreview'
 import './stack.css'
 
-type Route = Preview & { revision: number; example: boolean }
+type Route = Preview & { revision: number; example: boolean; slideMm: number }
 type Props = {
   s: Snapshot
   online: boolean
@@ -42,6 +42,7 @@ export default function StackPanel({ s, online, send }: Props) {
   const locked = !online || !s.changeable || busy || running
   const stale = preview && !running && preview.revision !== s.revision
   const changeHeight = Number(height) !== view.riseMm
+  const reviewed = !!preview?.transferId && !changeHeight && !stale
   useEffect(() => () => request.current?.abort(), [])
   async function check(example: boolean) {
     if (locked) return
@@ -186,11 +187,14 @@ export default function StackPanel({ s, online, send }: Props) {
       <section className="panel stackRun">
         <div>
           <h2>
-            <Crosshair /> Vertical rim pinch
+            <Crosshair /> Center the fixed tip
           </h2>
           <p>
-            Fixed pad inside · moving pad outside. Lower onto the tapered tip,
-            open and withdraw.
+            The fixed tip enters the hole. Only the outer finger closes.
+            {preview
+              ? ` Leave ${preview.slideMm} mm for the ring to slide toward the arm.`
+              : ' Leave room for the ring to slide toward the arm.'}
+            {' '}Studio checks the lift before crossing to the peg.
           </p>
           <div className="stackHeight">
             <label>
@@ -272,7 +276,7 @@ export default function StackPanel({ s, online, send }: Props) {
               cannot move the arm.
             </p>
           )}
-          {preview?.transferId && !changeHeight && (
+          {reviewed && preview?.transferId && (
             <div className="realPath">
               <TransferRun
                 key={preview.transferId}
@@ -281,25 +285,23 @@ export default function StackPanel({ s, online, send }: Props) {
                 revision={preview.revision}
                 send={send}
                 token={preview.transferId}
+                stack
                 feedback={false}
                 gap={preview.clearanceMm}
               />
             </div>
           )}
-          {!running &&
-            (error ||
-              notice ||
-              stale ||
-              ['stopped', 'error'].includes(s.phase)) && (
+          {!running && !reviewed &&
+            (error || notice || stale ||
+              (!preview && !busy && ['stopped', 'error'].includes(s.phase))) && (
               <p className="stackWarn" role="status">
                 {error || notice || s.message}
               </p>
             )}
-          {!running && !preview?.transferId && (
+          {!running && !reviewed && (
             <p>
-              Use one dark ring and stand on a light surface. Center them on the
-              gold and mint guides. Start with empty jaws at least 100 mm above
-              the table.
+              Center the ring on gold and the stand on mint. Keep the paper
+              marker visible. Start with empty jaws at least 100 mm above the table.
             </p>
           )}
         </div>

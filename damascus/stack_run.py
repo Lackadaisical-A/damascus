@@ -107,21 +107,36 @@ def verify_waypoint(label, frame, pose, layout):
         or np.linalg.norm(np.subtract(view["ring"], layout.ring)) > 0.003
     ):
         raise ValueError("Ring moved or hidden before descent. Holding.")
-    if label in ("Straddle", "Align", "Grip"):
-        if abs(center[2] - layout.ring[2]) > 0.0025:
+    if label in ("Center", "Straddle", "Grip"):
+        expected_z = layout.ring[2] + (0.021 if label == "Center" else 0)
+        if abs(center[2] - expected_z) > 0.0025:
             raise ValueError("The measured rim height is off. Holding.")
-        inside, outside = rim_distances(pose, np.asarray(layout.ring))
+        if (
+            np.linalg.norm(center[:2] - layout.grasped[:2]) > 0.0035
+            or tool(pose)[2, 2] > -0.998
+        ):
+            raise ValueError("Fixed tip missed the center. Holding.")
+        if label == "Center":
+            return
+        # The full wall must fit outside the open finger on entry. After
+        # closure check fit at the new location. Depth must still prove lift.
+        where = layout.grasped if label == "Grip" else np.asarray(layout.ring)
+        inside, outside = rim_distances(pose, where)
         if (
             min(inside, outside) < -1.25
             or (label == "Straddle" and min(inside, outside) < 1)
-            or (label != "Straddle" and abs(inside) > 1.5)
+            or (label == "Grip" and abs(inside) > 1.5)
             or (label == "Grip" and abs(outside) > 1.8)
         ):
             raise ValueError("The measured pads missed the rim. Holding.")
     if label in ("Lift", "Clear post", "Over peg", "Above tip", "Thread"):
         if (
             "ring" in view
-            and np.linalg.norm(np.subtract(view["ring"], layout.ring)) < 0.008
+            and min(
+                np.linalg.norm(np.subtract(view["ring"], p))
+                for p in (layout.ring, layout.grasped)
+            )
+            < 0.008
         ):
             raise ValueError("The ring is still at pickup. Holding.")
         if not carried(frame, pose, layout):
@@ -166,9 +181,24 @@ class StackTransfer(Transfer):
         rig = session.rig
         if abs(index - self.index) > 1 or index > self.index:
             raise ValueError("Unexpected stack waypoint.")
+        correcting = state.get("scan_correcting", False)
+        action = " · Correcting position" if correcting else ""
         session.message = (
-            f"{index + 1}/{len(self.route.goals)} · {label} · Release to hold"
+            f"{index + 1}/{len(self.route.goals)} · {label}{action} · Release to hold"
         )
+        target = self.decode(self.route.goals[index][1])
+        offset = (tool(rig.pose)[:3, 3] - tool(target)[:3, 3]) * 1000
+        self.diagnostic = {
+            "step": label,
+            "goal": target,
+            "pose": list(rig.pose),
+            "shiftMm": round(self.layout.slide * 1000, 2),
+            "ring": list(self.layout.ring),
+            "peg": list(self.layout.peg),
+            "errorMm": np.round(offset, 2).tolist(),
+            "correctionTicks": state.get("scan_trim"),
+            "correcting": correcting,
+        }
         check_obstacles(rig.pose, self.layout, low=True)
         if index == self.index and state["scan_settled"]:
             if self.since is None:
@@ -176,20 +206,26 @@ class StackTransfer(Transfer):
                 self.frame_seen = frame.stamp
                 self.reason = "Waiting for fresh depth. Holding."
             if session.now - self.since > 3:
-                raise ValueError(self.reason)
+                raise ValueError(f"{label} · {self.reason}")
             if frame.stamp > self.frame_seen and frame.lock_data and stationary(rig):
                 self.frame_seen = frame.stamp
                 stamp, pose, _ = min(
                     rig.history, key=lambda row: abs(row[0] - frame.stamp)
                 )
-                target = self.decode(self.route.goals[index][1])
+                lag = abs(stamp - frame.stamp)
+                gap = float(np.linalg.norm(tool(pose)[:3, 3] - tool(target)[:3, 3]))
+                self.diagnostic.update(
+                    lagMs=round(lag * 1000), gapMm=round(gap * 1000, 2)
+                )
                 try:
-                    if (
-                        abs(stamp - frame.stamp) > 0.075
-                        or np.linalg.norm(tool(pose)[:3, 3] - tool(target)[:3, 3])
-                        > 0.008
-                    ):
-                        raise ValueError("The arm missed its waypoint. Holding.")
+                    if lag > 0.075:
+                        raise ValueError(
+                            f"Camera and joints {lag * 1000:.0f} ms apart. Holding."
+                        )
+                    if gap > 0.008:
+                        raise ValueError(
+                            f"Tip {gap * 1000:.1f} mm off target after correction. Holding."
+                        )
                     verify_waypoint(label, frame, pose, self.layout)
                     self.readings.append(frame.stamp)
                 except ValueError as exc:
