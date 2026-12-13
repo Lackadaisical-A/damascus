@@ -56,6 +56,16 @@ def ranges(s):
         capture(s, pose)
 
 
+def recenter(s):
+    s.command("ranges")
+    assert s.phase == "range_ready" and s.capture_stage == "recenter"
+    assert not s.authorized and s.ranges_only
+    advance(s, 8)
+    assert s.phase == "range_ready" and s.rig.capture is None
+    s.command("click")
+    capture(s, "A")
+
+
 def lift_frame(hub, degrees):
     rotation = axis_q(1, -math.radians(degrees))
     return {
@@ -101,8 +111,7 @@ def test_comfortable_lift_round_trip_and_control(station, lift):
 
 def test_four_stages_accept_forward_pose_for_optional_lift(station):
     s = station
-    s.command("ranges")
-    capture(s, "A")
+    recenter(s)
     for pose in "CAEF":
         s.command("click")
         capture(s, pose)
@@ -110,13 +119,65 @@ def test_four_stages_accept_forward_pose_for_optional_lift(station):
     assert s.rig.ranges_saved and s.rig.range_angles == [125, 0, 40, 30]
 
 
+def test_shoulder_accepts_bent_elbow_and_moving_hand(station):
+    s = station
+    recenter(s)
+    s.command("click")
+    capture(s, "C")
+    r = s.rig
+    # A 125 degree elbow bend previously blocked a completely level shoulder.
+    r.model.capture_motion_range("D", r.hub.frame("C"))
+    assert r.model.motion_ranges["shoulder_max_deg"] == 0
+    # The upper arm stays at 12 degrees while the hand and forearm move.
+    upper = lift_frame(r.hub, 12)["s3_imu1"]
+    s.command("click")
+    advance(s, 0.51)
+    r.capture = {
+        key: [upper] * 35
+        if key == "s3_imu1"
+        else [r.hub.frame(pose)[key] for pose in "AC" * 17]
+        for key in r.capture
+    }
+    s.finish_capture()
+    assert s.phase == "range_ready" and s.capture_stage == "e"
+    assert r.range_angles == [125, 12, None, None]
+    assert not r.started
+
+
+def test_unsteady_shoulder_retries_and_zero_lift_uses_reference(station):
+    s = station
+    recenter(s)
+    s.command("zero_lift")
+    assert s.capture_stage == "c" and s.rig.range_draft is None
+    s.command("click")
+    capture(s, "C")
+    s.command("confirm")
+    advance(s, 0.51)
+    for i in range(42):
+        s.rig.hub.pose = "A" if i % 2 else "D"
+        advance(s, 0.05)
+    assert s.phase == "range_ready" and s.capture_stage == "d" and s.notice
+    s.command("zero_lift")
+    assert s.capture_stage == "e" and not s.notice and not s.authorized
+    assert s.rig.range_angles == [125, 0, None, None]
+    s.command("zero_lift")
+    assert s.capture_stage == "e"
+    for pose in "EF":
+        s.command("click")
+        capture(s, pose)
+    assert s.phase == "idle" and not s.rig.started
+    restored = wearable()
+    try:
+        assert restored.ranges_saved and restored.range_angles == [125, 0, 40, 30]
+    finally:
+        restored.close()
+
+
 def test_standalone_one_time_calibration_and_redo(station):
     s = station
     r = s.rig
     r.align = Mock()
-    s.command("ranges")
-    assert not s.authorized and s.ranges_only and s.capture_stage == "recenter"
-    capture(s, "A")
+    recenter(s)
     s.command("click")
     capture(s, "A")  # no elbow bend
     assert "Bend" in s.notice and not r.ranges_saved
@@ -132,8 +193,7 @@ def test_standalone_one_time_calibration_and_redo(station):
         assert not restored.model.calibrated  # never restore a stale heading
     finally:
         restored.close()
-    s.command("ranges")
-    capture(s, "A")
+    recenter(s)
     s.command("click")
     capture(s, "C")
     assert s.capture_stage == "d" and r.range_angles == [125, None, None, None]
@@ -180,8 +240,7 @@ def test_first_setup_guides_then_skips_ranges_on_next_take(station):
 def test_board_restart_aborts_draft_and_wrong_side_retries(station):
     s = station
     before = rig.MOUNTS.read_bytes()
-    s.command("ranges")
-    capture(s, "A")
+    recenter(s)
     for pose in "CDF":
         s.command("click")
         capture(s, pose)

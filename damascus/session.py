@@ -31,7 +31,7 @@ IDLE = {"idle", "stopped", "error", "preview"}
 MAX_COVER_SECONDS = 2.0
 RANGE_PROMPTS = {
     "c": "Bend your elbow as far as comfortable.",
-    "d": "Reach straight forward. Stay there or lift only as far as comfortable.",
+    "d": "Your elbow can stay bent. Hold your upper arm at a comfortable height.",
     "e": "Face forward and reach comfortably to your left.",
     "f": "Keep facing forward and reach comfortably to your right.",
 }
@@ -257,7 +257,7 @@ class Session:
         text = {
             "a": "Reach straight forward at shoulder height, palm down.",
             "b": "Lower your straight arm toward the floor.",
-            "recenter": "Reach straight forward at a comfortable height, palm down.",
+            "recenter": "Reach forward comfortably, palm down.",
             **RANGE_PROMPTS,
         }[stage]
         self.set("capture", text + " Hold still.")
@@ -706,7 +706,27 @@ class Session:
                     )
                 self.hold()
                 self.ranges_only = True
-                self.capture("recenter" if self.rig.model.mounts else "a")
+                if self.rig.model.mounts:
+                    self.capture_stage = "recenter"
+                    self.set(
+                        "range_ready",
+                        "Reach forward comfortably, palm down. Click once to recenter. The robot stays still.",
+                    )
+                else:
+                    self.capture("a")
+            elif action == "zero_lift":
+                if not (
+                    self.phase == "range_ready"
+                    and self.capture_stage == "d"
+                    and self.rig
+                    and self.rig.fresh
+                    and not self.hand
+                ):
+                    self.notice = "Use 0° is available during the shoulder step."
+                    return
+                # The recenter reference is exactly zero additional lift.
+                self.rig.learn_range("d", self.rig.model.reference)
+                self.range_prompt("e")
             elif action == "confirm" and self.phase == "range_ready":
                 if self.rig and self.rig.fresh and self.rig.centered:
                     self.capture(self.capture_stage)

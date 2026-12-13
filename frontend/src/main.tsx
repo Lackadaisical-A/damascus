@@ -229,9 +229,11 @@ function App() {
   const supported = release && supportedRevision === s?.revision
   const main = release
     ? ['hand_begin', 'Release motors & teach']
-    : phase === 'ready' && !hand && !simulation && s?.rangesSaved
-      ? ['confirm', 'Recenter & follow']
-      : actions[phase]
+    : phase === 'range_ready' && s?.calibration === 'recenter'
+      ? ['confirm', 'Recenter']
+      : phase === 'ready' && !hand && !simulation && s?.rangesSaved
+        ? ['confirm', 'Recenter & follow']
+        : actions[phase]
   const isVoice = !!s?.voice
   const scanOpen = dialog === 'scan'
   const canRetryArm =
@@ -895,7 +897,8 @@ function App() {
                 ? 'Connecting'
                 : step >= 0
                   ? rangeTitles[step]
-                  : phase === 'capture' && s.calibration === 'recenter'
+                  : (phase === 'capture' || phase === 'range_ready') &&
+                      s.calibration === 'recenter'
                     ? 'Recenter PAUL'
                     : phase === 'capture' && s.calibration === 'b'
                       ? 'Lower your arm'
@@ -1051,6 +1054,16 @@ function App() {
                   <ArrowRight />
                 )}
               </button>
+              {phase === 'range_ready' && s?.calibration === 'd' && (
+                <button
+                  className="again rangeButton"
+                  title="Keep your forward reference and continue to the left reach"
+                  disabled={waiting || !s.wearable}
+                  onClick={() => send('zero_lift')}
+                >
+                  Use 0°
+                </button>
+              )}
               {!simulation &&
                 !hand &&
                 ['idle', 'stopped', 'error'].includes(phase) &&
@@ -1359,13 +1372,13 @@ function App() {
                 ) : (
                   <>
                     <p>
-                      Reach straight ahead, palm down, to recenter. For a new
-                      mounting, lower your arm when prompted. Learn four ranges
-                      once by bending your elbow, reaching forward again, then
-                      reaching left and right. In the second pose, lifting above
-                      your forward position is optional. Click once in each pose
-                      and hold still. Settings → Redo ranges repeats this
-                      without moving the robot.
+                      Reach forward comfortably, palm down, to recenter. For a
+                      new mounting, lower your arm when prompted. Learn four
+                      ranges once by bending your elbow, setting your upper arm
+                      height, then reaching left and right. Your elbow can stay
+                      bent for the shoulder step. Choose Use 0° to skip lifting.
+                      Click once in each pose and hold still. Settings → Redo
+                      ranges repeats this without moving the robot.
                     </p>
                     <p>
                       During setup, return to the forward pose after the last

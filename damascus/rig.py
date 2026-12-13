@@ -14,7 +14,7 @@ from robot_control.joints import JOINTS
 from robot_control.wearable import BODY, Arm, WearableRobot
 from wearable_test.configuration import load_model, save_model
 from wearable_test.io import WearableHub, fresh_frame
-from wearable_test.model import quaternion_angle, stable_average
+from wearable_test.model import ROLES, quaternion_angle, stable_average
 
 from .camera import Camera
 from .encoder import EncoderModel
@@ -282,7 +282,8 @@ class Rig:
 
     def complete(self, stage):
         capture, self.capture = self.capture, None
-        avg = {k: stable_average(samples) for k, samples in capture.items()}
+        sensors = (ROLES["upper"],) if stage == "d" else capture
+        avg = {k: stable_average(capture[k]) for k in sensors}
         if stage in RANGES:
             return self.learn_range(stage, avg)
         if stage == "b":

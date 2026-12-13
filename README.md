@@ -162,7 +162,7 @@ In **Real**, select **PAUL** or **By hand** next to **Session** before starting 
 **Real → PAUL → Learn ranges** works with the wearable alone and never starts the robot. Reach straight forward at a comfortable height, palm down, to recenter. For a new mounting, start at shoulder height and lower your straight arm toward the floor when prompted. Keep your torso facing forward and center the joystick. In each of [PAUL’s four range poses](https://github.com/Lackadaisical-A/HackPrinceton26/blob/main/wearable_test/README.md), click once or choose **Capture pose** and hold still until the next prompt.
 
 1. Bend your elbow to a comfortable maximum.
-2. Straighten your elbow and reach forward again. You can stay there or lift as far as comfortable. A level reach counts as 0°. For lifts up to 6°, PAUL tracks upward movement one-to-one. For larger lifts, the robot’s shoulder moves at most 6° per degree of lift.
+2. Hold your upper arm at a comfortable height. Your elbow can stay bent. Click once to measure the upper arm alone, or choose **Use 0°** to keep your recentered shoulder position and continue straight to the left reach. For lifts up to 6°, PAUL tracks upward movement one-to-one. For larger lifts, the robot’s shoulder moves at most 6° per degree of lift.
 3. Reach comfortably to your left.
 4. Reach comfortably to your right.
 

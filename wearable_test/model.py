@@ -37,6 +37,10 @@ def angle(a, b):
     return math.degrees(math.acos(max(-1., min(1., dot(unit(a), unit(b))))))
 
 
+def elevation_deg(direction):
+    return math.degrees(math.atan2(direction[2], math.hypot(*direction[:2])))
+
+
 def quaternion_angle(a, b):
     return math.degrees(2*math.acos(min(1., abs(dot(normalize(a), normalize(b))))))
 
@@ -169,21 +173,21 @@ class ArmModel:
 
     def capture_motion_range(self,pose,frame):
         if not self.calibrated: raise ValueError('Calibrate or recenter before learning motion range')
+        if pose=='D':
+            # Shoulder lift is independent of forearm bend and wrist rotation.
+            upper, _ = self.segment_axes("upper", frame)
+            lift = elevation_deg(upper[0])
+            if not math.isfinite(lift):
+                raise ValueError('Invalid shoulder reading. Hold still and try again.')
+            elevation = lift if lift > 1e-6 else 0.
+            self.motion_ranges['shoulder_max_deg'] = elevation
+            return f'Shoulder lift saved at {elevation:.0f} degrees above your forward pose.'
         geometry = self.geometry(frame)
         if pose=='C':
             bend = geometry['elbow_deg']
             if not 45<=bend<=175: raise ValueError('Bend your elbow at least 45 degrees to your comfortable maximum, then retry')
             self.motion_ranges['elbow_max_deg'] = bend
             return f'Elbow range saved: straight to {bend:.0f} degrees now spans the full robot elbow range.'
-        if pose=='D':
-            if geometry['elbow_deg']>20: raise ValueError('Straighten your elbow and reach forward. Lifting is optional.')
-            # This is extra lift relative to the recentered pose. Repeating
-            # that pose or reaching a little lower means no additional lift.
-            if not math.isfinite(geometry['shoulder_deg']):
-                raise ValueError('Invalid shoulder reading. Hold still and try again.')
-            elevation = max(0., geometry['shoulder_deg'])
-            self.motion_ranges['shoulder_max_deg'] = elevation
-            return f'Shoulder lift saved at {elevation:.0f} degrees above your forward pose.'
         if pose in ('E','F'):
             side = 'left' if pose=='E' else 'right'
             heading = geometry['reach_heading_deg']
@@ -199,17 +203,22 @@ class ArmModel:
                     ('Your left/right sweep now spans the full robot pan range.' if complete else 'Capture the other side to enable pan scaling.'))
         raise ValueError('Unknown motion-range pose')
 
+    def segment_axes(self, role, frame):
+        sensor = ROLES[role]
+        delta = normalize(multiply(inverse(self.reference[sensor]), normalize(frame[sensor])))
+        mount = self.mounts[role]
+        # A bone axis in sensor coordinates is a row of the mount matrix.
+        bone = tuple(apply(mount, rotate(delta, axis)) for axis in mount)
+        board = tuple(apply(mount, rotate(delta, axis)) for axis in IDENTITY)
+        return bone, board
+
     def geometry(self, frame=None):
         bases, boards = {}, {}
-        for role, sensor in ROLES.items():
+        for role in ROLES:
             if not self.calibrated or frame is None:
                 bases[role] = boards[role] = IDENTITY
             else:
-                delta = normalize(multiply(inverse(self.reference[sensor]), normalize(frame[sensor])))
-                mount = self.mounts[role]
-                # A bone axis in sensor coordinates is a row of the mount matrix.
-                bases[role] = tuple(apply(mount, rotate(delta, axis)) for axis in mount)
-                boards[role] = tuple(apply(mount, rotate(delta, axis)) for axis in IDENTITY)
+                bases[role], boards[role] = self.segment_axes(role, frame)
         cfg = self.settings
         lengths = [cfg[k]/100 for k in ("upper_cm", "forearm_cm", "hand_cm")]
         origin = (0., 0., 0.)
@@ -224,6 +233,6 @@ class ArmModel:
         return {"joints": (origin, elbow, wrist, tip), "markers": markers, "bases": bases,
                 "motion_ranges":dict(self.motion_ranges),
                 "reach_heading_deg":math.degrees(math.atan2(wrist[1],wrist[0])) if math.hypot(wrist[0],wrist[1])>.02 else None,
-                "shoulder_deg":math.degrees(math.atan2(bases['upper'][0][2],math.hypot(*bases['upper'][0][:2]))),
+                "shoulder_deg":elevation_deg(bases['upper'][0]),
                 "boards": boards, "elbow_deg": angle(bases["upper"][0], bases["forearm"][0]),
                 "wrist_deg": angle(bases["forearm"][0], bases["hand"][0])}

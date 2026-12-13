@@ -241,6 +241,7 @@ def app_for(simulate=False):
                     "prepare",
                     "remount",
                     "ranges",
+                    "zero_lift",
                     "finish",
                     "preview",
                     "save_again",
