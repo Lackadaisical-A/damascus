@@ -1,5 +1,6 @@
 """Run PAUL's actual IMU retargeter and serial control loop on a fake bus."""
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
 
@@ -8,6 +9,40 @@ from robot_control.wearable import WearableRobot
 from bno085_reader.joystick_calibration import JoystickCalibration
 from wearable_test.model import ArmModel
 from wearable_test.io import DemoHub
+
+
+def test_passive_observation_at_unpowered_endpoint_keeps_motion_checks_strict():
+    arm = Arm.__new__(Arm)
+    arm.bus = Mock()
+    arm.calibration = {
+        n: SimpleNamespace(range_min=881, range_max=3376, homing_offset=0)
+        for n in (*BODY, "gripper")
+    }
+    positions = dict.fromkeys(arm.calibration, 2048)
+    registers = {"Homing_Offset": 0, "Operating_Mode": 0, "Torque_Enable": 0}
+    arm.bus.sync_read.side_effect = lambda field, names, **kwargs: {
+        n: positions[n] for n in names
+    }
+    arm.bus.read.side_effect = lambda field, name, **kwargs: registers[field]
+    assert not arm.validate_observation()
+    for endpoint in (880, 3377):
+        positions["shoulder_lift"] = endpoint
+        assert arm.validate_observation() == ["shoulder_lift"]
+        with pytest.raises(ValueError, match="motion refused"):
+            arm.validate_motion()
+        for field in registers:
+            registers[field] = 1
+            with pytest.raises(ValueError, match="motion refused"):
+                arm.validate_observation()
+            registers[field] = 0
+    positions["shoulder_lift"] = 879
+    with pytest.raises(ValueError, match="motion refused"):
+        arm.validate_observation()
+    positions["shoulder_lift"], positions["gripper"] = 2048, 880
+    with pytest.raises(ValueError, match="motion refused"):
+        arm.validate_observation()
+    arm.bus.write.assert_not_called()
+    arm.bus.sync_write.assert_not_called()
 
 
 class Centered(DemoHub):

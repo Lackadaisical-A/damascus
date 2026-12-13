@@ -1277,10 +1277,10 @@ class WearableRobot:
             if not self.connect_arm(arm):
                 return
             arm.bus.set_timeout(150)
-            arm.validate_motion()
-            arm.validate_gripper()
+            outside = arm.validate_observation()
             self.note(
-                f"{self.port}: connected, read only. Calibrate, then enable arm/claw."
+                f"Reading only. {', '.join(outside)} outside motion range."
+                if outside else f"{self.port}: connected, read only. Calibrate, then enable arm/claw."
             )
             logging.getLogger("wearable").info(
                 "Preview-to-motor degree gains=%s; physical trim degrees=%s; claw travel/s=%.1f",

@@ -75,7 +75,13 @@ class Arm:
     def validate_motion(self):
         return self._validate_joints(BODY)
 
-    def _validate_joints(self, joints):
+    def validate_observation(self):
+        """Read a relaxed arm at a calibrated endpoint without authorizing motion."""
+        current = self._validate_joints(BODY, passive=True)
+        self.validate_gripper()
+        return [n for n in BODY if not self.limits(n)[0] <= current[n] <= self.limits(n)[1]]
+
+    def _validate_joints(self, joints, *, passive=False):
         current = self.bus.sync_read("Present_Position", list(joints), normalize=False, num_retry=0)
         for name in joints:
             c = self.calibration[name]
@@ -84,6 +90,12 @@ class Arm:
             if homing != c.homing_offset or mode != 0:
                 raise ValueError(f"{name}: saved calibration/mode does not match hardware; motion refused")
             if not c.range_min <= current[name] <= c.range_max:
+                # An unloaded joint can rest one encoder tick past its recorded
+                # endpoint. This exception is never used to enable or move it.
+                if (passive and 0 <= current[name] <= 4095
+                        and current[name] in (c.range_min - 1, c.range_max + 1)
+                        and self.bus.read("Torque_Enable", name, normalize=False, num_retry=0) == 0):
+                    continue
                 raise ValueError(f"{name}: position outside saved range; motion refused")
         return current
 
