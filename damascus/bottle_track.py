@@ -88,6 +88,41 @@ def cap_center(points, seed, radius):
     return np.r_[(lo + hi) / 2, np.median(top[:, 2])]
 
 
+@dataclass
+class Match:
+    pose: np.ndarray
+    region: tuple
+    wall_pixels: int
+    cap_seen: bool
+
+    @property
+    def complete(self):
+        return self.cap_seen and self.wall_pixels > 0
+
+
+def same_wall(local, lower, dist, radius):
+    """Verify the known cylinder when a label obscures part of the arc.
+
+    This check only applies to a previously fitted bottle at rest. A short
+    visible arc can poorly constrain a new radius, even with dense depth.
+    Require a broad span of current inliers both around and up the wall.
+    """
+    support = lower & (abs(dist - radius) < 0.004)
+    if support.sum() < max(80, lower.sum() * 0.72):
+        return None
+    x, y, z = local[support].T
+    az = np.arctan2(y, x)
+    az -= np.arctan2(np.mean(y), np.mean(x))
+    angles = np.arctan2(np.sin(az), np.cos(az))
+    if (
+        np.ptp(np.percentile(z, [5, 95])) < 0.014
+        or np.ptp(np.percentile(angles, [5, 95])) < 1.45
+        or np.median(abs(dist[support] - radius)) > 0.0025
+    ):
+        return None
+    return support
+
+
 class BottleTrack:
     """The initial geometry stays fixed. Only the observed location changes."""
 
@@ -97,6 +132,8 @@ class BottleTrack:
         self.top = None
         self.grip = None
         self.pose = np.eye(4)
+        self.observed = None
+        self.pending = None
         self.wall_count = 0
         self.cap_seen = False
 
@@ -139,6 +176,73 @@ class BottleTrack:
         pose = self.predict(gripper, covered)
         self.wall_count = 0
         self.cap_seen = False
+        args = image, depth, k, transform, floor, tray, gripper
+        match = None
+        try:
+            match = self.measure(pose, *args)
+        except ValueError:
+            if self.observed is None:
+                raise
+
+        # Closed jaws near a bottle do not imply a pickup. A passing wrist
+        # can move the prediction even when the bottle stays on the table.
+        # Look again at the last *observed* pose before declaring it lost.
+        pending = self.pending
+        self.pending = None
+        if not match or not match.complete:
+            ref = self.observed
+            at_table = abs(ref[2, 3] - floor) < 0.009 and ref[2, 2] > 0.98
+            clear = (
+                not gripper
+                or np.linalg.norm(
+                    gripper[0][:3, 3] - (ref[:3, 3] + ref[:3, 2] * self.height / 2)
+                )
+                > 0.085
+            )
+            displaced = np.linalg.norm(pose[:3, 3] - ref[:3, 3]) > 0.004
+            # A small bump between attempts can put the lid just outside the
+            # tight search. Only expand on the table with the wrist clear.
+            wider = at_table and clear and not covered
+            if displaced or wider:
+                try:
+                    retry = self.measure(ref.copy(), *args, wider=wider)
+                except ValueError:
+                    retry = None
+                if retry and retry.complete:
+                    shift = retry.pose[:3, 3] - ref[:3, 3]
+                    if np.linalg.norm(shift) <= 0.014:
+                        match = retry
+                    elif (
+                        wider
+                        and abs(shift[2]) <= 0.009
+                        and np.linalg.norm(shift) <= 0.045
+                    ):
+                        if (
+                            pending is not None
+                            and np.linalg.norm(shift - pending) < 0.005
+                        ):
+                            match = retry
+                        else:
+                            self.pending = shift
+                            raise ValueError(
+                                "Confirming the bottle at its new position."
+                            )
+                    if match is retry:
+                        self.grip = None
+
+        if match is None:
+            raise ValueError(
+                "Bottle lost. Clear the jaws and use Select bottle on the cap."
+            )
+        if match.complete:
+            self.observed = match.pose.copy()
+            self.pose = match.pose
+        self.cap_seen, self.wall_count = match.cap_seen, match.wall_pixels
+        return match.region, not match.complete
+
+    def measure(
+        self, pose, image, depth, k, transform, floor, tray, gripper, *, wider=False
+    ):
         initial = self.radius is None
         if initial:
             pixel = np.array([self.pick.x, self.pick.y])
@@ -172,16 +276,26 @@ class BottleTrack:
         else:
             local = (points - pose[:3, 3]) @ pose[:3, :3]
             try:
-                top = cap_center(local[colored], self.top, self.radius)
+                top = cap_center(
+                    local[colored], self.top, self.radius + (0.045 if wider else 0)
+                )
             except ValueError:
                 # During a lift the fingers can hide the lid while the
                 # independently measured wall is still in view.
                 top = None
             if top is not None:
                 delta = top - self.top
-                if np.linalg.norm(delta) > 0.014:
+                if np.linalg.norm(delta) > (0.045 if wider else 0.014):
                     top = None
                 else:
+                    # Start with the last fit when the same lid is in view.
+                    # Never let depth jitter on a partial lid walk the model.
+                    if (
+                        np.linalg.norm(delta) < 0.006
+                        and abs(pose[2, 3] - floor) < 0.006
+                        and self.grip is None
+                    ):
+                        delta = np.zeros(3)
                     pose[:3, 3] += pose[:3, :3] @ delta
             height = self.height
 
@@ -211,7 +325,18 @@ class BottleTrack:
                 raise ValueError(
                     "Cap seen. Show the white bottle wall down to the base, clear of the jaws."
                 ) from None
+            # The live cap and the measured lower wall must both agree with
+            # the last independent fit. Do not substitute projected pixels.
             wall = None
+            if (
+                top is not None
+                and self.grip is None
+                and abs(pose[2, 3] - floor) < 0.006
+                and np.linalg.norm(pose[:3, 3] - self.observed[:3, 3]) < 0.002
+            ):
+                support = same_wall(local, lower, dist, self.radius)
+                if support is not None:
+                    wall = Bottle(np.zeros(2), self.radius, height)
         if wall is not None:
             pose[:3, 3] += pose[:3, :2] @ wall.center
             dist = np.linalg.norm(local[:, :2] - wall.center, axis=1)
@@ -233,15 +358,13 @@ class BottleTrack:
                     "Bottle lost. Reveal the cap and wall or select again."
                 )
             lid[:] = False
-        else:
-            self.cap_seen = True
         if initial:
             self.top = top - pose[:3, 3]
             self.height, self.radius = height, radius
-        # Never move the reference on the strength of a lid-shaped patch
-        # alone. A red wrist must not drag the search off the bottle.
-        if wall is not None:
-            self.pose = pose
-        self.wall_count = int(support.sum()) if wall is not None else 0
         keep = lid | body
-        return (rows[keep], cols[keep], points[keep]), wall is None or not self.cap_seen
+        return Match(
+            pose,
+            (rows[keep], cols[keep], points[keep]),
+            int(support.sum()) if wall is not None else 0,
+            bool(lid.any()),
+        )

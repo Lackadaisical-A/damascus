@@ -443,7 +443,7 @@ class Camera:
                     transform, message, rms = tracker.pose, tracker.message, tracker.rms
                 picks = self.picks
                 if targets is None or targets.picks is not picks:
-                    targets = Targets(picks)
+                    targets = Targets(picks, previous=targets)
                     last_reach = -10.0
                     visible_since = None
                 sample = self.gripper

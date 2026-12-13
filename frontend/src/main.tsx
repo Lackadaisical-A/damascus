@@ -578,7 +578,7 @@ function App() {
             <div className="kicker">
               <span /> DEMONSTRATION
             </div>
-            <h1>Block to tray</h1>
+            <h1>{s?.bottle ? 'Bottle' : 'Block'} to tray</h1>
           </div>
           <div className="stepper">
             {stages.map((name, i) => (
@@ -713,7 +713,7 @@ function App() {
                     onClick={() => selectTarget('bottle')}
                   >
                     <i className={'dot ' + (s.bottle && s.tracking === 'visible' ? 'green' : 'pendingDot')} />
-                    {pick === 'bottle' ? 'Cancel' : 'Select'} bottle
+                    {pick === 'bottle' ? 'Cancel' : s.bottle ? 'Reselect' : 'Select'} bottle
                     {s.bottle && s.tracking === 'visible' && <Check aria-label="Cap and wall detected" />}
                   </button>
                   {['Block', 'Tray'].map((name) => {
@@ -734,7 +734,7 @@ function App() {
                               'dot ' + (found ? 'green' : 'pendingDot')
                             }
                           />
-                          {pick === key ? 'Cancel' : 'Select'} {key}
+                          {pick === key ? 'Cancel' : s.bottle && key === 'block' ? 'Switch to' : 'Select'} {key}
                           {found && <Check aria-label="Detected" />}
                         </button>
                         <button
@@ -1137,7 +1137,7 @@ function App() {
             )}
             {!!s?.covered && (
               <small className="bridgeInfo">
-                Block hidden · waiting to verify its position
+                {s?.bottle ? 'Bottle' : 'Block'} hidden · waiting to verify its position
               </small>
             )}
             {phase === 'preview' && !simulation && active?.check?.problem && (
@@ -1373,7 +1373,7 @@ function App() {
                     ? 'Simulation uses generated observations and the local policy. Switch to Real with M to open the Orbbec camera.'
                     : s?.registered
                       ? 'Marker located. Check the pivot crosshair in Mask. Detected ' +
-                        (s.labels.join(', ') || 'none')
+                        (s.labels.map((name) => name === 'Block' && s.bottle ? 'Bottle' : name).join(', ') || 'none')
                       : 'Choose Paper or Phone below the camera. Keep one marker fixed on the work surface.'}
                 </p>
                 <a
@@ -1401,7 +1401,7 @@ function App() {
                       Calibrate workspace
                       <ChevronRight />
                     </button>
-                    {['block', 'tray'].map((target) => (
+                    {['bottle', 'block', 'tray'].map((target) => (
                       <button
                         key={target}
                         disabled={!canChange || !s?.camera}

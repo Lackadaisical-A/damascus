@@ -157,3 +157,79 @@ def test_no_grasp_or_jump_from_discontinuous_wrist():
     tcp[2, 3] += 0.11
     assert observe(targets, scene((0, 0, 0.11)), (tcp, True)) is None
     assert not targets.bottle.wall_count
+
+
+def test_empty_closed_jaws_cannot_pull_the_search_off_a_stationary_bottle():
+    pair = scene()
+    targets = select(pair[0])
+    assert observe(targets, pair) is not None
+    tcp = np.eye(4)
+    tcp[:3, 3] = BASE + [0.025, 0, 0.036]
+    assert observe(targets, pair, (tcp, True)) is not None
+    hidden = scene(cap=False, wall=False)
+    raw = hidden[1].copy()
+    raw[220:440, 580:750] = 0.48
+    for _ in range(3):
+        tcp[0, 3] += 0.038
+        assert observe(targets, hidden, (tcp, True), raw) is None
+    assert np.linalg.norm(targets.bottle.pose[:3, 3] - BASE) > 0.1
+    cloud = observe(targets, pair, (tcp, True))
+    assert targets.tracking == "visible" and targets.bottle.grip is None
+    assert np.linalg.norm(Bottle.fit(cloud[:1024], FLOOR).center - BASE[:2]) < 0.002
+
+
+def test_recover_tabletop_bump_only_after_two_consistent_depth_matches():
+    targets = select(scene()[0])
+    assert observe(targets, scene()) is not None
+    for offset in (0.033, 0.033, 0.033):
+        assert observe(targets, scene((offset, 0, 0), wall=False)) is None
+    assert observe(targets, scene((0.032, 0, 0))) is None
+    assert observe(targets, scene((0.039, 0, 0))) is None
+    point = scene((0.039, 0, 0))
+    assert observe(targets, point) is not None
+    assert targets.tracking == "visible"
+    assert targets.bottle.pose[0, 3] == pytest.approx(BASE[0] + 0.039, abs=0.002)
+
+
+def test_no_retarget_to_distant_or_arm_adjacent_cap():
+    targets = select(scene()[0])
+    assert observe(targets, scene()) is not None
+    tcp = np.eye(4)
+    tcp[:3, 3] = BASE + [0, 0, 0.04]
+    for _ in range(3):
+        assert observe(targets, scene((0.075, 0, 0))) is None
+        assert observe(targets, scene((0.035, 0, 0)), (tcp, False)) is None
+    assert targets.tracking == "missing"
+
+
+def test_reselecting_tray_keeps_bottle_location_but_requires_live_depth():
+    targets = select(scene()[0])
+    for millimeters in range(0, 51, 5):
+        pair = scene((millimeters * 0.001, 0, 0))
+        assert observe(targets, pair) is not None
+    new_tray = select(scene()[0]).picks[1]
+    updated = Targets((targets.picks[0], new_tray), previous=targets)
+    assert observe(updated, scene(cap=False, wall=False)) is None
+    assert observe(updated, pair) is not None
+    assert updated.tracking == "visible"
+    replaced = Targets(select(scene()[0]).picks, previous=updated)
+    assert replaced.bottle.radius is None
+    assert observe(replaced, scene()) is not None
+
+
+def test_known_wall_must_have_fresh_height_and_curvature(monkeypatch):
+    targets = select(scene()[0])
+    assert observe(targets, scene()) is not None
+
+    def unstable_fit(*args, **kwargs):
+        raise ValueError("Unstable independent fit")
+
+    monkeypatch.setattr(Bottle, "fit", unstable_fit)
+    assert observe(targets, scene()) is not None
+    assert targets.tracking == "visible" and targets.bottle.wall_count > 250
+    color, depth = scene()
+    depth[365:, :636] = depth[365:, 644:] = 0
+    observe(targets, (color, depth))
+    assert targets.tracking == "partial"
+    assert observe(targets, scene(wall=False)) is not None
+    assert targets.tracking == "partial" and targets.bottle.wall_count == 0

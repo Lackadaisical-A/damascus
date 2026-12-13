@@ -3,7 +3,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from damascus.grasp_check import audit_demo, hand_states, live_opening
+from damascus.grasp_check import audit_demo, hand_preview, hand_states, live_opening
 from damascus.policy import tool, batch
 from damascus.rollout import rollout, teaching
 from damascus.simulation import observe, layout
@@ -63,6 +63,28 @@ def test_inconclusive_and_hidden_grips_are_flagged():
         s.pose[-1] = 24 + (i % 3)
     assert hand_states(demo) is demo
     assert "cycle" in audit_demo(demo)["problem"]
+
+
+def test_wide_object_preview_after_initial_opening_keeps_original_take():
+    demo = narrow_hand()
+    for i, s in enumerate(demo):
+        opening = [25, 29, 45, 63, 86][i] if i < 5 else (58 if 25 <= i < 74 else 96)
+        s.pose[-1] = opening
+        s.opened = opening >= 36
+    original = [(s.opened, s.stamp, list(s.pose)) for s in demo]
+    preview = hand_preview(demo)
+    assert len(preview) == len(demo) - 5 and preview[0].opened and preview[-1].opened
+    assert all(not sample.opened for sample in preview[20:69])
+    assert [s.pose for s in preview] == [s.pose for s in demo[5:]]
+    assert [(s.opened, s.stamp, s.pose) for s in demo] == original
+    assert hand_preview(preview) is preview
+    demo[25].estimated = True
+    assert hand_preview(demo) is demo
+    demo[25].estimated = False
+    assert hand_preview(demo[:65]) == demo[:65]
+    for sample in demo[25:74]:
+        sample.pose[-1] = 94
+    assert hand_preview(demo) is demo
 
 
 @pytest.mark.parametrize("reopen, misses", [(False, 1), (True, 2)])

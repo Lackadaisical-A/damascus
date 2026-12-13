@@ -210,7 +210,9 @@ class Rig:
             gaps.append("table marker and valid desk depth")
         elif self.frame.cloud is None:
             gaps.extend(
-                name.lower() + " selection"
+                "bottle cap and wall"
+                if name == "Block" and getattr(self.frame, "bottle", None)
+                else name.lower() + " selection"
                 for name in ("Block", "Tray")
                 if name not in self.frame.labels
             )

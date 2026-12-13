@@ -11,7 +11,7 @@ import numpy as np
 
 from . import simulation as sim
 from . import voice
-from .grasp_check import hand_states, live_opening
+from .grasp_check import hand_preview, hand_states, live_opening
 from .pad_scan import PadScan, idle_scan, pickup_projection, sensor_check
 from .policy import MAX_SAMPLES, validate_samples
 from .rollout import MAX_QUERIES, geometry, table_points
@@ -323,7 +323,8 @@ class Session:
         if not self.policy.ready:
             raise ValueError(self.policy.message)
         # First preview conditions on the scene at the beginning of the take.
-        current = self.samples[0]
+        samples = hand_preview(self.samples) if self.hand else self.samples
+        current = samples[0]
         if live:
             current = (
                 sim.observe(0, self.workspace.height)
@@ -335,7 +336,7 @@ class Session:
                     "Need a fresh view of the block, tray and measured robot pose."
                 )
             if not self.sim:
-                current = live_opening(self.samples, current)
+                current = live_opening(samples, current)
         self.live_query = live
         self.preview_id = uuid.uuid4().hex
         self.cancel_rollout = cancel = threading.Event()
@@ -354,7 +355,7 @@ class Session:
         )
         floor = sim.layout(self.workspace.height)[3] if self.sim else self.workspace.z
         demo, simulated, saved = (
-            list(self.samples),
+            list(samples),
             self.sim,
             self.save_job,
         )

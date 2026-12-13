@@ -44,6 +44,46 @@ def hand_states(samples):
     ]
 
 
+def hand_preview(samples):
+    """Find a wide grasp after the initial keyboard opening, for 3D preview.
+
+    With a wide part the only crossing of the default threshold may be the
+    initial opening. Require a settled jaw before the approach and one
+    sustained close and release. Leave the complete recording untouched.
+    """
+    if len(samples) < 11 or samples[0].opened:
+        return samples
+    first = next((i for i, s in enumerate(samples) if s.opened), None)
+    if first is None or not all(s.opened for s in samples[first:]):
+        return samples
+    jaws = np.array([s.pose[-1] for s in samples[first:]])
+    if len(jaws) < 10:
+        return samples
+    opened = np.percentile(jaws, 90)
+    windows = np.lib.stride_tricks.sliding_window_view(jaws, 3)
+    at_rest = np.flatnonzero(
+        (np.min(windows, axis=1) >= opened - 2) & (np.ptp(windows, axis=1) <= 2)
+    )
+    if not len(at_rest):
+        return samples
+    start = first + int(at_rest[0])
+    tail = samples[start:]
+    if len(tail) < 10 or tail[0].estimated:
+        return samples
+    events = hand_states(tail)
+    changes = [
+        i for i in range(1, len(events)) if events[i].opened != events[i - 1].opened
+    ]
+    if len(changes) != 2 or not events[0].opened or not events[-1].opened:
+        return samples
+    close, release = changes
+    if close < 3 or release - close < 3 or len(events) - release < 3:
+        return samples
+    if events[close].estimated or events[release].estimated:
+        return samples
+    return events
+
+
 def live_opening(samples, current):
     """Classify a live observation in the same jaw range as its demo."""
     opened = [s.pose[-1] for s in samples if s.opened]

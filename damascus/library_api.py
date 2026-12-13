@@ -23,7 +23,7 @@ from .feedback import (
     pickup_error,
     unproject,
 )
-from .grasp_check import live_opening
+from .grasp_check import hand_preview, live_opening
 from .open_jaws import measure_open
 from .pad_scan import pickup_projection, same_view, sensor_check, stationary
 from .recovery import completed, forecast
@@ -337,6 +337,8 @@ async def predict(
             )
         if live and simulated:
             raise HTTPException(409, "Use a real demonstration for a live scene.")
+        if not physical and meta["source"] == "hand" and not meta.get("recovery"):
+            samples = hand_preview(samples)
         start = current if live else samples[0]
         if transfer:
             start = transfer.policy_start(meta, samples)

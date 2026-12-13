@@ -109,15 +109,21 @@ class Targets:
     similarly colored part of the arm or an unrelated automatic detection.
     """
 
-    def __init__(self, picks=(None, None)):
+    def __init__(self, picks=(None, None), *, previous=None):
         self.picks = picks
         self.tray_depth = None
         self.tray_pixels = None
         self.track = None
         part = picks[0]
-        self.bottle = (
-            BottleTrack(part) if part and isinstance(part.model, Cap) else None
-        )
+        self.bottle = None
+        if part and isinstance(part.model, Cap):
+            # Editing only the tray must not restart bottle acquisition at
+            # the original click after the part has moved. Recheck all pixels.
+            self.bottle = (
+                previous.bottle
+                if previous and previous.picks[0] is part
+                else BottleTrack(part)
+            )
         self.memory = BlockMemory()
         self.start_surface = BlockMemory()
         self.lost_since = None
@@ -337,7 +343,7 @@ class Targets:
             gripper,
             self.track.model if self.track else None,
             self.tray_depth,
-            occlusion_depth=raw_depth if self.bottle else None,
+            occlusion_depth=raw_depth,
         )
         found = {}
         # Establish tray support first. Policy input order stays block, tray.
