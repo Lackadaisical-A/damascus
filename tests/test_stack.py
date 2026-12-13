@@ -90,6 +90,45 @@ def test_ring_pinch_regulates_the_logged_weak_close_without_overtravel():
         assert grip.update(1735, 465, 0.01, 0.64 + i / 100) <= 1729
 
 
+def test_ring_preload_tracks_effort_while_the_body_is_lifting():
+    from tests.test_pad_scan import fake_bus
+
+    s, _ = station()
+    try:
+        layout = StackLayout.example(s.workspace.z)
+        start = aligned(layout, layout.ring, layout.floor + 0.158, 38)
+        route, _ = plan_stack(layout, start, s.rig.encoder, s.rig.grip_bounds)
+    finally:
+        s.close()
+    robot, arm, bus, timer = fake_bus()
+    bus.position.update(dict(zip(JOINTS, route.origin, strict=True)))
+    robot.cycle(arm, 0.01)
+    robot.begin_transfer("preload", route)
+    idx = 0
+    samples = []
+    for _ in range(3000):
+        lifting = route.goals[idx][0] == "Lift"
+        if lifting:
+            bus.load["gripper"] = 460 if len(samples) < 6 else 28
+        prior_writes = len(bus.writes)
+        timer.now += 0.01
+        robot.cycle(arm, 0.01)
+        state = robot.snapshot()
+        assert state["scan_index"] == idx, state["message"]
+        if lifting:
+            assert not state["scan_settled"]
+            assert len(bus.writes) == prior_writes + 1
+            samples.append(bus.position["gripper"])
+            if len(samples) == 30:
+                break
+        if state["scan_settled"]:
+            idx += 1
+        robot.refresh_scan("preload", idx)
+    assert route.guard.pinch_floor == 1707
+    assert max(samples) > samples[0]
+    assert min(samples) == samples[-1] == route.guard.pinch_floor
+
+
 def test_dark_ring_uses_hole_and_light_support_and_real_post_height():
     layout = StackLayout.example(-0.181)
     for hole, post in ((True, True), (True, False), (False, True)):
@@ -465,6 +504,36 @@ def test_merged_ring_and_peg_still_need_the_disk_and_real_post():
     assert "peg" not in inspect(overlap_at(0, post=False))
     rgb, d = overlap_at(0)
     assert "peg" not in inspect((rgb * 0, d))
+
+
+def test_raised_departure_accepts_fitted_wrist_only_on_the_way_in():
+    from dataclasses import replace
+
+    from damascus.transfer_plan import decode
+
+    s, _ = station()
+    try:
+        layout = StackLayout.example(s.workspace.z)
+        e, bounds = s.rig.encoder, s.rig.grip_bounds
+        # Construct the same nominal and fitted wrist readings as the real start.
+        offsets = list(e.offsets)
+        offsets[2] = 95.77 - 93.5 * e.scales[3]
+        e = replace(e, offsets=tuple(offsets))
+        q = [-2.32, -25.19, -12.68, 95.77, 91.09, 28.49]
+        route, _ = plan_stack(layout, q, e, bounds)
+        assert route.guard.initial_flex is not None
+        route.guard("Approach", route.origin)
+        wrist = BODY.index("wrist_flex")
+        outward = list(route.origin)
+        outward[wrist] += int(np.sign(e.affine[wrist][1]))
+        with pytest.raises(ValueError, match="wrist_flex"):
+            route.guard("Approach", tuple(outward))
+        with pytest.raises(ValueError, match="wrist_flex"):
+            route.guard("Lower", route.origin)
+        with pytest.raises(ValueError, match="wrist_flex"):
+            route.guard.check_angles("Approach", decode(route.origin, e, bounds), endpoint=True)
+    finally:
+        s.close()
 
 
 def test_lift_uses_fixed_verified_grip_instead_of_adding_entry_error_to_drift():

@@ -773,7 +773,7 @@ class StackTransfer(Transfer):
             closing_empty = (
                 label == "Lift"
                 and self.grasp_opening is not None
-                and self.layout.pinch - 1 <= rig.pose[5] < self.grasp_opening - 1
+                and 0 <= rig.pose[5] < self.grasp_opening - 1
                 and abs(state["loads"]["gripper"]) < 100
             )
             if self.grasp_opening is None or (

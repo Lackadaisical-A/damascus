@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from robot_control.transfer import Route, check_range, lift_via
+from robot_control.joints import BODY
 
 from .encoder import swept_poses
 from .policy import BOUNDS, tool
@@ -351,7 +352,7 @@ def verify_alignment(label, pose, layout, peg):
                 raise ValueError("Cannot confirm entry around the rim. Holding.")
             where = contact_center(pose, layout)
         inside, outside = rim_distances(pose, where)
-        if label == "Grip" and layout.pinch - 1 <= pose[5] < layout.pinch:
+        if label == "Grip" and 0 <= pose[5] < layout.pinch:
             # The empty jaw may consume the entire preload. Test alignment
             # at first contact. Only camera evidence at Lift can prove a grasp.
             _, outside = rim_distances([*pose[:5], layout.pinch], where)
@@ -379,13 +380,36 @@ class StackGuard:
     encoder: object
     bounds: tuple
     retry_of: "StackGuard | None" = None
+    initial_flex: float | None = None
+
+    def check_angles(self, label, pose, *, endpoint=False):
+        """Allow a fitted wrist offset at an inward, raised departure only."""
+        q = np.deg2rad(pose[:5])
+        outside = (q < BOUNDS[0]) | (q > BOUNDS[1]) | ~np.isfinite(q)
+        if not outside.any():
+            return
+        flex = BODY.index("wrist_flex")
+        if (
+            not endpoint
+            and label == "Approach"
+            and self.initial_flex is not None
+            and self.retry_of is None
+            and BOUNDS[1, flex] < q[flex] <= self.initial_flex + 1e-9
+        ):
+            outside[flex] = False
+        if outside.any():
+            j = int(outside.argmax())
+            raise ValueError(
+                f"{label} · {BODY[j]} at {pose[j]:.1f}° outside the SO-101 joint range."
+            )
 
     @property
     def pinch_floor(self):
         low, high = self.bounds
-        # At most 0.85% of travel past geometric contact. Keep the same
-        # 12-tick margin used by every other physical goal.
-        return low + max(12, round((high - low) * (self.layout.pinch - 0.85) / 100))
+        # The selected demonstrations close to 0.46–0.52% measured. The
+        # recorded four-tick following error left the old target at 1.05%.
+        # Reserve 0.2% inside calibration even if there is no contact.
+        return low + max(1, round((high - low) * 0.002))
 
     def allows_retry(self, previous, revised, cut):
         """Accept a new insertion zone only at the first checked, closed hover."""
@@ -460,9 +484,7 @@ class StackGuard:
     def __call__(self, label, raw):
         """Check adjusted motor targets against the same fitted arm and fixtures."""
         pose = decode(raw, self.encoder, self.bounds)
-        q = np.deg2rad(pose[:5])
-        if np.any(q < BOUNDS[0]) or np.any(q > BOUNDS[1]):
-            raise ValueError(f"{label} adjustment would exceed the joint range.")
+        self.check_angles(label, pose)
         check_obstacles(
             pose, self.layout, low=label not in HOVER, insertion=label in INSERTION,
             label=label,
@@ -548,6 +570,21 @@ def plan_stack(layout, start, encoder, bounds, *, guidance=None):
     check_range(origin, limits)
     recovery = needs_rise(start, layout)
     steps = moves(layout, start)
+    # EncoderModel.pose includes a vision fit. A relaxed, raised wrist can
+    # appear past the URDF stop even while its servo is within the calibrated
+    # span. Only the initial inward ramp can inherit that existing discrepancy.
+    flex = BODY.index("wrist_flex")
+    zero, slope = encoder.affine[flex]
+    nominal = (origin[flex] - zero) / slope
+    start_flex = math.radians(decode(origin, encoder, bounds)[flex])
+    if (
+        not recovery
+        and encoder.offsets
+        and BOUNDS[0, flex] <= nominal <= BOUNDS[1, flex] < start_flex
+        and limits[flex][0] + 12 <= origin[flex] <= limits[flex][1] - 12
+        and BOUNDS[0, flex] < math.radians(steps[0][1][flex]) < BOUNDS[1, flex]
+    ):
+        guard = replace(guard, initial_flex=start_flex)
     carry_via = None
     if guidance is not None:
         lower, carry = guidance.project(layout)
@@ -586,10 +623,7 @@ def plan_stack(layout, start, encoder, bounds, *, guidance=None):
             parts.append(swept_poses(a, b, max(2, math.ceil(length)), encoder)[1:])
         segment = np.concatenate(parts)
         for i, pose in enumerate(segment[1:], 1):
-            if np.any(
-                (np.deg2rad(pose[:5]) < BOUNDS[0]) | (np.deg2rad(pose[:5]) > BOUNDS[1])
-            ):
-                raise ValueError("Pose outside the SO-101 joint range.")
+            guard.check_angles(label, pose, endpoint=i == len(segment) - 1)
             gap = check_obstacles(
                 pose, layout, low=label not in HOVER, insertion=label in INSERTION,
                 label=label,
@@ -630,6 +664,10 @@ def plan_stack(layout, start, encoder, bounds, *, guidance=None):
                 )
             if label == "Grip":
                 ring = predicted_ring(layout, pose[5])
+                if final:
+                    # Use the same measured slide model for encoder-quantized
+                    # endpoints as for the grip verification on the robot.
+                    ring = contact_center(pose, layout)
                 if min(rim_distances(pose, ring)) < -1:
                     raise ValueError(
                         "The moving finger would snag the rim before closing."

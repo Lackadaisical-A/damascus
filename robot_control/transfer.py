@@ -407,18 +407,16 @@ class TransferDrive(ScanDrive):
             )
             if now > self.stroke_end and not self.settled:
                 raise ValueError("Gripper could not reach the taught opening.")
-        elif (
-            self.pinch
-            and self.settled
-            and abs(loads["gripper"]) >= 16
-            and self.labels[index]
-            in ("Lift", "Clear post", "Over peg", "Above tip", "Thread")
+        elif self.pinch and self.labels[index] in (
+            "Lift", "Clear post", "Over peg", "Above tip", "Thread"
         ):
-            # The servo holds its last setpoint in transit. Only adjust at
-            # rest, with load still present. Never tighten on a missing part.
-            adjusted = self.pinch.update(current, loads["gripper"], dt, now)
-            if round(adjusted) != round(self.jaw):
-                self.jaw = self.grip_command = adjusted
+            # Keep the preload loop running from the verified grip through
+            # threading. The linkage holds its last position between updates.
+            # No extra closure after contact disappears.
+            if abs(loads["gripper"]) >= 16:
+                adjusted = self.pinch.update(current, loads["gripper"], dt, now)
+                if round(adjusted) != round(self.jaw):
+                    self.jaw = self.grip_command = adjusted
         if self.route.guard:
             command = (*[round(body[n]) for n in BODY], round(self.jaw))
             check_range(command, self.route.limits)

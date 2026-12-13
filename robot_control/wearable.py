@@ -1034,6 +1034,10 @@ class WearableRobot:
                 self.scan_guard(self.scan.ticket, telemetry_started)
                 if self.scan.grip_command is not None:
                     arm.move_gripper(self.scan.grip_command)
+                    if isinstance(self.scan, TransferDrive) and not self.scan.stroke:
+                        # A preload update must not skip this tick's body command.
+                        self.scan_guard(self.scan.ticket, telemetry_started)
+                        arm.move_raw(targets)
                 elif not self.scan.grip or self.scan.grip.ready:
                     arm.move_raw(targets)
             if self.enabled and not new_arm:
