@@ -272,6 +272,13 @@ class StackGuard:
     bounds: tuple
     retry_of: "StackGuard | None" = None
 
+    @property
+    def pinch_floor(self):
+        low, high = self.bounds
+        # At most 0.85% of travel past geometric contact. Keep the same
+        # 12-tick margin used by every other physical goal.
+        return low + max(12, round((high - low) * (self.layout.pinch - 0.85) / 100))
+
     def allows_retry(self, previous, revised, cut):
         """Accept a new insertion zone only at the first checked, closed hover."""
         other = revised.guard
@@ -400,6 +407,8 @@ def recenter_stack(route, layout, ring):
 def plan_stack(layout, start, encoder, bounds):
     """Return a checked route and preview, with no access to the serial bus."""
     limits = (*encoder.limits, bounds)
+    guard = StackGuard(layout, encoder, bounds)
+    tight = 100 * (guard.pinch_floor - bounds[0]) / (bounds[1] - bounds[0])
     origin = encoder.raw_pose(start, bounds)
     check_range(origin, limits)
     recovery = needs_rise(start, layout)
@@ -448,6 +457,16 @@ def plan_stack(layout, start, encoder, bounds):
                 minimum, gap - (layout.surface_mm * 0.001 if label in INSERTION else 0)
             )
             final = i == len(segment) - 1
+            if holding or (label == "Grip" and final):
+                # The preview shows the rigid rim. Check the tighter commanded
+                # pose too, including the empty return after a miss.
+                tight_pose = [*pose[:5], tight]
+                tight_gap = check_obstacles(
+                    tight_pose, layout, low=True, insertion=label in INSERTION
+                )
+                if label in INSERTION and tight_gap < pickup_z - layout.floor + 0.0047:
+                    raise ValueError("Too little clearance for the tighter pinch.")
+                minimum = min(minimum, tight_gap - layout.surface_mm * 0.001)
             if (
                 label in ("Lower", "Center", "Straddle")
                 and gap < pickup_z - layout.floor + RING_HEIGHT + 0.003
@@ -513,9 +532,7 @@ def plan_stack(layout, start, encoder, bounds):
                 {**frames[-1], "time": time, "ring": ring.tolist(), "label": "Settle"}
             )
         previous = q
-    route = Route(
-        origin, tuple(goals), limits, guard=StackGuard(layout, encoder, bounds)
-    )
+    route = Route(origin, tuple(goals), limits, guard=guard)
     route.validate(origin, limits)
     return route, {
         "start": list(start),

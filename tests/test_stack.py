@@ -43,7 +43,7 @@ from damascus.stack_vision import (
 from damascus.targets import Targets
 from damascus.workspace import PIVOT_X
 from robot_control.joints import BODY, JOINTS
-from robot_control.transfer import TransferDrive
+from robot_control.transfer import RingPinch, TransferDrive
 from robot_control.wearable import load_config
 from tests.test_rim_track import PROJECTION, K, T
 from tests.test_transfer import station
@@ -76,6 +76,18 @@ def picture(layout, *, post=True, hole=True):
             v = ((p - T[:3, 3]) @ T[:3, :3])[2]
             cv2.fillConvexPoly(depth, np.rint(uv).astype("i"), float(v))
     return image, depth
+
+
+def test_ring_pinch_regulates_the_logged_weak_close_without_overtravel():
+    grip = RingPinch(1729, 1716, 1527, 500)
+    targets = [grip.update(1735, 36, 0.01, i / 100) for i in range(60)]
+    assert min(targets) == targets[-1] == 1716
+    assert max(abs(np.diff(targets))) <= 0.401
+    assert grip.update(1735, 420, 0.01, 0.61) == 1716
+    assert grip.update(1735, 460, 0.01, 0.62) > 1716
+    assert grip.update(1754, 36, 0.01, 0.63) >= 1754 - 1527 * 0.018
+    for i in range(50):
+        assert grip.update(1735, 465, 0.01, 0.64 + i / 100) <= 1729
 
 
 def test_dark_ring_uses_hole_and_light_support_and_real_post_height():
@@ -562,7 +574,19 @@ def test_vertical_stack_worker_completes_all_stops_on_fake_encoders(adjust, retr
             assert state["scan_index"] == index, state["message"]
             continuation = None
             if state["scan_settled"]:
-                assert tuple(bus.position[n] for n in JOINTS) == route.goals[index][1]
+                name, expected = route.goals[index]
+                assert tuple(bus.position[n] for n in BODY) == expected[:5]
+                if name in (
+                    "Grip",
+                    "Lift",
+                    "Clear post",
+                    "Over peg",
+                    "Above tip",
+                    "Thread",
+                ) or (name == "Approach" and route.guard.retry_of):
+                    assert bus.position["gripper"] == route.guard.pinch_floor
+                else:
+                    assert bus.position["gripper"] == expected[5]
                 if adjust and index == 1 + int(retry):
                     _, continuation = recenter_stack(
                         route, layout, tuple(np.add(layout.ring, [0.002, 0, 0]))

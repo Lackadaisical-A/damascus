@@ -84,6 +84,7 @@ export default function TransferRun({
             : status.lift === 'lifted'
               ? 'Lift verified, tracking the peg'
               : 'Checking pickup'}
+          {status.jawLoad != null && ` · Jaw load ${(status.jawLoad / 10).toFixed(1)}%`}
         </strong>
       )}
       <span>
@@ -98,7 +99,7 @@ export default function TransferRun({
           onChange={(e) => confirm(e.target.checked)}
         />
         Empty jaws, rail secured, everyone clear. I’m at the power switch.
-        {stack && ' Allow joint corrections, up to 3 mm of centering and one checked retry within 20 mm of the original ring while held.'}
+        {stack && ' Allow a firmer rim pinch, joint corrections, up to 3 mm of centering and one checked retry within 20 mm of the original ring while held.'}
         {feedback && ' Allow live adjustments and one retry while held.'}
       </label>
       <button

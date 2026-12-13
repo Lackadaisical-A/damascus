@@ -195,6 +195,7 @@ export type Snapshot = {
     attempt: number
     queries: number
     lift: 'lifted' | 'miss' | null
+    jawLoad?: number | null
   } | null
   scan?: {
     state:

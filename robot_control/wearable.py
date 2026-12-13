@@ -1134,6 +1134,7 @@ class WearableRobot:
                 else None,
                 scan_index=self.scan.index if self.scan is not None else None,
                 scan_settled=bool(self.scan and self.scan.settled),
+                scan_jaw_goal=round(self.scan.jaw) if isinstance(self.scan, TransferDrive) else None,
                 scan_correcting=bool(getattr(self.scan, "trimming", False)),
                 scan_trim=(
                     {n: round(v, 2) for n, v in self.scan.trim.items()}

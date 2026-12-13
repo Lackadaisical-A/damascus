@@ -359,6 +359,14 @@ def test_confirmed_miss_requires_two_views_and_a_fresh_checked_retry(
         held(2.9 + i / 10)
     assert t.job is not None and t.route is old
     t.job.result(timeout=8)
+    # Reproduce the shoulder settling during the missed lift's hover check.
+    rig.state["scan_settled"] = False
+    rig.pose[1] -= 0.61
+    held(3.14)
+    assert t.index == 7 and not t.readings
+    rig.robot.refresh_scan.assert_called_with(t.ticket, 7)
+    rig.state["scan_settled"] = True
+    held(3.18)
     held(3.2)
     held(3.3)
     held(3.4)
@@ -407,6 +415,45 @@ def test_ambiguous_miss_never_requests_a_retry(checked, monkeypatch, fault):
     with pytest.raises(ValueError):
         t.missed_ring(f, s.rig.pose, 101 if fault == "load" else 0, high=True)
     assert t.job is None and t.tries == 1
+
+
+@pytest.mark.parametrize("case", ["small", "timeout", "drift", "release"])
+def test_settling_requires_fresh_views_and_keeps_the_same_watchdog(checked, case):
+    s, t, owner, held, _ = checked
+    confirm(s, t, owner)
+    held(2)
+    rig = s.rig
+    rig.state.update(
+        enable_request={"id": t.ticket, "ok": True}, scan_index=0, scan_settled=True
+    )
+    held(2.1)
+    held(2.2)
+    held(2.3)
+    assert len(t.readings) == 2
+    rig.state["scan_settled"] = False
+    rig.pose[1] -= 0.58
+    held(2.4)
+    assert not t.readings and t.index == 0
+    if case == "timeout":
+        with pytest.raises(ValueError, match="did not settle"):
+            held(4.1)
+    elif case == "drift":
+        rig.pose[1] -= 0.6
+        with pytest.raises(ValueError, match="drifted"):
+            held(2.5)
+    elif case == "release":
+        s.command("transfer_end", owner=owner, token=t.ticket)
+        assert s.phase == "stopped" and s.transfer is None
+    else:
+        rig.state["scan_settled"] = True
+        held(3.0)
+        held(3.05, new=False)
+        assert not t.readings
+        held(3.1)
+        held(3.2)
+        assert t.index == 0
+        held(3.3)
+        assert t.index == 1
 
 
 def test_noisy_centers_do_not_replan_or_advance(checked):

@@ -1145,7 +1145,8 @@ class Session:
             ),
             transferFeedback=(
                 dict(attempt=self.transfer.tries, queries=self.transfer.queries,
-                     lift=self.transfer.lift)
+                     lift=self.transfer.lift,
+                     jawLoad=abs(rig.state["loads"]["gripper"]) if rig and rig.state else None)
                 if self.phase=="transfer" and self.transfer else None
             ),
             workspace=asdict(self.workspace),

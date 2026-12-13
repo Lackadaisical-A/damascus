@@ -258,6 +258,10 @@ def verify_waypoint(label, frame, pose, layout, *, lifted=False):
         # closure check fit at the new location. Depth must still prove lift.
         where = layout.grasped if label == "Grip" else layout.pickup
         inside, outside = rim_distances(pose, where)
+        if label == "Grip" and layout.pinch - 1 <= pose[5] < layout.pinch:
+            # The empty jaw may consume the entire preload. Test alignment
+            # at first contact. Only camera evidence at Lift can prove a grasp.
+            _, outside = rim_distances([*pose[:5], layout.pinch], where)
         if (
             min(inside, outside) < -1.25
             or (label == "Straddle" and min(inside, outside) < 1)
@@ -382,6 +386,39 @@ class StackTransfer(Transfer):
         self.hidden_since = None
         self.recover_until = 0.0
         self.empty_views = 0
+        self.verify_pose = self.unsteady = None
+        self.settle_time = 0.0
+
+    def settling(self, session, label, pose, target, settled, frame):
+        """A small encoder shift invalidates camera samples, not the entire take."""
+        if self.since is None:
+            if settled:
+                self.verify_pose = tuple(pose)
+            return False
+        if settled and self.unsteady is None:
+            return False
+        if self.unsteady is None:
+            self.unsteady = session.now
+        elapsed = session.now - self.unsteady
+        actual = tool(pose)[:3, 3]
+        shift = np.linalg.norm(actual - tool(self.verify_pose)[:3, 3])
+        self.diagnostic["settlingMm"] = round(float(shift) * 1000, 2)
+        if (
+            self.settle_time + elapsed > 1.6
+            or max(abs(np.subtract(pose[:5], self.verify_pose[:5]))) > 1.0
+            or not shift <= 0.005
+            or not np.linalg.norm(actual - tool(target)[:3, 3]) <= 0.008
+        ):
+            raise ValueError(f"{label} · Arm drifted or did not settle. Holding.")
+        self.readings.clear()
+        self.frame_seen = frame.stamp
+        if settled:
+            self.settle_time += elapsed
+            self.since += elapsed
+            self.unsteady = None
+        session.message = f"{label} · Settling for fresh depth · Release to hold"
+        session.rig.robot.refresh_scan(self.ticket, self.index)
+        return True
 
     def stable_center(self):
         points = np.array([reading.ring for reading in self.readings])
@@ -543,14 +580,22 @@ class StackTransfer(Transfer):
             "errorMm": np.round(offset, 2).tolist(),
             "correctionTicks": state.get("scan_trim"),
             "correcting": correcting,
+            "gripLoad": state["loads"]["gripper"],
+            "gripCommand": state.get("scan_jaw_goal"),
+            "settleMs": round(self.settle_time * 1000),
             "pickupCorrectionMm": np.round(
                 np.subtract(self.layout.ring, self.reviewed.ring) * 1000, 2
             ).tolist(),
         }
         if index == self.index and (label == "Lift" or label in CARRY):
-            if (
-                self.grasp_opening is None
-                or not abs(rig.pose[5] - self.grasp_opening) <= 1.0
+            closing_empty = (
+                label == "Lift"
+                and self.grasp_opening is not None
+                and self.layout.pinch - 1 <= rig.pose[5] < self.grasp_opening - 1
+                and abs(state["loads"]["gripper"]) < 100
+            )
+            if self.grasp_opening is None or (
+                not closing_empty and not abs(rig.pose[5] - self.grasp_opening) <= 1.0
             ):
                 raise ValueError(
                     "Gripper opening changed after pickup. Check for a slip. Holding."
@@ -560,6 +605,10 @@ class StackTransfer(Transfer):
             self.diagnostic["estimatedRing"] = center_of_grip(
                 rig.pose, self.layout
             ).tolist()
+        if index == self.index and self.settling(
+            session, label, rig.pose, target, state["scan_settled"], frame
+        ):
+            return
         if index == self.index and state["scan_settled"]:
             if self.since is None:
                 self.since = session.now
@@ -612,6 +661,10 @@ class StackTransfer(Transfer):
                         ring = self.missed_ring(
                             frame, pose, state["loads"]["gripper"], high=retry_hover
                         )
+                        if label == "Lift" and closing_empty and ring is None:
+                            raise TargetHidden(
+                                "Possible slip. Looking for the ring on the table."
+                            )
                     if ring is None:
                         verify_waypoint(
                             label,
@@ -687,8 +740,6 @@ class StackTransfer(Transfer):
                 session.message = (
                     f"{display} · Verifying {len(self.readings)}/3 · Release to hold"
                 )
-        elif index == self.index and self.since is not None:
-            raise ValueError("Arm moved during stack verification. Holding.")
         rig.robot.refresh_scan(self.ticket, self.index)
 
 

@@ -21,6 +21,8 @@ def check_range(values, limits, *, margin=False):
 
 
 class RouteGuard(Protocol):
+    @property
+    def pinch_floor(self) -> int: ...
     def __call__(self, label: str, raw: tuple) -> None: ...
     def within_goal(self, label: str, measured: tuple, goal: tuple) -> bool: ...
     def allows_retry(self, previous: "Route", revised: "Route", cut: int) -> bool: ...
@@ -53,11 +55,38 @@ class Route:
             last = raw
 
 
+class RingPinch:
+    """Small position preload on the rim. Present_Load is signed effort, not force."""
+
+    def __init__(self, nominal, floor, span, limit):
+        self.nominal = nominal
+        self.floor = floor
+        self.target = float(nominal)
+        self.lead = span * 0.018
+        self.limit = limit
+        self.still = None
+
+    def update(self, measured, load, dt, now):
+        # Approach the contact from the closing direction. Stay below the
+        # transfer trip, retain the travel margin, and never chase a slip.
+        previous = round(self.target)
+        if abs(load) >= self.limit * 0.90 or load < -100:
+            self.target = min(self.nominal, self.target + 90 * min(dt, 0.03))
+        elif abs(load) < self.limit * 0.80:
+            self.target = min(
+                self.nominal,
+                max(self.floor, measured - self.lead, self.target - 40 * min(dt, 0.03)),
+            )
+        if self.still is None or round(self.target) != previous:
+            self.still = now
+        return self.target
+
+
 class TransferDrive(ScanDrive):
     """Reuse the scan's limited-speed, measured-progress joint interpolator.
 
-    Separate the opening, close and release from all body movement. Command
-    demonstrated aperture only. Never squeeze further to seek a contact load.
+    Separate jaw strokes from all body movement. Only the checked ring route
+    has a small preload range. Taught transfers keep the recorded aperture.
     """
 
     def __init__(self, permit, measured, limits, config, now):
@@ -71,6 +100,7 @@ class TransferDrive(ScanDrive):
         self.span_ticks = limits[-1][1] - limits[-1][0]
         self.jaw = measured["gripper"]
         self.grip = self.grip_command = None
+        self.pinch = None
         self.begin(measured, now)
 
     def install(self, route):
@@ -107,6 +137,8 @@ class TransferDrive(ScanDrive):
     def advance(self, index, now):
         super().advance(index, now)
         self.stroke = self.labels[index] in ("Set opening", "Grip", "Release")
+        if self.stroke or self.labels[index] == "Approach":
+            self.pinch = None
         self.stroke_end = now + 6
         self.at_jaw = None
         self.waited = 0
@@ -232,7 +264,8 @@ class TransferDrive(ScanDrive):
         check_range(tuple(positions[n] for n in JOINTS), tuple(self.limits.values()))
         if torque["gripper"] != 1:
             raise ValueError("Gripper torque lost.")
-        if not abs(loads["gripper"]) < min(self.config["gripper_max_load"], 500):
+        limit = min(self.config["gripper_max_load"], 500)
+        if not abs(loads["gripper"]) < limit:
             raise ValueError("Transfer paused on gripper load. Check the jaws.")
         current = positions["gripper"]
         if abs(current - self.jaw) > 0.040 * self.span_ticks:
@@ -251,24 +284,49 @@ class TransferDrive(ScanDrive):
             body = {n: self.commanded(n) for n in BODY}
         if self.stroke:
             goal = self.jaws[index]
-            step = min(dt, 0.03) * 0.24 * self.span_ticks
-            direction = 1 if goal >= self.jaw else -1
-            room = 0.018 * self.span_ticks + direction * (current - self.jaw)
-            self.jaw += direction * min(step, abs(goal - self.jaw), max(0, room))
+            if self.pinch is None:
+                step = min(dt, 0.03) * 0.24 * self.span_ticks
+                direction = 1 if goal >= self.jaw else -1
+                room = 0.018 * self.span_ticks + direction * (current - self.jaw)
+                self.jaw += direction * min(step, abs(goal - self.jaw), max(0, room))
+                if (
+                    self.route.guard
+                    and self.labels[index] == "Grip"
+                    and abs(self.jaw - goal) < 0.5
+                ):
+                    self.pinch = RingPinch(
+                        goal, self.route.guard.pinch_floor, self.span_ticks, limit
+                    )
+            if self.pinch:
+                self.jaw = self.pinch.update(current, loads["gripper"], dt, now)
             self.grip_command = self.jaw
-            if (
-                abs(goal - current) <= 0.019 * self.span_ticks
-                and abs(goal - self.jaw) < 1
+            if abs(self.jaw - current) <= 0.019 * self.span_ticks and (
+                self.pinch is not None or abs(goal - self.jaw) < 1
             ):
                 if self.at_jaw is None:
                     self.at_jaw = now
             else:
                 self.at_jaw = None
             self.settled = bool(
-                self.settled and self.at_jaw is not None and now - self.at_jaw >= 0.2
+                self.settled
+                and self.at_jaw is not None
+                and now - self.at_jaw >= 0.2
+                and (not self.pinch or now - self.pinch.still >= 0.16)
             )
             if now > self.stroke_end and not self.settled:
                 raise ValueError("Gripper could not reach the taught opening.")
+        elif (
+            self.pinch
+            and self.settled
+            and abs(loads["gripper"]) >= 16
+            and self.labels[index]
+            in ("Lift", "Clear post", "Over peg", "Above tip", "Thread")
+        ):
+            # The servo holds its last setpoint in transit. Only adjust at
+            # rest, with load still present. Never tighten on a missing part.
+            adjusted = self.pinch.update(current, loads["gripper"], dt, now)
+            if round(adjusted) != round(self.jaw):
+                self.jaw = self.grip_command = adjusted
         if self.route.guard:
             command = (*[round(body[n]) for n in BODY], round(self.jaw))
             check_range(command, self.route.limits)
