@@ -17,6 +17,7 @@ from .grasp_check import hand_preview, hand_states, live_opening
 from .pad_scan import PadScan, idle_scan, pickup_projection, sensor_check
 from .policy import BASE, MAX_SAMPLES, validate_samples
 from .rollout import MAX_QUERIES, geometry, table_points
+from .ring_demos import RingDemos, RingTake
 from .workspace import Workspace
 
 MOTION = {
@@ -73,6 +74,8 @@ class Session:
     def __init__(self, rig, policy, speaker, skills=None):
         self.rig, self.policy, self.speaker = rig, policy, speaker
         self.skills = skills
+        self.ring_demos = RingDemos(BASE / "recordings" / "ring-demos")
+        self.ring_take = None
         self.save_job = None
         self.library_run = None
         self.transfer = None
@@ -234,6 +237,7 @@ class Session:
         self.speaker.say("")
 
     def hold(self, *, release=False, reason=None):
+        self.ring_take = None
         if self.transfer:
             self.transfer.finish(self, reason or self.message)
         self.transfer = None
@@ -281,7 +285,9 @@ class Session:
         if self.phase not in IDLE | {"ready", "preparing"}:
             raise ValueError("Stop the current demonstration first.")
         if self.stack_pending():
-            raise ValueError("Exit Ring on peg before starting a teaching session.")
+            if not self.ring_demos.slot:
+                raise ValueError("Choose a demo slot to record again.")
+            self.hand = self.rig.hand = False
         if self.hand and redo:
             raise ValueError("Choose PAUL to recalibrate the wearable.")
         self.hold()
@@ -467,6 +473,15 @@ class Session:
         )
 
     def finish(self):
+        if self.ring_take is not None:
+            take = self.ring_take
+            self.hold()
+            info = self.ring_demos.save(take)
+            self.set("idle", f"Demo {take.slot} saved. " + (
+                info["issue"] or ("Reset the ring for the next take." if self.ring_demos.slot
+                else "Select your demos for Instant Policy.")
+            ))
+            return
         if self.covered:
             self.stop(
                 "Block still covered. The unverified end of the take was discarded.",
@@ -635,6 +650,18 @@ class Session:
                 if action in ("voice", "click"):
                     self.stop("Transfer interrupted. Check the arm.")
                 return
+            if action == "ring_slot":
+                slot = args.get("target")
+                if (self.phase in IDLE and self.stack_pending() and not self.library_run
+                    and type(slot) is int and 1 <= slot <= 4):
+                    self.ring_demos.slot = slot
+                    self.transfer = None
+                    self.revision += 1
+                return
+            if action == "ring_button" and not self.stack_pending():
+                return
+            if action == "ring_button":
+                action = "click"
             if action == "transfer_begin":
                 if self.phase not in IDLE or not self.transfer or self.sim:
                     raise ValueError("Check the real path first.")
@@ -823,13 +850,20 @@ class Session:
                     self.revision += 1
                 return
             if action == "click":
-                if self.hand and self.phase != "teaching":
+                if self.voice_state or self.library_run or self.now - self.last_heartbeat > 1.5:
                     return
-                action = {
-                    "ready": "confirm",
-                    "range_ready": "confirm",
-                    "teaching": "finish",
-                }.get(self.phase)
+                if self.hand and not self.stack_pending() and self.phase != "teaching":
+                    return
+                if self.phase in IDLE and not self.sim:
+                    if self.stack_pending() and (self.transfer or not self.ring_demos.slot):
+                        return
+                    action = "prepare"
+                else:
+                    action = {
+                        "ready": "confirm",
+                        "range_ready": "confirm",
+                        "teaching": "finish",
+                    }.get(self.phase)
                 if not action:
                     return
             if action == "hand_begin" and (
@@ -905,6 +939,10 @@ class Session:
             elif action == "confirm" and not self.hand and self.phase == "ready":
                 if not self.policy.ready or (self.rig and self.rig.missing()):
                     raise ValueError("Recheck your devices before calibration.")
+                if self.stack_pending():
+                    self.ring_take = RingTake(
+                        self.ring_demos.slot, self.rig.frame, self.workspace.z
+                    )
                 self.authorized = True
                 self.capture("recenter" if self.use_mounts else "a")
             elif action == "finish" and self.phase == "teaching":
@@ -1078,6 +1116,8 @@ class Session:
             if (self.sim and age > 0.6) or (self.rig and self.rig.aligned()):
                 self.set(
                     "teaching",
+                    "Pick up the ring and place it over the peg. Click once to save."
+                    if self.ring_take is not None else
                     "Move the block into the tray. Click once when you’re done.",
                 )
                 self.last_sample = now - 0.11
@@ -1088,6 +1128,14 @@ class Session:
                 raise ValueError("Motor release could not be verified.")
             if self.rig and not self.hand and not self.rig.aligned():
                 raise ValueError("Following stopped. Recheck calibration.")
+            if self.ring_take is not None:
+                if now - self.last_sample >= 0.097 and self.ring_take.sample(self.rig):
+                    self.last_sample = self.last_good = now
+                if now - self.last_good > 0.5:
+                    raise ValueError("No synchronized camera and arm reading for 0.5 s.")
+                if len(self.ring_take.rows) >= MAX_SAMPLES or age >= 120:
+                    self.finish()
+                return
             if now - self.last_sample >= 0.097:
                 obs = (
                     sim.observe(age, self.workspace.height)
@@ -1179,6 +1227,9 @@ class Session:
             tracking=f.tracking if f else "",
             trackingQuality=getattr(f, "quality", None),
             stack=getattr(f, "stack", None) or self.stack_pending(),
+            ringDemos=list(self.ring_demos.slots.values()),
+            ringSlot=self.ring_demos.slot,
+            ringCount=len(self.ring_take.rows) if self.ring_take else 0,
             bottle=getattr(f, "bottle", None),
             can=getattr(f, "can", None),
             covered=len(self.covered),

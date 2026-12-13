@@ -238,6 +238,8 @@ def app_for(simulate=False):
                     )
                 elif msg.get("revision") == s.revision and action in (
                     "transfer_begin",
+                    "ring_button",
+                    "ring_slot",
                     "scan_connect",
                     "scan_table",
                     "scan_plan",
@@ -322,6 +324,8 @@ if __name__ == "__main__":
         port=args.port,
         ws_max_size=4096,
         access_log=False,
+        # Don't let a stale multipart camera stream block session.close().
+        timeout_graceful_shutdown=4,
         ws="websockets-sansio",
     )
     if args.paired:

@@ -69,8 +69,10 @@ def predict(model, data, demo):
     start = data["start"]
     obs = transform_pcd(subsample_pcd(data["scene"]), np.linalg.inv(start))
     live = dict(obs=[obs], grips=[int(data["open"])], T_w_es=[start])
+    demos = demo if isinstance(demo, list) else [demo]
+    model.set_num_demos(len(demos))
     with torch.no_grad():
-        actions, grip = model.predict_actions(dict(demos=[demo], live=live))
+        actions, grip = model.predict_actions(dict(demos=demos, live=live))
     a = np.asarray(actions)
     g = np.asarray(grip).reshape(-1)
     if (
@@ -135,7 +137,16 @@ if __name__ == "__main__":
                 with np.load(
                     io.BytesIO(sys.stdin.buffer.read(length)), allow_pickle=False
                 ) as data:
-                    if "poses" in data:
+                    if "demo_count" in data:
+                        demo = None
+                        count = int(data["demo_count"].item())
+                        if not 1 <= count <= 4:
+                            raise ValueError("Expected one to four demonstrations.")
+                        demo = [
+                            condition({k: data[f"d{i}_{k}"] for k in ("poses", "clouds", "grips")})
+                            for i in range(count)
+                        ]
+                    elif "poses" in data:
                         demo = None
                         demo = condition(data)
                     emit(predict(model, data, demo))

@@ -17,6 +17,9 @@ import { usePlayer } from './usePreview'
 import './stack.css'
 
 type Route = Preview & {
+  demoIds: string[]
+  forecasts?: (Preview & { label: string; selected: number })[]
+  cadMesh?: boolean
   revision: number
   example: boolean
   slideMm: number
@@ -37,31 +40,50 @@ export default function StackPanel({ s, online, send }: Props) {
   const [closeup, setCloseup] = useState(true)
   const [mask, setMask] = useState(true)
   const [preview, show] = useState<Route>()
+  const [source, setSource] = useState(-1)
   const [live, setLive] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [review, setReview] = useState(false)
+  const [excluded, exclude] = useState<string[]>([])
+  const demos = s.ringDemos ?? []
+  const selection = demos.filter(d => !d.issue && !excluded.includes(d.id))
+  const idle = ['idle', 'stopped', 'error'].includes(s.phase)
+  const primary = idle
+    ? s.ringSlot ? 'Set up demo ' + s.ringSlot : ''
+    : s.phase === 'ready'
+      ? 'Recenter & follow'
+      : s.phase === 'range_ready'
+        ? 'Capture pose'
+        : s.phase === 'teaching' ? 'Save demo ' + s.ringSlot : ''
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
   const running = s.phase === 'transfer'
+  const reviewing = running || (review && idle)
+  const raw = preview?.forecasts?.[source]
+  const active = raw ?? preview
   const player = usePlayer(
-    preview,
-    preview?.transferId ?? 'example-' + preview?.revision,
+    active,
+    (preview?.transferId ?? 'prediction-' + preview?.revision) + '/' + source,
     running,
   )
-  const showPath = preview && !running && !live
+  const showPath = preview && reviewing && !running && !live
   const carrying = running && view.carryMode
-  const liveRing = carrying ? view.carriedRing : view.ring ?? view.liftedRing ?? view.lastRing
+  const liveRing = carrying ? view.carriedRing : view.trackedRing ?? view.ring ?? view.liftedRing ?? view.lastRing
   const heightMm = (point: number[]) => Math.round((point[2] - s.floor) * 1000)
   const ringStatus = carrying
     ? view.carriedRing
       ? 'Gripper estimate · ~' + heightMm(view.carriedRing) + ' mm above table'
       : 'Waiting for joint readings'
+    : view.trackedRing
+      ? (view.rimDepth ? 'CAD + depth · ' + view.rimDepth.points + ' points' : view.rimOutline ? 'CAD + outline · ' + view.rimOutline.points + ' edges' : 'Grip estimate') + ' · ~' + heightMm(view.trackedRing) + ' mm'
     : view.liftedRing
       ? 'Lifted · ~' + heightMm(view.liftedRing) + ' mm above table'
       : view.lastRing
         ? 'Last seen · ' + (view.ringAgeMs ?? 0) + ' ms ago'
         : undefined
   const locked = !online || !s.changeable || busy || running
-  const stale = preview && !running && preview.revision !== s.revision
+  const stale = preview && !running && (preview.revision !== s.revision ||
+    preview.demoIds?.join() !== selection.map(d => d.id).join())
   const changeHeight = Number(height) !== view.riseMm
   const reviewed = !!preview?.transferId && !changeHeight && !stale
   useEffect(() => () => request.current?.abort(), [])
@@ -71,10 +93,12 @@ export default function StackPanel({ s, online, send }: Props) {
     request.current = c
     setBusy(true)
     show(undefined)
+    setSource(-1)
     setLive(false)
     setError('')
     try {
-      const r = await fetch('/api/stack/check?example=' + example, {
+      const query = new URLSearchParams({ example: String(example), demos: selection.map(d => d.id).join(',') })
+      const r = await fetch('/api/stack/check?' + query, {
         method: 'POST',
         signal: c.signal,
       })
@@ -98,16 +122,16 @@ export default function StackPanel({ s, online, send }: Props) {
       <div className="topline">
         <div>
           <div className="kicker">
-            <span /> PAUL STACK · CAD ROUTE
+            <span /> PAUL · INSTANT POLICY
           </div>
           <h1>Ring on peg</h1>
         </div>
         <button
           className="again"
-          disabled={locked}
+          disabled={locked || !idle}
           onClick={() => send('pick', { target: 'standard' })}
         >
-          <ArrowLeft /> Teaching
+          <ArrowLeft /> Other tasks
         </button>
       </div>
       <div className="stackGrid">
@@ -170,14 +194,14 @@ export default function StackPanel({ s, online, send }: Props) {
               <Box />{' '}
               {running
                 ? 'Measured arm'
-                : showPath && preview.example
-                  ? 'Example route'
+                : showPath && (preview.example || raw)
+                  ? 'Instant Policy'
                   : showPath
                     ? 'Checked path'
                     : 'Live layout'}
             </h2>
             <div className="tabs">
-              {preview && !running && (
+              {preview && reviewing && !running && (
                 <button aria-pressed={live} onClick={() => setLive(!live)}>
                   {live ? 'Show path' : 'Show live'}
                 </button>
@@ -198,10 +222,10 @@ export default function StackPanel({ s, online, send }: Props) {
               floor={s.floor}
               workspace={s.workspace}
               pose={showPath ? (player.scene?.pose ?? s.pose) : s.pose}
-              ring={showPath ? (player.scene?.ring ?? preview.ring) : liveRing}
+              ring={showPath ? (player.scene?.ring ?? active?.ring) : liveRing}
               support={showPath ? preview.ring : view.ring}
               peg={showPath ? preview.peg : view.peg}
-              prediction={showPath ? preview : null}
+              prediction={showPath ? active : null}
               cursor={showPath ? player.scene?.index : undefined}
             />
             {!showPath && ringStatus && (
@@ -213,16 +237,92 @@ export default function StackPanel({ s, online, send }: Props) {
               </div>
             )}
           </div>
+          {showPath && preview.forecasts && (
+            <div className="tabs ringTracks" aria-label="Prediction view">
+              <button aria-pressed={!raw} onClick={() => setSource(-1)}>Checked path</button>
+              {preview.forecasts.map((p, i) => (
+                <button key={p.label} aria-pressed={source === i} onClick={() => setSource(i)}>
+                  {['Lower', 'Pinch', 'Carry', 'Release'][i]}
+                </button>
+              ))}
+            </div>
+          )}
           {showPath ? (
             <Timeline player={player} taught />
           ) : (
             <div className="stackLegend">
-              Ø28 mm opening · Ø16 mm shaft · 6 mm radial clearance
+              {view.cadMesh ? 'PAUL Stack · 3MF' : 'Stack profiles'} · Ø28 mm bore · Ø16 mm peg
             </div>
           )}
         </section>
       </div>
-      <section className="panel stackRun">
+      {!running && (
+        <section className="panel ringTeacher">
+          <div className="demoHeader">
+            <h2>PAUL demonstrations</h2>
+            <span>{selection.length} of 4 selected</span>
+          </div>
+          <div className="demoSlots">
+            {[1, 2, 3, 4].map(slot => {
+              const take = demos.find(d => d.slot === slot)
+              const checked = !!take && selection.includes(take)
+              return (
+                <div key={slot} data-current={!reviewing && slot === s.ringSlot}>
+                  <button disabled={!idle || locked} onClick={() => {
+                    setReview(false)
+                    show(undefined)
+                    send('ring_slot', {target: slot})
+                  }}>
+                    <strong>Demo {slot}</strong>
+                    <small>{take ? take.seconds + ' s · ' + (take.issue ? 'Check take' : 'Saved') : 'Empty'}</small>
+                  </button>
+                  {take && !take.issue && (
+                    <input type="checkbox" aria-label={'Use demo ' + slot}
+                      checked={checked} disabled={locked || !idle}
+                      onChange={() => {
+                        show(undefined)
+                        exclude(checked ? [...excluded, take.id] : excluded.filter(id => id !== take.id))
+                      }} />
+                  )}
+                </div>
+              )
+            })}
+          </div>
+          {!reviewing && (
+            <>
+              <p role="status" className={s.notice || s.phase === 'error' ? 'stackWarn' : ''}>
+                {s.notice || (idle && !s.ringSlot && demos.length === 4
+                  ? 'All four takes saved. Select the demos to use, then choose Instant Policy.'
+                  : idle && !s.message.startsWith('Demo ') && s.phase !== 'error'
+                  ? view.teachingReady
+                    ? 'Ready to teach. Open the jaws, pinch the rim, place the ring, then open and lift clear.'
+                    : 'Show the ring and peg together. Leave the hole visible until setup finishes.'
+                  : s.message)}
+                {s.phase === 'teaching' && ' · ' + s.elapsed.toFixed(1) + ' s · ' + s.ringCount + ' samples'}
+                {s.remaining > 0 && ' · ' + Math.ceil(s.remaining) + ' s'}
+              </p>
+              <div className="demoHeader">
+                <button className="primary" disabled={!primary || !online || !!s.voice || (idle && !s.changeable)}
+                  onClick={() => send('ring_button')}>
+                  {primary || (idle ? 'Choose a slot to redo' : s.phase === 'aligning' ? 'Aligning…' : 'Preparing…')}
+                </button>
+                <small>Single press on PAUL does the same</small>
+              </div>
+            </>
+          )}
+          <button className="again" disabled={locked || !idle || (!reviewing && !selection.length)}
+            onClick={() => {
+              show(undefined)
+              setReview(!reviewing)
+              setError('')
+              if (!reviewing && ready && s.arm && s.policy) void check(false)
+              if (reviewing && s.ringSlot) send('ring_slot', {target: s.ringSlot})
+            }}>
+            {reviewing ? 'Back to recording' : 'Use selected demos with Instant Policy'}
+          </button>
+        </section>
+      )}
+      {reviewing && <section className="panel stackRun">
         <div>
           <h2>
             <Crosshair /> Center the fixed tip
@@ -230,7 +330,7 @@ export default function StackPanel({ s, online, send }: Props) {
           <p>
             The fixed tip enters the hole. Only the outer finger closes.
             {preview
-              ? ` Leave ${preview.slideMm} mm for the ring to slide toward the arm.`
+              && !preview.example ? ` Leave ${preview.slideMm} mm for the ring to slide toward the arm.`
               : ' Leave room for the ring to slide toward the arm.'}
             {' '}After a confirmed miss, Studio can recheck the center and try once more.
             Click Run once to start the whole sequence. Pause or Esc holds the arm.
@@ -278,7 +378,7 @@ export default function StackPanel({ s, online, send }: Props) {
                   ? 'Apply the support height before checking.'
                   : issue ||
                     (ready
-                      ? 'Ring and peg stable. Check the path with the arm resting high and clear.'
+                      ? reviewed ? 'Path ready. Review the sweep before running.' : 'Ring and peg stable. Start with the empty arm resting high and clear.'
                       : 'Checking the ring and peg…')}
           </p>
         </div>
@@ -287,17 +387,17 @@ export default function StackPanel({ s, online, send }: Props) {
             <div className="flex gap-3">
               <button
                 className="again"
-                disabled={locked}
+                disabled={locked || !selection.length}
                 onClick={() => check(true)}
               >
-                Preview example
+                Predict in 3D
               </button>
               <button
                 className="primary"
-                disabled={locked || !ready}
+                disabled={locked || !ready || !selection.length}
                 onClick={() => check(false)}
               >
-                {busy ? <LoaderCircle /> : <Scan />} Check real path
+                {busy ? <LoaderCircle /> : <Scan />} {reviewed ? 'Refresh path' : 'Check real path'}
               </button>
             </div>
           ) : (
@@ -309,10 +409,16 @@ export default function StackPanel({ s, online, send }: Props) {
               Connect SO-101
             </button>
           )}
-          {preview?.example && (
-            <p>
-              Example only · Uses the dashed positions and a raised start. It
-              cannot move the arm.
+          {busy && <p role="status">Querying Instant Policy with {selection.length} selected…</p>}
+          {preview && !running && !stale && (
+            <p role="status">
+              <strong>Instant Policy · Demos {preview.demoIds?.map(id => id.split('-')[0]).join(', ')}</strong>
+              <br />
+              {preview.example
+                ? `${preview.queries} queries from the first selected demo’s approach · ${preview.reason}. Preview only.`
+                : raw
+                  ? `Raw ${raw.label} prediction · Target ${raw.selected+1} selected. Orange points exceed the arm’s reach. Return to Checked path to run.`
+                  : 'The model steers descent and carry and requests close and release. Geometry aligns the bore and limits motion. Inspect each prediction under the arm.'}
             </p>
           )}
           {preview?.insertionMm && !running && !stale && (
@@ -322,7 +428,7 @@ export default function StackPanel({ s, online, send }: Props) {
               {preview.riseFirst && ' · Empty jaws rise first'}
             </p>
           )}
-          {reviewed && preview?.transferId && (!live || running) && (
+          {reviewed && preview?.transferId && ((!live && !raw) || running) && (
             <div className="realPath">
               <TransferRun
                 key={preview.transferId}
@@ -351,7 +457,7 @@ export default function StackPanel({ s, online, send }: Props) {
             </p>
           )}
         </div>
-      </section>
+      </section>}
     </main>
   )
 }

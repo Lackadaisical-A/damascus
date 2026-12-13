@@ -114,6 +114,11 @@ export type HandGrip = {
   limit: number
 }
 export type StackView = {
+  teachingReady?: boolean
+  trackedRing?: number[]
+  cadMesh?: boolean
+  rimOutline?: {points: number; center: number[]}
+  rimDepth?: {points: number; sectors: number; rmsMm: number}
   ring?: number[]
   peg?: number[]
   riseMm: number
@@ -190,6 +195,9 @@ type TipComparison = {
 
 export type Snapshot = {
   stack?: StackView | null
+  ringSlot?: number | null
+  ringCount?: number
+  ringDemos?: { slot: number; id: string; count: number; seconds: number; issue: string }[]
   transferActive?: boolean
   transferFeedback?: {
     attempt: number

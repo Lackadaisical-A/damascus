@@ -481,6 +481,7 @@ class Camera:
                 mask, cloud, labels = targets.segment(
                     bgr, object_depth, k, transform, workspace.z, gripper=grip,
                     raw_depth=depth, stack_carry=self.stack_carry, bottle_carry=bottle_carry,
+                    jaw_pct=sample[3] if grip and len(sample) == 4 and workspace.model_offsets else None,
                 )
                 contact = (
                     getattr(targets.bottle, "contact", None)

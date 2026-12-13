@@ -121,6 +121,57 @@
 .stackPage .again {
   padding: 0 16px;
 }
+.ringTeacher {
+  display: grid;
+  gap: 14px;
+  padding: 18px 22px;
+}
+.stackTwin .ringTracks {
+  align-self: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin: 6px 10px 0;
+}
+.stackTwin .ringTracks button {
+  padding: 0 9px;
+  font-size: 12px;
+}
+.demoHeader, .demoSlots > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+.demoHeader span, .ringTeacher small {
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+.ringTeacher p { font-size: 14px; }
+.ringTeacher .primary { min-height: 43px; padding: 0 20px; }
+.demoSlots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px;
+}
+.demoSlots > div {
+  padding: 0 14px;
+  background: #191720;
+  border: 1px solid #36323f;
+  border-radius: 12px;
+}
+.demoSlots > div[data-current=true] {
+  background: #352543;
+  border-color: var(--plum);
+}
+.demoSlots input { width: 19px; height: 19px; accent-color: var(--plum); }
+.demoSlots button {
+  align-items: flex-start;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 0;
+  font-size: 14px;
+}
 @media (max-width: 1060px) {
   .stackGrid {
     grid-template-columns: 1fr 1fr;

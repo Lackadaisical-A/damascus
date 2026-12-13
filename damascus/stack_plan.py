@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from robot_control.transfer import Route, check_range
+from robot_control.transfer import Route, check_range, lift_via
 
 from .encoder import swept_poses
 from .policy import BOUNDS, tool
@@ -21,6 +21,7 @@ from .stack_vision import (
     BORE,
     GUIDE_PEG,
     GUIDE_RING,
+    MAX_PEG_REACH,
     MAX_REACH,
     MAX_SURFACE_MM,
     MIN_FORWARD,
@@ -116,9 +117,9 @@ class StackLayout:
             raise ValueError("Check the ring support and stand heights.")
         if np.linalg.norm(np.subtract(self.ring[:2], self.peg[:2])) < MIN_SPACING:
             raise ValueError("Separate the stand and support.")
-        for point in (self.ring, self.peg):
+        for point, limit in ((self.ring, MAX_REACH), (self.peg, MAX_PEG_REACH)):
             radius = np.linalg.norm(np.subtract(point[:2], [PIVOT_X, 0]))
-            if not MIN_REACH <= radius <= MAX_REACH or point[0] < MIN_FORWARD:
+            if not MIN_REACH <= radius <= limit or point[0] < MIN_FORWARD:
                 raise ValueError("Place the ring and stand near their guides.")
 
 
@@ -218,7 +219,7 @@ def needs_rise(pose, layout):
     return True
 
 
-def check_obstacles(pose, layout, *, low=False, insertion=False):
+def check_obstacles(pose, layout, *, low=False, insertion=False, label=None):
     """Minimum clearance under the complete jaw mesh and above the post."""
     gap = clearance(pose, layout.floor)
     tcp = tool(pose)
@@ -226,12 +227,12 @@ def check_obstacles(pose, layout, *, low=False, insertion=False):
     ring, peg = layout.pickup, np.asarray(layout.peg)
     # Lower travel is confined to the vertical entry, stationary jaw
     # stroke and vertical exit at the registered pickup.
+    offset = np.linalg.norm(center_of_grip(pose, layout)[:2] - layout.grasped[:2])
     at_lip = (
         low
         and insertion
         and not layout.raised
-        and np.linalg.norm(center_of_grip(pose, layout)[:2] - layout.grasped[:2])
-        < 0.012
+        and offset < 0.012
         and tcp[2, 2] < -0.995
     )
     # On bare tables the depth correction belongs to the table itself.
@@ -243,6 +244,12 @@ def check_obstacles(pose, layout, *, low=False, insertion=False):
             f"Need {1000 * INSERTION_GAP:.0f} mm. Holding."
         )
     if not at_lip and gap < 0.018:
+        if label and insertion and not layout.raised:
+            reason = (
+                f"{offset * 1000:.1f} mm from pickup axis (limit 12 mm)"
+                if offset >= 0.012 else "wrist tilted away from vertical"
+            )
+            raise ValueError(f"{label} · Low jaw clearance · {reason}. Holding.")
         if low:
             raise ValueError(
                 "Jaw clearance outside the checked ring entry. Raise the empty arm before checking."
@@ -341,11 +348,12 @@ class StackGuard:
         if np.any(q < BOUNDS[0]) or np.any(q > BOUNDS[1]):
             raise ValueError(f"{label} adjustment would exceed the joint range.")
         check_obstacles(
-            pose, self.layout, low=label not in HOVER, insertion=label in INSERTION
+            pose, self.layout, low=label not in HOVER, insertion=label in INSERTION,
+            label=label,
         )
 
 
-def retry_stack(route, index, ring):
+def retry_stack(route, index, ring, guidance=None):
     """Compile exactly one fresh approach, including its move from Clear post."""
     guard = route.guard
     if (
@@ -360,11 +368,12 @@ def retry_stack(route, index, ring):
     scene = replace(guard.layout, ring=tuple(ring))
     hover = route.goals[index][1]
     start = decode(hover, guard.encoder, guard.bounds)
-    plan, _ = plan_stack(scene, start, guard.encoder, guard.bounds)
+    plan, _ = plan_stack(scene, start, guard.encoder, guard.bounds, guidance=guidance)
     cut = index + 1
     revised = replace(
         route,
         goals=route.goals[:cut] + plan.goals,
+        carry_via=plan.carry_via,
         guard=replace(plan.guard, retry_of=guard),
     )
     if (
@@ -377,7 +386,7 @@ def retry_stack(route, index, ring):
     return scene, revised
 
 
-def recenter_stack(route, layout, ring):
+def recenter_stack(route, layout, ring, guidance=None):
     """Recheck the remaining sweep from the quantized, open hover.
 
     The original guard stays on the serial worker. Its table/peg limits
@@ -400,7 +409,7 @@ def recenter_stack(route, layout, ring):
     scene = replace(layout, ring=tuple(ring))
     hover = route.goals[cut - 1][1]
     start = decode(hover, guard.encoder, guard.bounds)
-    plan, _ = plan_stack(scene, start, guard.encoder, guard.bounds)
+    plan, _ = plan_stack(scene, start, guard.encoder, guard.bounds, guidance=guidance)
     if (
         plan.origin != hover
         or plan.limits != route.limits
@@ -409,12 +418,12 @@ def recenter_stack(route, layout, ring):
     ):
         raise ValueError("Pickup correction changed the approved placement.")
     goals = route.goals[:cut] + (("Recenter", plan.goals[0][1]),) + plan.goals[2:]
-    revised = replace(route, goals=goals)
+    revised = replace(route, goals=goals, carry_via=plan.carry_via)
     revised.validate(route.origin, route.limits, continuation=True)
     return scene, revised
 
 
-def plan_stack(layout, start, encoder, bounds):
+def plan_stack(layout, start, encoder, bounds, *, guidance=None):
     """Return a checked route and preview, with no access to the serial bus."""
     limits = (*encoder.limits, bounds)
     guard = StackGuard(layout, encoder, bounds)
@@ -423,6 +432,12 @@ def plan_stack(layout, start, encoder, bounds):
     check_range(origin, limits)
     recovery = needs_rise(start, layout)
     steps = moves(layout, start)
+    carry_via = None
+    if guidance is not None:
+        lower, carry = guidance.project(layout)
+        steps = [(name, lower if name == "Lower" else pose) for name, pose in steps]
+        carry_via = encoder.raw_pose(carry, bounds)
+        check_range(carry_via, limits, margin=True)
     if recovery:
         anchor = center_of_grip(start, layout)
         steps.insert(
@@ -440,15 +455,28 @@ def plan_stack(layout, start, encoder, bounds):
         check_range(raw, limits, margin=True)
         goals.append((label, raw))
         q = np.asarray(decode(raw, encoder, bounds))
-        span = max(abs(q - previous))
-        segment = swept_poses(previous, q, max(2, math.ceil(span)), encoder)
+        via = lift_via(goals, len(goals) - 1)
+        if label == "Over peg":
+            via = carry_via
+        points = [previous]
+        if via is not None:
+            points.append(np.asarray(decode(via, encoder, bounds)))
+        points.append(q)
+        span = 0.0
+        parts = [previous[None, :]]
+        for a, b in zip(points, points[1:]):
+            length = max(abs(b - a))
+            span += length
+            parts.append(swept_poses(a, b, max(2, math.ceil(length)), encoder)[1:])
+        segment = np.concatenate(parts)
         for i, pose in enumerate(segment[1:], 1):
             if np.any(
                 (np.deg2rad(pose[:5]) < BOUNDS[0]) | (np.deg2rad(pose[:5]) > BOUNDS[1])
             ):
                 raise ValueError("Pose outside the SO-101 joint range.")
             gap = check_obstacles(
-                pose, layout, low=label not in HOVER, insertion=label in INSERTION
+                pose, layout, low=label not in HOVER, insertion=label in INSERTION,
+                label=label,
             )
             if label == "Rise clear":
                 center = center_of_grip(pose, layout)
@@ -542,7 +570,7 @@ def plan_stack(layout, start, encoder, bounds):
                 {**frames[-1], "time": time, "ring": ring.tolist(), "label": "Settle"}
             )
         previous = q
-    route = Route(origin, tuple(goals), limits, guard=guard)
+    route = Route(origin, tuple(goals), limits, guard=guard, carry_via=carry_via)
     route.validate(origin, limits)
     return route, {
         "start": list(start),

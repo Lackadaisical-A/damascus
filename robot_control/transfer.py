@@ -34,6 +34,7 @@ class Route:
     goals: tuple
     limits: tuple
     guard: RouteGuard | None = None
+    carry_via: tuple | None = None
 
     def validate(self, measured, limits, *, continuation=False):
         if limits != self.limits or not 1 <= len(self.goals) <= (
@@ -45,14 +46,31 @@ class Route:
         if max(abs(a - b) for a, b in zip(measured, self.origin, strict=True)) > 12:
             raise ValueError("Arm moved since the physical preview.")
         last = self.origin
+        if self.carry_via is not None:
+            check_range(self.carry_via, limits, margin=True)
+            if not self.guard or sum(n == "Over peg" for n, _ in self.goals) != 1:
+                raise ValueError("Unexpected carry path.")
         for label, raw in self.goals:
             check_range(raw, limits, margin=True)
+            if label == "Over peg" and self.carry_via is not None:
+                if self.carry_via[5] != raw[5]:
+                    raise ValueError("Unexpected gripper command during carry.")
             if label in ("Grip", "Release", "Set opening"):
                 if last[:5] != raw[:5]:
                     raise ValueError("Do not move the arm during a jaw stroke.")
             elif last[5] != raw[5]:
                 raise ValueError("Unexpected gripper command during transfer.")
             last = raw
+
+
+def lift_via(goals, index):
+    """Retrace the checked final descent with closed jaws before climbing higher."""
+    if index < 3 or goals[index][0] != "Lift":
+        return None
+    entry = goals[index - 3 : index]
+    if tuple(label for label, _ in entry) != ("Center", "Straddle", "Grip"):
+        return None
+    return (*entry[0][1][:5], goals[index][1][5])
 
 
 class RingPinch:
@@ -123,6 +141,10 @@ class TransferDrive(ScanDrive):
             or len(route.goals) <= cut
             or route.goals[:cut] != self.route.goals[:cut]
             or (
+                route.carry_via != self.route.carry_via
+                and any(label == "Over peg" for label, _ in route.goals[:cut])
+            )
+            or (
                 route.guard is not self.route.guard
                 and (
                     self.route.guard is None
@@ -136,6 +158,12 @@ class TransferDrive(ScanDrive):
 
     def advance(self, index, now):
         super().advance(index, now)
+        via = lift_via(self.route.goals, index) if self.route.guard else None
+        if self.labels[index] == "Over peg":
+            via = self.route.carry_via
+        self.via_pending = via is not None
+        if via is not None:
+            self.start_segment(dict(zip(BODY, via[:5], strict=True)))
         self.stroke = self.labels[index] in ("Set opening", "Grip", "Release")
         if self.stroke or self.labels[index] == "Approach":
             self.pinch = None
@@ -289,6 +317,11 @@ class TransferDrive(ScanDrive):
             remaining = (1 - self.progress) * self.span
             self.speed = min(self.speed, max(2.0, 2.0 * (remaining - 1)))
         body = super().step(index, positions, loads, torque, dt, now)
+        if self.via_pending and self.progress >= 1:
+            # A bend inside a move, never an extra settle, trim or camera check.
+            # Keep the measured progress timer and deadline for the whole lift.
+            self.via_pending = False
+            self.start_segment(self.goals[index])
         if self.route.guard:
             self.correct(positions, loads, dt, now)
             body = {n: self.commanded(n) for n in BODY}

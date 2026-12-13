@@ -10,19 +10,19 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
-from .feedback import unproject, without_jaws
+from .feedback import jaw_surface, unproject, without_jaws
 from .library_api import PRIVATE, console
 from .pad_detector import project
 from .pad_scan import sensor_check, stationary
 from .policy import tool
 from .session import IDLE
+from .stack_cad import contour_fit, fit_ring, surfaces
 from .stack_plan import (
     HOVER,
     INSERTION,
     PICKUP_LIMIT,
     RETRY_LIMIT,
     StackLayout,
-    aligned,
     center_of_grip,
     check_obstacles,
     needs_rise,
@@ -101,8 +101,56 @@ def read_layout(frame, floor):
     return scene
 
 
+def lifted_outline(frame, pose, layout, center, depth, rotation):
+    """Corroborate lift when the dark wall returns background depth.
+
+    Require the measured outline to separate from the pickup footprint, with
+    visible background at the old location. Never use tracker memory here.
+    """
+    cad = surfaces()
+    view = frame.stack or {}
+    if (
+        cad is None
+        or view.get("ambiguousRing")
+        or "ring" in view
+        or view.get("carryMode")
+    ):
+        return False
+    if center[2] - layout.pickup[2] < 0.040:
+        return False
+    tcp = tool(pose)
+    part = cad[0][:4096]
+    try:
+        uv, _ = project(frame.projection, part @ rotation.T + center)
+        fingers, _ = project(
+            frame.projection, jaw_surface(round(pose[5])) @ tcp[:3, :3].T + tcp[:3, 3]
+        )
+        original, _ = project(frame.projection, part + layout.pickup)
+    except ValueError:
+        return False
+    if np.linalg.norm(uv.mean(0) - original.mean(0)) < 22:
+        return False
+    match = contour_fit(frame.color, uv, fingers)
+    if match is None or clear_through_grip(frame, pose, layout):
+        return False
+    # Test a band on the old footprint for actual light tabletop pixels
+    # at the expected depth. A shadow, missing data or a prior cannot pass.
+    base = layout.pickup + np.column_stack((UNIT * 0.017, np.zeros(len(UNIT))))
+    belt, expected = project(frame.projection, base)
+    x, y = np.rint(belt).astype(int).T
+    if (
+        x.min() < 0
+        or y.min() < 0
+        or x.max() >= depth.shape[1]
+        or y.max() >= depth.shape[0]
+    ):
+        return False
+    exposed = (abs(depth[y, x] - expected) < 0.006) & (frame.color[y, x].max(1) > 115)
+    return bool(exposed.sum() >= 32)
+
+
 def carried(frame, pose, layout):
-    """Count dark lifted wall pixels away from the jaws, desk and shaft."""
+    """Look for a lifted CAD surface after removing both printed fingers."""
     center = center_of_grip(pose, layout)
     uv, _ = project(frame.projection, center + [0, 0, 0.009])
     x, y = np.rint(uv).astype(int)
@@ -113,6 +161,10 @@ def carried(frame, pose, layout):
     z = depth[v, u]
     dark = frame.color[v, u].max(axis=1) < 126
     xyz = unproject(frame.projection, u, v, z)
+    measured = np.isfinite(z) & (z > 0.09) & (z < 1.7)
+    rotation = tool(pose)[:3, :3] @ np.diag([1, -1, -1])
+    if fit_ring(xyz[measured], center, rotation):
+        return True
     delta = xyz - center
     radius = np.hypot(delta[:, 0], delta[:, 1])
     wall = (
@@ -123,11 +175,12 @@ def carried(frame, pose, layout):
         & (delta[:, 2] > -0.005)
         & (delta[:, 2] < RING_HEIGHT + 0.005)
     )
-    if wall.sum() < 24:
-        return False
     # A speck or a single dark stripe near one finger is insufficient.
-    theta = np.arctan2(delta[wall, 0], delta[wall, 1])
-    return len(np.unique(np.floor((theta + np.pi) * 6 / np.pi) % 12)) >= 3
+    if wall.sum() >= 24:
+        theta = np.arctan2(delta[wall, 0], delta[wall, 1])
+        if len(np.unique(np.floor((theta + np.pi) * 6 / np.pi) % 12)) >= 3:
+            return True
+    return lifted_outline(frame, pose, layout, center, depth, rotation)
 
 
 def clear_through_grip(frame, pose, layout):
@@ -201,7 +254,7 @@ def on_stand(frame, pose, layout):
 
 
 def verify_waypoint(label, frame, pose, layout, *, lifted=False):
-    """Only independent depth can certify lift. Check the live peg all the way."""
+    """Require independent camera evidence of lift. Check the live peg all the way."""
     view = frame.stack or {}
     peg = view.get("peg")
     if (
@@ -300,6 +353,8 @@ class StackTransfer(Transfer):
     run_once = True
 
     def __init__(self, session):
+        self.guidance = None
+        self.context_ids = []
         self.layout = read_layout(sensor_check(session.rig), session.workspace.z)
         self.reviewed = self.layout
         self.grasp_opening = None
@@ -313,7 +368,9 @@ class StackTransfer(Transfer):
     def check_clearance(self, pose, label):
         # All other transfers retain the general floor stop. A ring entry
         # has its own vertical corridor, jaw mesh and support checks.
-        check_obstacles(pose, self.layout, low=True, insertion=label in INSERTION)
+        check_obstacles(
+            pose, self.layout, low=True, insertion=label in INSERTION, label=label
+        )
 
     def missed_ring(self, frame, pose, load, *, high):
         """Only a fresh grounded target and empty jaws can trigger another pick."""
@@ -384,6 +441,8 @@ class StackTransfer(Transfer):
 
     def reset_check(self):
         super().reset_check()
+        self.querying = False
+        self.decision = None
         self.hidden_since = None
         self.recover_until = 0.0
         self.empty_views = 0
@@ -451,7 +510,7 @@ class StackTransfer(Transfer):
             raise ValueError("Only one correction is allowed at the open hover.")
         self.reference_reading = tuple(session.rig.pose)
         self.job = session.pool.submit(
-            recenter_stack, self.route, self.layout, tuple(center)
+            recenter_stack, self.route, self.layout, tuple(center), self.guidance
         )
         self.readings.clear()
         return False
@@ -482,7 +541,7 @@ class StackTransfer(Transfer):
             return True
         self.reference_reading = tuple(session.rig.pose)
         self.job = session.pool.submit(
-            retry_stack, self.route, self.index, tuple(center)
+            retry_stack, self.route, self.index, tuple(center), self.guidance
         )
         self.readings.clear()
         return False
@@ -493,6 +552,34 @@ class StackTransfer(Transfer):
         if (label in HOVER and not self.check_pickup(session, label)) or (
             miss and not self.check_miss(session, label)
         ):
+            rig.robot.refresh_scan(self.ticket, self.index)
+            return
+        if (
+            self.guidance
+            and not miss
+            and not self.proposed
+            and label in ("Set opening", "Recenter", "Straddle", "Clear post", "Thread")
+            and not self.decision
+        ):
+            from .ring_inference import update
+
+            self.reference_reading = tuple(rig.pose)
+            self.querying = True
+            self.queries += 1
+            self.job = session.pool.submit(
+                update,
+                session.policy,
+                self.samples,
+                self.guidance,
+                self.route,
+                self.index,
+                self.layout,
+                self.reference_reading,
+                dict(rig.frame.stack or {}),
+                self.cancel,
+            )
+            self.since = session.now
+            self.readings.clear()
             rig.robot.refresh_scan(self.ticket, self.index)
             return
         if label in ("Grip", "Lift"):
@@ -519,6 +606,15 @@ class StackTransfer(Transfer):
             )
             return
         continuation = {}
+        if self.decision:
+            if max(abs(np.subtract(self.reference_reading, rig.pose))) > 0.85:
+                raise ValueError("Arm changed during the policy query. Holding.")
+            self.guidance, updated, action = self.decision
+            self.diagnostic["instantPolicy"] = action
+            if updated is not None:
+                continuation["continuation"] = updated
+        if self.guidance:
+            self.diagnostic["demos"] = self.context_ids
         if self.proposed:
             if (
                 label != ("Clear post" if miss else "Set opening")
@@ -530,6 +626,8 @@ class StackTransfer(Transfer):
             continuation["continuation"] = route
         self.record(session, label)
         rig.robot.refresh_scan(self.ticket, self.index + 1, **continuation)
+        if self.decision and continuation:
+            self.route = continuation["continuation"]
         if self.proposed:
             self.route = route
             if miss:
@@ -621,12 +719,18 @@ class StackTransfer(Transfer):
                 if session.now - self.since > 6:
                     raise ValueError("Pickup recheck timed out. Holding.")
                 session.message = (
-                    "Checking retry path · Pause or Esc to hold"
+                    f"Instant Policy · {label} · {len(self.samples)} demos"
+                    if self.querying
+                    else "Checking retry path · Pause or Esc to hold"
                     if retry_hover
                     else "Checking corrected pickup · Pause or Esc to hold"
                 )
                 if self.job.done():
-                    self.proposed = self.job.result()
+                    if self.querying:
+                        self.decision = self.job.result()
+                        self.querying = False
+                    else:
+                        self.proposed = self.job.result()
                     self.job = None
                     self.since = session.now
                     self.frame_seen = frame.stamp
@@ -808,7 +912,7 @@ async def wait_for_layout(session, cancel, transfer=None, *, count=6):
 
 
 @stack_api.post("/check")
-async def check_stack(request: Request, example: bool = False):
+async def check_stack(request: Request, example: bool = False, demos: str = ""):
     s = console(request)
     if (
         s.sim
@@ -825,27 +929,44 @@ async def check_stack(request: Request, example: bool = False):
             409, "Connect the arm in Real and finish other sessions first."
         )
     rig = s.rig
-    if not rig.encoder or not rig.encoder.offsets:
+    if not example and (not rig.encoder or not rig.encoder.offsets):
         raise HTTPException(409, "Apply the calibrated SO-101 joint model first.")
     s.transfer = None
     s.library_run = cancel = Event()
     revision = s.revision
     try:
+        ids = demos.split(",") if demos else []
+        if not ids:
+            raise ValueError("Select at least one PAUL ring demo for Instant Policy.")
+        contexts = await run_in_threadpool(s.ring_demos.load, ids)
         if example:
-            frame = rig.frame
-            rise = ((frame.stack if frame else None) or {}).get("riseMm", 0) / 1000
-            layout = StackLayout.example(s.workspace.z, rise if rise >= 0.020 else 0)
-            start = aligned(layout, layout.ring, layout.floor + 0.158, 38)
+            from .ring_inference import predict
+
+            preview = await run_in_threadpool(predict, s.policy, contexts, cancel)
             transfer = None
         else:
             transfer = await wait_for_layout(s, cancel)
             layout, start = transfer.layout, transfer.start.pose
             if s.revision != revision:
                 raise ValueError("Session changed. Check the path again.")
-        route, preview = await run_in_threadpool(
-            plan_stack, layout, start, rig.encoder, rig.grip_bounds
-        )
-        if transfer:
+            from .ring_inference import forecast
+
+            guidance, predictions = await run_in_threadpool(
+                forecast, s.policy, contexts, layout, cancel
+            )
+            route, preview = await run_in_threadpool(
+                plan_stack,
+                layout,
+                start,
+                rig.encoder,
+                rig.grip_bounds,
+                guidance=guidance,
+            )
+            preview.update(forecasts=predictions)
+            transfer.guidance = guidance
+            transfer.needs_policy = True
+            transfer.samples = contexts
+            transfer.context_ids = ids
             # Require a frame captured after the CPU-intensive sweep. Then
             # recheck the original arm pose, picks and calibration as usual.
             await wait_for_post_plan_frame(rig, cancel)
@@ -862,6 +983,7 @@ async def check_stack(request: Request, example: bool = False):
         if transfer:
             preview["transferId"] = transfer.ticket
             s.transfer = transfer
+        preview.update(demoIds=ids, cadMesh=surfaces() is not None)
         return JSONResponse(
             {**preview, "example": example, "revision": revision}, headers=PRIVATE
         )

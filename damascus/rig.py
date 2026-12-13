@@ -208,6 +208,12 @@ class Rig:
             gaps.append("Gemini 2 camera")
         elif not self.frame.calibrated:
             gaps.append("table marker and valid desk depth")
+        elif getattr(self.frame, "stack", None) is not None:
+            view = self.frame.stack
+            if not view.get("teachingReady", self.frame.stable) or not all(
+                key in view for key in ("ring", "peg")
+            ):
+                gaps.append("a steady view of the ring and peg")
         elif self.frame.cloud is None:
             if "Block" not in self.frame.labels:
                 if getattr(self.frame, "can", None):

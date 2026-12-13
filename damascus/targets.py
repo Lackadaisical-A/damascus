@@ -365,6 +365,7 @@ class Targets:
         raw_depth=None,
         stack_carry=None,
         bottle_carry=None,
+        jaw_pct=None,
     ):
         hsv = gray = valid = None
         overlay = cv2.convertScaleAbs(image, alpha=0.30)
@@ -389,13 +390,16 @@ class Targets:
             if transform is None or stack_carry is not None:
                 self.ring_display = RingDisplay()
             else:
-                self.ring_display.update(self.stack, monotonic())
+                now = monotonic()
+                self.ring_display.register(self.stack, now, depth, k, transform, overlay,
+                    gripper[0] if gripper is not None else None, jaw_pct, image=image)
+                self.ring_display.update(self.stack, now)
             labels = [name.title() for name in ("ring", "peg") if name in self.stack]
             if len(labels) == 2:
                 self.tracking = "visible"
             self.issues = {"Stack": " ".join(self.stack["issues"])} if self.stack["issues"] else {}
-            # CAD registration has its own controller. It must never feed
-            # fabricated geometry into a recording or a policy query.
+            # Keep the legacy block/tray channel empty. Ring demos serialize
+            # registered poses and reconstruct their own CAD surfaces.
             return overlay, None, labels
         rim = isinstance(self.bottle, RimTrack)
         prediction = None if bottle_carry is not None else self.memory.inspect(

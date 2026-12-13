@@ -84,6 +84,7 @@ export default function TransferRun({
             : status.lift === 'lifted'
               ? 'Lift verified, tracking the peg'
               : 'Checking pickup'}
+          {' · '}{status.queries} policy decisions
           {status.jawLoad != null && ` · Jaw load ${(status.jawLoad / 10).toFixed(1)}%`}
         </strong>
       )}

@@ -179,6 +179,16 @@ class ScanDrive:
         self.settled = False
         self.advance(0, now)
 
+    def start_segment(self, goal):
+        """Start a joint ramp without changing the waypoint or its watchdogs."""
+        self.start = self.previous.copy()
+        self.delta = {n: goal[n] - self.start[n] for n in BODY}
+        self.span = max(abs(d) for d in self.delta.values()) / TICKS_PER_DEGREE
+        self.progress = 0.0
+        self.velocity = 0.0
+        self.settled = False
+        self.quiet = None
+
     def advance(self, index, now):
         if (
             index != self.index + 1
@@ -187,19 +197,13 @@ class ScanDrive:
         ):
             raise ValueError("Calibration pose sequence interrupted.")
         self.index = index
-        self.start = self.previous.copy()
-        self.delta = {n: self.goals[index][n] - self.start[n] for n in BODY}
-        self.span = max(abs(d) for d in self.delta.values()) / TICKS_PER_DEGREE
+        self.start_segment(self.goals[index])
         self.speed = min(
             12.0, self.config["alignment_deg_s"], self.config["speed_deg_s"]
         )
         self.deadline = (
             now + self.config["alignment_stall_s"] + self.span / self.speed * 1.6
         )
-        self.progress = 0.0
-        self.velocity = 0.0
-        self.settled = False
-        self.quiet = None
         self.last_progress = now
         self.best_gap = math.inf
 

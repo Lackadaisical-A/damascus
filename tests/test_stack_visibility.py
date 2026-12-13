@@ -77,7 +77,7 @@ def checked(monkeypatch, tmp_path):
 
 def confirm(s, t, owner):
     s.command("transfer_begin", owner=owner, token=t.ticket, clear=True)
-    assert s.phase == "transfer"
+    assert s.phase == "transfer", s.notice
 
 
 def test_view_can_blink_at_end_of_countdown_but_must_settle_before_enable(checked):
@@ -501,7 +501,7 @@ def test_carry_skips_ring_search_and_keeps_real_peg_tracking(monkeypatch):
 
 @pytest.mark.parametrize("fault", ["empty", "slip", "occluded"])
 def test_carry_watches_the_grip_and_distinguishes_unknown_depth(checked, fault):
-    s, t, owner, held, _ = checked
+    s, t, owner, held, fresh = checked
     rig = s.rig
     pose = dict(moves(t.layout, [0] * 6))["Clear post"]
     raw = t.encoder.raw_pose(pose, t.grip_bounds)
@@ -511,6 +511,8 @@ def test_carry_watches_the_grip_and_distinguishes_unknown_depth(checked, fault):
         (("Grip", grip), ("Clear post", raw), ("Over peg", raw)),
         t.route.limits,
     )
+    # The offline IK calculation above can outlast the 250 ms camera window.
+    fresh()
     confirm(s, t, owner)
     held(2)
     t.index = 1

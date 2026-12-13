@@ -190,6 +190,38 @@ class Policy:
             samples, current, simulated=False, floor=None, cancel=cancel, single=True
         )
 
+    def ring_horizons(self, demos, observations, cancel):
+        """One graph with one to four separate contexts, then one query per pose."""
+        from .ring_inference import ring_waypoints
+
+        if not 1 <= len(demos) <= 4 or not observations:
+            raise ValueError("Select one to four ring demos.")
+        if any(o.opened != observations[0].opened for o in observations):
+            raise ValueError("Separate pickup and placement queries.")
+        fields = {"demo_count": len(demos)}
+        for i, samples in enumerate(demos):
+            data = batch(samples, observations[0])
+            indices = ring_waypoints(samples, data["poses"], observations[0].opened)
+            for name in ("poses", "clouds", "grips"):
+                values = data[name]
+                fields[f"d{i}_{name}"] = values[indices] if indices else values
+        with self.lock:
+            if not self.ready:
+                raise ValueError(self.message)
+            results = []
+            try:
+                for obs in observations:
+                    if cancel.is_set():
+                        raise ValueError("Ring prediction canceled.")
+                    fields.update(start=tool(obs.pose), scene=obs.cloud, open=int(obs.opened))
+                    results.append(self._query(fields))
+                    fields.clear()
+                return results
+            finally:
+                if self.ready:
+                    self.proc.stdin.write(b"0\n")
+                    self.proc.stdin.flush()
+
     def infer(
         self,
         samples,

@@ -1,12 +1,13 @@
 """PAUL Stack: register the dark roll and tapered stand on the calibrated table.
 
-The CAD outlines provide centers, never point clouds for Instant Policy.
+The CAD outlines locate the parts. The ring policy samples their full surfaces.
 Lengths are metres in base_link unless identified as mm or pixels.
 """
 
 import cv2
 import numpy as np
 
+from .stack_cad import contour_fit, fit_ring, pinch_offset, surfaces
 from .workspace import PIVOT_X
 
 # PAUL_Stack.3mf, in the as-printed orientation. The bore has a chamfer.
@@ -23,6 +24,10 @@ GUIDE_PEG = (0.202, 0.165)
 MIN_FORWARD = 0.195
 MIN_REACH = 0.165
 MAX_REACH = 0.240
+# The ring is picked from the table. At the stand the lowest commanded
+# position is 74 mm higher. Use its own conservative search envelope and
+# still require calibrated IK, encoder margins and the complete swept path.
+MAX_PEG_REACH = 0.253
 MIN_SPACING = 0.118
 MAX_SURFACE_MM = 3.0
 
@@ -531,6 +536,118 @@ class RingDisplay:
     def __init__(self):
         self.xyz = None
         self.seen = None
+        self.anchor = self.measured = self.held = None
+        self.still = None
+
+    def register(
+        self, report, now, depth, k, transform, overlay, tcp, opening, image=None
+    ):
+        """Keep visual estimates separate from the measured motor-start fields."""
+        report["cadMesh"] = surfaces() is not None
+        if report.get("ambiguousRing"):
+            self.anchor = self.measured = self.held = self.still = None
+            return
+        valid = "ring" in report and "peg" in report
+        if valid:
+            centers = np.array([report["ring"], report["peg"]])
+            if (
+                self.still is None
+                or np.max(np.linalg.norm(centers - self.still[0], axis=1)) > 0.004
+            ):
+                self.still = centers, now
+            report["teachingReady"] = now - self.still[1] >= 0.25
+        else:
+            self.still = None
+        if "ring" in report:
+            self.anchor = np.array(report["ring"])
+            self.anchor[2] += report.get("supportOffsetMm", 0) * 0.001
+            self.measured = now
+        if tcp is None or opening is None or opening >= 10:
+            self.held = None
+        if self.anchor is None or self.measured is None:
+            return
+        if self.held is None and now - self.measured > 1.5:
+            return
+        seed = self.anchor.copy()
+        if tcp is not None and opening is not None:
+            # A one-sided grip moves the loose ring inward as the jaw closes.
+            # Store the whole grasp transform, including tilt, for display.
+            if self.held is None and opening <= 5:
+                offset = pinch_offset(tcp, seed)
+                center = tcp[:3, 3] + tcp[:3, :3] @ offset
+                if np.linalg.norm(center - seed) < 0.025:
+                    self.held = tcp[:3, :3].T
+                    self.offset = offset
+            if self.held is not None:
+                seed = tcp[:3, 3] + tcp[:3, :3] @ self.offset
+        if self.held is None and ("ring" in report or "liftedRing" in report):
+            return
+        # Use only the measured cloud near the last known center or gripper.
+        # The jaw z-buffer has already removed points on both fingers.
+        rotation = tcp[:3, :3] @ self.held if self.held is not None else None
+        middle = (
+            seed
+            + (rotation[:, 2] if rotation is not None else np.array([0, 0, 1])) * 0.009
+        )
+        x, y = np.rint(project(middle, k, transform)).astype(int)
+        h, w = depth.shape
+        if x < 0 or y < 0 or x >= w or y >= h:
+            return
+        x0, y0 = max(0, x - 45), max(0, y - 45)
+        patch = depth[y0 : y + 46, x0 : x + 46]
+        v, u = np.nonzero((patch > 0.09) & (patch < 1.7))
+        rays = np.column_stack((u + x0, v + y0, np.ones(len(u)))) @ np.linalg.inv(k).T
+        xyz = (rays * patch[v, u, None]) @ transform[:3, :3].T + transform[:3, 3]
+        fit = fit_ring(xyz, seed, rotation, grounded=self.held is None)
+        label = "Grip estimate"
+        if fit:
+            report["rimDepth"] = fit
+            seed = np.asarray(fit["center"])
+            label = "CAD + depth"
+            if self.held is None:
+                self.anchor, self.measured = seed, now
+        elif image is not None and report["cadMesh"]:
+            # Black filament can return table depth. Fit actual visible edges,
+            # keeping height supplied by the last support or measured wrist.
+            from .feedback import jaw_surface
+
+            part = surfaces()[0][:4096]
+            if rotation is not None:
+                part = part @ rotation.T
+            fingers = None
+            if tcp is not None and opening is not None:
+                jaw = jaw_surface(round(opening))
+                fingers = project(jaw @ tcp[:3, :3].T + tcp[:3, 3], k, transform)
+            match = contour_fit(image, project(part + seed, k, transform), fingers)
+            if match is not None:
+                shift, edges = match
+                delta = (
+                    plane(
+                        project(middle, k, transform) + shift, k, transform, middle[2]
+                    )
+                    - middle
+                )
+                if np.linalg.norm(delta) <= 0.004:
+                    seed = seed + delta
+                    report["rimOutline"] = {
+                        "center": seed.tolist(),
+                        "points": len(edges),
+                    }
+                    overlay[edges[:, 1], edges[:, 0]] = LIFT_COLOR
+                    label = "CAD + outline"
+        if self.held is None and not fit and "rimOutline" not in report:
+            return
+        # Never supply an estimated pose as evidence of an actual lift.
+        report["trackedRing"] = seed.tolist()
+        guide(
+            overlay,
+            k,
+            transform,
+            seed + [0, 0, 0.009],
+            RING_RADIUS,
+            label,
+            LIFT_COLOR,
+        )
 
     def update(self, report, now):
         if report.get("ambiguousRing"):
@@ -538,6 +655,8 @@ class RingDisplay:
             return
         if "ring" in report:
             self.xyz, self.seen = report["ring"], now
+        elif "trackedRing" in report:
+            self.xyz, self.seen = report["trackedRing"], now
         elif "liftedRing" in report:
             xyz = np.asarray(report["liftedRing"])
             # Smooth millimetre-scale depth noise only for the hand-held view.
@@ -704,7 +823,8 @@ def measure_stack(
             cv2.drawMarker(overlay, tuple(top), color, cv2.MARKER_CROSS, 14, 2)
         distance = np.linalg.norm(center[:2] - [PIVOT_X, 0])
         report[name + "RangeMm"] = round(distance * 1000)
-        if not MIN_REACH <= distance <= MAX_REACH or center[0] < MIN_FORWARD:
+        limit = MAX_PEG_REACH if name == "peg" else MAX_REACH
+        if not MIN_REACH <= distance <= limit or center[0] < MIN_FORWARD:
             report["issues"].append(f"Move the {name} to the dashed guide.")
     if "ring" in report and "peg" in report:
         gap = np.linalg.norm(np.subtract(report["ring"][:2], report["peg"][:2]))
