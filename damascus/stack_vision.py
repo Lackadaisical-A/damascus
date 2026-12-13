@@ -400,6 +400,130 @@ def outlines(image, gray, depth, k, transform, floor, rise, threshold, window=No
     return candidates
 
 
+# This larger volume is for the operator's 3D view only. Hand-held parts
+# may be outside the arm's reach and above its working plane.
+_LIFT_BOX = np.array(
+    [[x, y, z] for x in (0.085, 0.41) for y in (-0.255, 0.295) for z in (0.01, 0.23)]
+)
+LIFT_COLOR = (255, 173, 205)
+
+
+def lifted_ring(image, depth, k, transform, support):
+    """Estimate a raised ring for display. Never declare a grasp or pickup.
+
+    The bore is often partly covered by the finger carrying the ring.
+    Find the remaining arcs in 3D above the support. Missing depth on black
+    plastic may connect those arcs in RGB, but contributes no height samples.
+    """
+    uv = project(_LIFT_BOX + [0, 0, support], k, transform)
+    x0, y0 = np.maximum(0, np.floor(uv.min(0)).astype(int))
+    x1, y1 = np.minimum(image.shape[1::-1], np.ceil(uv.max(0)).astype(int) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    region = np.s_[y0:y1, x0:x1]
+    patch = depth[region]
+    color = image[region]
+    # Height in the calibrated base frame, not distance along the optical axis.
+    a, b, c = (transform[2, :3] @ np.linalg.inv(k)).astype("f")
+    u = a * np.arange(x0, x1, dtype="f") + c
+    v = b * np.arange(y0, y1, dtype="f")
+    height = patch * (u + v[:, None]) + np.float32(transform[2, 3] - support)
+    valid = (patch > 0.09) & (height > RING_HEIGHT + 0.007) & (height < 0.235)
+    blue, _, red = cv2.split(color)
+    dark = (cv2.inRange(color, (0, 0, 0), (65, 60, 60)) != 0) & (
+        red <= cv2.add(blue, 14)
+    )
+    mask = cv2.morphologyEx(
+        np.uint8(dark & (valid | (patch == 0))),
+        cv2.MORPH_CLOSE,
+        np.ones((7, 7), np.uint8),
+    )
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    found = None
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if min(w, h) < 17 or max(w, h) > 105 or min(w, h) < 0.5 * max(w, h):
+            continue
+        hull = cv2.convexHull(contour)
+        if len(hull) < 5 or cv2.contourArea(hull) < 0.50 * w * h:
+            continue
+        (cx, cy), _, _ = cv2.fitEllipse(hull)
+        if abs(cx - x - w / 2) > 0.16 * w or abs(cy - y - h / 2) > 0.16 * h:
+            continue
+        ys, xs = np.ogrid[y : y + h, x : x + w]
+        radius = ((xs - cx) / (w / 2)) ** 2 + ((ys - cy) / (h / 2)) ** 2
+        rim = (radius > 0.54**2) & (radius <= 1.04**2)
+        box = np.s_[y : y + h, x : x + w]
+        ink = dark[box]
+        if ink[rim].mean() < 0.42 or ink[radius < 0.44**2].mean() > 0.83:
+            continue
+        samples = height[box][valid[box] & ink & (radius <= 1.04**2)]
+        if len(samples) < 40 or (valid[box] & ink & rim).sum() < 24:
+            continue
+        middle = float(np.median(samples))
+        if np.mean(abs(samples - middle) < 0.019) < 0.6:
+            continue
+        try:
+            center = plane((cx + x0, cy + y0), k, transform, support + middle)
+        except ValueError:
+            continue
+        center[2] -= RING_HEIGHT / 2
+        if not (0.085 <= center[0] <= 0.41 and -0.255 <= center[1] <= 0.295):
+            continue
+        outline = hull + np.array([x0, y0], np.int32)
+        score = overlap(outline, shape(center, k, transform, True))
+        if score < 0.69:
+            continue
+        if found is not None:
+            return None
+        found = center, outline
+    return found
+
+
+def above_support(image, depth, k, transform, center):
+    """Do not project an elevated dark silhouette down onto bare table."""
+    x, y, w, h = cv2.boundingRect(shape(center, k, transform, True))
+    x, y = max(0, x), max(0, y)
+    patch = depth[y : y + h, x : x + w]
+    v, u = np.nonzero((patch > 0.09) & (image[y : y + h, x : x + w].max(2) < 90))
+    if len(v) < 24:
+        return False
+    a, b, c = transform[2, :3] @ np.linalg.inv(k)
+    z = (a * (u + x) + b * (v + y) + c) * patch[v, u] + transform[2, 3] - center[2]
+    return np.count_nonzero(z > RING_HEIGHT + 0.007) >= max(24, len(v) * 0.10)
+
+
+class RingDisplay:
+    """Keep the last known position visible only on the twin, never as evidence."""
+
+    def __init__(self):
+        self.xyz = None
+        self.seen = None
+
+    def update(self, report, now):
+        if report.get("ambiguousRing"):
+            self.xyz = self.seen = None
+            return
+        if "ring" in report:
+            self.xyz, self.seen = report["ring"], now
+        elif "liftedRing" in report:
+            xyz = np.asarray(report["liftedRing"])
+            # Smooth millimetre-scale depth noise only for the hand-held view.
+            if (
+                self.seen is not None
+                and 0 < now - self.seen < 0.25
+                and np.linalg.norm(xyz - self.xyz) < 0.012
+            ):
+                xyz = 0.65 * xyz + 0.35 * np.asarray(self.xyz)
+            self.xyz, self.seen = xyz.tolist(), now
+            report["liftedRing"] = self.xyz
+        elif self.seen is not None and 0 <= now - self.seen < 1.0:
+            report["lastRing"] = self.xyz
+            report["ringAgeMs"] = round(1000 * (now - self.seen))
+        else:
+            self.xyz = self.seen = None
+
+
 def guide(overlay, k, transform, xyz, radius, label, color):
     curve = circle(np.asarray(xyz), radius, k, transform)
     coords = np.rint(curve).astype(np.int32)
@@ -425,6 +549,28 @@ def measure_stack(image, depth, k, transform, floor, rise, overlay, prior_peg=No
         report["issues"].append("Show the paper marker to register the table.")
         return report
     ring, peg = find_pair(image, depth, k, transform, floor, rise)
+    # A moving ring can still look like a small, flat target with table
+    # visible around it. Only a grounded detection may enter the planner.
+    if len(ring) == 1 and above_support(image, depth, k, transform, ring[0][0]):
+        ring = []
+    if not ring:
+        airborne = lifted_ring(image, depth, k, transform, floor + rise)
+        if airborne is not None:
+            center, outline = airborne
+            report["liftedRing"] = center.tolist()
+            report["issues"].append("Ring lifted. Set it down to check a new pickup.")
+            cv2.drawContours(overlay, [outline], -1, LIFT_COLOR, 2, cv2.LINE_AA)
+            x, y, w, h = cv2.boundingRect(outline)
+            cv2.putText(
+                overlay,
+                f"Lift ~{(center[2] - floor) * 1000:.0f} mm",
+                (x + w + 6, y + h // 2),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.48,
+                LIFT_COLOR,
+                1,
+                cv2.LINE_AA,
+            )
     if not peg and prior_peg is not None:
         fit = stand_axis(image, depth, k, transform, floor, prior_peg)
         if fit is not None:
@@ -433,8 +579,10 @@ def measure_stack(image, depth, k, transform, floor, rise, overlay, prior_peg=No
             peg = [(axis, len(pixels) / len(UNIT), evidence, pixels)]
     for name, found, color in (("ring", ring, GOLD), ("peg", peg, MINT)):
         if len(found) != 1:
-            if name == "peg" and len(found) > 1:
-                report["ambiguousPeg"] = True
+            if name == "ring" and "liftedRing" in report:
+                continue
+            if len(found) > 1:
+                report["ambiguous" + name.title()] = True
             report["issues"].append(
                 f"Show one {name} on a light background."
                 if not found

@@ -36,10 +36,38 @@ class Start:
     cloud: None = None
 
 
+class TargetHidden(ValueError):
+    """The camera is live, but part of the required scene is not visible."""
+
+
+class Settling(ValueError):
+    """Both targets returned. Wait for the camera's independent stable flag."""
+
+
+# Only the observation clock gets this allowance. The held-button, motor,
+# sensor freshness and whole-run clocks continue in real time.
+OCCLUSION_S = 1.0
+REACQUIRE_S = 0.5  # 350 ms steady view at start, or three fresh images at rest.
+
+
 def read_layout(frame, floor):
     data = frame.stack
-    if not data or data["issues"] or not frame.stable or not frame.lock_data:
-        raise ValueError("Wait for the ring, peg and marker to settle on the guides.")
+    if not data or not frame.lock_data:
+        raise TargetHidden("Waiting for the marker and live targets.")
+    if data.get("ambiguousPeg") or data.get("ambiguousRing"):
+        raise ValueError("Multiple targets in view. Check the path again.")
+    if data.get("liftedRing") is not None:
+        raise ValueError("Set the ring down before checking the pickup.")
+    if (
+        data.get("ring") is None
+        or data.get("peg") is None
+        or data.get("supportPct", 100) < 64
+    ):
+        raise TargetHidden("Waiting for the ring, support and peg to reappear.")
+    if data["issues"]:
+        raise ValueError(" ".join(data["issues"]))
+    if not frame.stable:
+        raise Settling("Waiting for the ring and peg to settle.")
     scene = StackLayout(tuple(data["ring"]), tuple(data["peg"]), floor)
     scene.check()
     return scene
@@ -100,13 +128,20 @@ def verify_waypoint(label, frame, pose, layout):
         "Over peg",
         "Above tip",
         "Thread",
-    ) and (peg is None or np.linalg.norm(np.subtract(peg, layout.peg)) > 0.003):
-        raise ValueError("Peg moved or hidden. Holding.")
+    ):
+        if view.get("ambiguousPeg"):
+            raise ValueError("Several possible pegs. Holding.")
+        if peg is None:
+            raise TargetHidden("Cannot see the peg. Holding.")
+        if np.linalg.norm(np.subtract(peg, layout.peg)) > 0.003:
+            raise ValueError("Peg moved. Holding.")
     if label in ("Approach", "Set opening"):
+        if view.get("ambiguousRing") or view.get("liftedRing") is not None:
+            raise ValueError("Pickup changed. Check the ring on its support.")
         if "ring" not in view:
-            raise ValueError("Cannot confirm the ring opening and rim. Holding.")
+            raise TargetHidden("Cannot confirm the ring opening and rim. Holding.")
         if view.get("supportPct", 100) < 64:
-            raise ValueError("Cannot confirm the surface around the ring. Holding.")
+            raise TargetHidden("Cannot confirm the surface around the ring. Holding.")
         drift = np.linalg.norm(np.subtract(view["ring"], layout.ring))
         if drift > 0.003:
             raise ValueError(
@@ -146,7 +181,7 @@ def verify_waypoint(label, frame, pose, layout):
         ):
             raise ValueError("The ring is still at pickup. Holding.")
         if not carried(frame, pose, layout):
-            raise ValueError("Cannot verify the ring between the jaws. Holding.")
+            raise TargetHidden("Cannot verify the ring between the jaws. Holding.")
     if label in ("Above tip", "Thread"):
         distance = np.linalg.norm(center[:2] - peg[:2])
         if distance > 0.003 or abs(tool(pose)[2, 2]) < 0.998:
@@ -167,20 +202,47 @@ class StackTransfer(Transfer):
     def check_start(self, session):
         frame = self.check_view(session)
         rig = session.rig
-        current = read_layout(frame, self.workspace.z)
         if (
             not stationary(rig)
             or max(abs(np.subtract(self.start.pose, rig.pose))) > 0.85
-            or np.linalg.norm(np.subtract(current.ring, self.layout.ring)) > 0.0025
-            or np.linalg.norm(np.subtract(current.peg, self.layout.peg)) > 0.0025
         ):
-            raise ValueError("Arm, ring or stand moved. Check the path again.")
+            raise ValueError("Arm moved. Check the path again.")
         self.check_rest(rig)
         check_obstacles(rig.pose, self.layout)
-        return current
+        # A visible change is still a change if the other part is hidden.
+        view = frame.stack or {}
+        for name, expected in (("ring", self.layout.ring), ("peg", self.layout.peg)):
+            if (
+                view.get(name) is not None
+                and np.linalg.norm(np.subtract(view[name], expected)) > 0.0025
+            ):
+                raise ValueError(f"{name.title()} moved. Check the path again.")
+        return read_layout(frame, self.workspace.z)
+
+    def reset_check(self):
+        super().reset_check()
+        self.hidden_since = None
+        self.recover_until = 0.0
 
     def tick(self, session):
-        result = self.drive(session)
+        try:
+            result = self.drive(session)
+        except (TargetHidden, Settling) as exc:
+            # The two-second countdown can finish in the middle of a blink.
+            # drive() checks owner/watchdog and live camera on every retry.
+            if self.started is not None:
+                raise
+            if self.hidden_since is None:
+                self.hidden_since = session.now
+            limit = OCCLUSION_S + (REACQUIRE_S if isinstance(exc, Settling) else 0)
+            if session.now - self.hidden_since > limit:
+                raise ValueError(
+                    "Start view did not recover. Check the path again."
+                ) from exc
+            session.message = "Waiting for a clear start view · Release to cancel"
+            return
+        if self.started is not None and self.since is None:
+            self.hidden_since = None
         if result is None:
             return
         frame, state, index, label = result
@@ -211,19 +273,23 @@ class StackTransfer(Transfer):
                 self.since = session.now
                 self.frame_seen = frame.stamp
                 self.reason = "Waiting for fresh depth. Holding."
-            if session.now - self.since > 3:
+            if session.now > max(self.since + 3, self.recover_until):
                 raise ValueError(f"{label} · {self.reason}")
-            if frame.stamp > self.frame_seen and frame.lock_data and stationary(rig):
+            if frame.stamp > self.frame_seen:
                 self.frame_seen = frame.stamp
-                stamp, pose, _ = min(
-                    rig.history, key=lambda row: abs(row[0] - frame.stamp)
-                )
-                lag = abs(stamp - frame.stamp)
-                gap = float(np.linalg.norm(tool(pose)[:3, 3] - tool(target)[:3, 3]))
-                self.diagnostic.update(
-                    lagMs=round(lag * 1000), gapMm=round(gap * 1000, 2)
-                )
                 try:
+                    if not frame.lock_data:
+                        raise TargetHidden("Waiting for fresh marker depth. Holding.")
+                    if not stationary(rig):
+                        raise ValueError("Waiting for the arm to settle. Holding.")
+                    stamp, pose, _ = min(
+                        rig.history, key=lambda row: abs(row[0] - frame.stamp)
+                    )
+                    lag = abs(stamp - frame.stamp)
+                    gap = float(np.linalg.norm(tool(pose)[:3, 3] - tool(target)[:3, 3]))
+                    self.diagnostic.update(
+                        lagMs=round(lag * 1000), gapMm=round(gap * 1000, 2)
+                    )
                     if lag > 0.075:
                         raise ValueError(
                             f"Camera and joints {lag * 1000:.0f} ms apart. Holding."
@@ -233,10 +299,24 @@ class StackTransfer(Transfer):
                             f"Tip {gap * 1000:.1f} mm off target after correction. Holding."
                         )
                     verify_waypoint(label, frame, pose, self.layout)
-                    self.readings.append(frame.stamp)
-                except ValueError as exc:
+                except TargetHidden as exc:
+                    # Freeze at this waypoint. A late occlusion must leave
+                    # time for three NEW confirmations after it clears.
+                    if self.hidden_since is None:
+                        self.hidden_since = session.now
+                        self.recover_until = (
+                            min(self.since + 3, session.now) + OCCLUSION_S + REACQUIRE_S
+                        )
                     self.reason = str(exc)
                     self.readings.clear()
+                except ValueError as exc:
+                    self.hidden_since = None
+                    self.recover_until = 0.0
+                    self.reason = str(exc)
+                    self.readings.clear()
+                else:
+                    self.hidden_since = None
+                    self.readings.append(frame.stamp)
             if len(self.readings) >= 3:
                 if label == "Lift":
                     self.lift = "lifted"
@@ -248,6 +328,10 @@ class StackTransfer(Transfer):
                     return
                 self.index += 1
                 self.reset_check()
+            elif self.hidden_since is not None:
+                session.message = (
+                    f"{label} · Holding for a clear view · Release to cancel"
+                )
             else:
                 session.message = (
                     f"{label} · Verifying {len(self.readings)}/3 · Release to hold"
@@ -271,6 +355,41 @@ async def wait_for_post_plan_frame(rig, cancel, *, timeout=1.5):
             return
         await asyncio.sleep(0.015)
     raise ValueError("Session changed. Check the path again.")
+
+
+async def wait_for_layout(session, cancel, transfer=None, *, count=6):
+    """Collect distinct stable checks. Blinks restart the streak, never the clock."""
+    start = time.monotonic()
+    last = -1
+    seen = 0
+    hidden = None
+    while not cancel.is_set() and time.monotonic() - start < 2 + OCCLUSION_S:
+        frame = sensor_check(session.rig)
+        if frame.stamp > last:
+            last = frame.stamp
+            try:
+                if transfer is None:
+                    transfer = StackTransfer(session)
+                else:
+                    transfer.check_start(session)
+            except (TargetHidden, Settling) as exc:
+                seen = 0
+                if hidden is None:
+                    hidden = time.monotonic()
+                limit = OCCLUSION_S + (REACQUIRE_S if isinstance(exc, Settling) else 0)
+                if time.monotonic() - hidden > limit:
+                    raise ValueError(
+                        "View did not recover. Check the ring, peg and marker."
+                    ) from exc
+            else:
+                hidden = None
+                seen += 1
+                if seen >= count:
+                    return transfer
+        await asyncio.sleep(0.015)
+    if cancel.is_set():
+        raise ValueError("Session changed. Check the path again.")
+    raise ValueError("Need steady camera views. Check the setup again.")
 
 
 @stack_api.post("/check")
@@ -304,23 +423,10 @@ async def check_stack(request: Request, example: bool = False):
             start = aligned(layout, layout.ring, layout.floor + 0.158, 38)
             transfer = None
         else:
-            transfer = StackTransfer(s)
+            transfer = await wait_for_layout(s, cancel)
             layout, start = transfer.layout, transfer.start.pose
-            # Require independent steady camera readings before compiling.
-            last = -1
-            seen = 0
-            while seen < 6:
-                if (
-                    cancel.is_set()
-                    or s.revision != revision
-                    or time.monotonic() - transfer.created > 2
-                ):
-                    raise ValueError("Need six steady frames. Check the setup again.")
-                if rig.frame and rig.frame.stamp > last:
-                    transfer.check_start(s)
-                    last = rig.frame.stamp
-                    seen += 1
-                await asyncio.sleep(0.025)
+            if s.revision != revision:
+                raise ValueError("Session changed. Check the path again.")
         route, preview = await run_in_threadpool(
             plan_stack, layout, start, rig.encoder, rig.grip_bounds
         )
@@ -328,6 +434,8 @@ async def check_stack(request: Request, example: bool = False):
             # Require a frame captured after the CPU-intensive sweep. Then
             # recheck the original arm pose, picks and calibration as usual.
             await wait_for_post_plan_frame(rig, cancel)
+            transfer.route = route
+            await wait_for_layout(s, cancel, transfer, count=1)
         if (
             cancel.is_set()
             or s.revision != revision
@@ -337,8 +445,6 @@ async def check_stack(request: Request, example: bool = False):
         ):
             raise ValueError("Session changed. Check the path again.")
         if transfer:
-            transfer.route = route
-            transfer.check_start(s)
             preview["transferId"] = transfer.ticket
             s.transfer = transfer
         return JSONResponse(

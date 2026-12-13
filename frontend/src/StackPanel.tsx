@@ -30,6 +30,7 @@ export default function StackPanel({ s, online, send }: Props) {
   const [closeup, setCloseup] = useState(true)
   const [mask, setMask] = useState(true)
   const [preview, show] = useState<Route>()
+  const [live, setLive] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
@@ -39,6 +40,13 @@ export default function StackPanel({ s, online, send }: Props) {
     preview?.transferId ?? 'example-' + preview?.revision,
     running,
   )
+  const showPath = preview && !running && !live
+  const liveRing = view.ring ?? view.liftedRing ?? view.lastRing
+  const ringStatus = view.liftedRing
+    ? 'Lifted · ~' + Math.round((view.liftedRing[2] - s.floor) * 1000) + ' mm above table'
+    : view.lastRing
+      ? 'Last seen · ' + (view.ringAgeMs ?? 0) + ' ms ago'
+      : undefined
   const locked = !online || !s.changeable || busy || running
   const stale = preview && !running && preview.revision !== s.revision
   const changeHeight = Number(height) !== view.riseMm
@@ -50,6 +58,7 @@ export default function StackPanel({ s, online, send }: Props) {
     request.current = c
     setBusy(true)
     show(undefined)
+    setLive(false)
     setError('')
     try {
       const r = await fetch('/api/stack/check?example=' + example, {
@@ -123,7 +132,11 @@ export default function StackPanel({ s, online, send }: Props) {
               <div key={part}>
                 <b>{i ? 'Peg' : 'Ring'}</b>
                 <span>
-                  {view[part]
+                  {!i && ringStatus ? (
+                    <span className={view.lastRing ? 'stackWarn' : 'liftHeight'}>
+                      {ringStatus}
+                    </span>
+                  ) : view[part]
                     ? view[(part + 'Fit') as 'ringFit' | 'pegFit'] +
                       (i && view.pegEdges
                         ? '% base edge · '
@@ -144,13 +157,18 @@ export default function StackPanel({ s, online, send }: Props) {
               <Box />{' '}
               {running
                 ? 'Measured arm'
-                : preview?.example
+                : showPath && preview.example
                   ? 'Example route'
-                  : preview
+                  : showPath
                     ? 'Checked path'
                     : 'Live layout'}
             </h2>
             <div className="tabs">
+              {preview && !running && (
+                <button aria-pressed={live} onClick={() => setLive(!live)}>
+                  {live ? 'Show path' : 'Show live'}
+                </button>
+              )}
               <button aria-pressed={!closeup} onClick={() => setCloseup(false)}>
                 Arm
               </button>
@@ -166,20 +184,23 @@ export default function StackPanel({ s, online, send }: Props) {
               closeup={closeup}
               floor={s.floor}
               workspace={s.workspace}
-              pose={running ? s.pose : (player.scene?.pose ?? s.pose)}
-              ring={running ? view.ring : (player.scene?.ring ?? view.ring)}
-              support={preview?.ring ?? view.ring}
-              peg={running ? view.peg : (preview?.peg ?? view.peg)}
-              prediction={running ? null : preview}
-              cursor={player.scene?.index}
+              pose={showPath ? (player.scene?.pose ?? s.pose) : s.pose}
+              ring={showPath ? (player.scene?.ring ?? preview.ring) : liveRing}
+              support={showPath ? preview.ring : view.ring}
+              peg={showPath ? preview.peg : view.peg}
+              prediction={showPath ? preview : null}
+              cursor={showPath ? player.scene?.index : undefined}
             />
-            {preview && !running && (
+            {!showPath && ringStatus && (
+              <div className="hud topLeft">{ringStatus}</div>
+            )}
+            {showPath && (
               <div className="hud topLeft">
                 {player.scene?.frame?.label ?? 'Start'}
               </div>
             )}
           </div>
-          {preview && !running ? (
+          {showPath ? (
             <Timeline player={player} taught />
           ) : (
             <div className="stackLegend">
@@ -198,7 +219,8 @@ export default function StackPanel({ s, online, send }: Props) {
             {preview
               ? ` Leave ${preview.slideMm} mm for the ring to slide toward the arm.`
               : ' Leave room for the ring to slide toward the arm.'}
-            {' '}Studio checks the lift before crossing to the peg.
+            {' '}During brief occlusions, keep holding to let Studio recheck
+            the view at the waypoint. Release to stop.
           </p>
           <div className="stackHeight">
             <label>
@@ -280,7 +302,7 @@ export default function StackPanel({ s, online, send }: Props) {
               cannot move the arm.
             </p>
           )}
-          {reviewed && preview?.transferId && (
+          {reviewed && preview?.transferId && (!live || running) && (
             <div className="realPath">
               <TransferRun
                 key={preview.transferId}

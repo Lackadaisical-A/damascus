@@ -10,7 +10,7 @@ from .bottle_track import BottleTrack, Cap
 from .can_track import CanTrack
 from .occlusion import TRAY_TOLERANCE, BlockMemory, measured, minimum_pixels
 from .rim_track import RimTrack
-from .stack_vision import measure_stack
+from .stack_vision import RingDisplay, measure_stack
 from .tracking import Appearance, SurfaceTrack
 
 NAMES = ("Block", "Tray")
@@ -134,6 +134,7 @@ class Targets:
         self.tray_covered = False
         self.quality = {}
         self.stack = None
+        self.ring_display = RingDisplay()
         self.track = None
         part = picks[0]
         # Recheck live pixels, but keep the other target's association when
@@ -382,6 +383,10 @@ class Targets:
                 image, depth, k, transform, surface, self.picks[0].stack_mm / 1000, overlay,
                 prior_peg=(self.stack or {}).get("peg"),
             )
+            if transform is None:
+                self.ring_display = RingDisplay()
+            else:
+                self.ring_display.update(self.stack, monotonic())
             labels = [name.title() for name in ("ring", "peg") if name in self.stack]
             if len(labels) == 2:
                 self.tracking = "visible"

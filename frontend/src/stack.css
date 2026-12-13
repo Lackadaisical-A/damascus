@@ -55,6 +55,9 @@
 .stackGood {
   color: #81efcc;
 }
+.stackFits .liftHeight {
+  color: #dfbaff;
+}
 .stackFits span,
 .stackLegend {
   font-family: var(--mono);
