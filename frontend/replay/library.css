@@ -1,0 +1,18 @@
+#player{container-type:inline-size}
+nav{position:absolute;right:18.45%;top:2.96%;height:6.02%;display:flex;align-items:center;gap:1.45cqw}
+nav button,#panel button,#panel a{font:700 1.35cqw Manrope,system-ui,sans-serif;opacity:1;position:static;color:#e0d5ed;text-decoration:none;cursor:pointer;appearance:none;outline-offset:4px;border:0;background:none;padding:0}
+nav button:hover,#panel button:hover{color:white}
+nav button:last-child{color:#82ebd4}
+#panel{background:#17151f;border:1px solid #473953;color:#faf7ff;border-radius:24px;padding:0;width:min(540px,94vw);max-height:92svh;font:500 16px/1.55 Manrope,system-ui;box-shadow:0 18px 70px #06040edd}
+#panel::backdrop{background:#090710bb;backdrop-filter:blur(7px)}
+#details{padding:36px 30px}
+#panel .dismiss{font-size:27px;position:absolute;top:14px;right:18px;background:none;padding:2px 7px}
+#panel h1{font-size:30px;line-height:1.24;letter-spacing:-1px;margin:14px 0 20px}
+#panel small{font:600 13px Mono,monospace;letter-spacing:.4px;color:#85e7ce}
+#panel p{color:#c9c2d4;font-size:15px;margin:6px 0 13px}
+#panel .item{border-top:1px solid #373040;padding:16px 0 6px}
+#panel a,#panel button{display:inline-block;padding:11px 16px;border:0;font-size:15px;border-radius:13px;background:#3c2b50}
+#panel a{color:#271538;background:#dfbdff}
+#panel input{opacity:1;color:white;font:inherit;background:#0c0b13;width:100%;border:1px solid #56465d;border-radius:14px;padding:12px;margin:10px 0;position:static}
+#panel #requestState{font-size:14px;color:#80e8ce}
+@media(max-width:700px) and (orientation:portrait){nav{position:fixed;right:0;left:0;top:6%;justify-content:center;gap:18px}nav button{font-size:14px}}

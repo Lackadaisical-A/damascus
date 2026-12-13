@@ -28,3 +28,6 @@ Log/
 bno085_reader/joystick_calibration.json
 robot_control/calibration.json
 *.wav
+
+# Local Netlify folder
+.netlify

@@ -1,5 +1,9 @@
 # Damascus · PAUL Studio
 
+[Try the ring-on-peg replay](https://damascus-paul.netlify.app/) · [Build the viewer](frontend/replay/README.md)
+
+Compare the two PAUL demonstrations with the recorded SO-101 run. Select a decision on the timeline to see where Instant Policy guided the arm. The public viewer runs without a robot or camera.
+
 Teach an SO-ARM101 to move a block into a tray using PAUL's IMU wearable or by guiding the arm and gripper by hand. The local console pairs the Orbbec Gemini 2 view with an articulated 3D arm. Instant Policy predicts up to eight poses at a time. The digital twin updates the scene and asks the model for the next movement until release or a stopping condition.
 
 **First run** · [Phone marker](#use-a-phone-marker) · [Print the alignment sheet](output/pdf/PAUL-table-marker.pdf) · [Hardware setup](#set-up-the-table) · [Gesture guide](#teach-a-demonstration)

@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Damascus · Ring on peg</title><meta name="description" content="Inspect a robot skill learned from two wearable demonstrations. Scrub the transfer and see the four model decisions.">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#090911;color:#fff;font-family:Manrope,system-ui,sans-serif;display:grid;place-items:center;min-height:100svh}
+#player{width:min(100%,177.777svh);aspect-ratio:16/9;position:relative;overflow:hidden;background:#100f19}canvas{display:block;width:100%;height:100%;touch-action:pan-y}
+#player>button, #player>input{font:inherit;cursor:pointer;position:absolute;appearance:none;opacity:0;background:transparent;border:0;padding:0;margin:0;color:transparent}button:focus-visible,input:focus-visible{opacity:1;outline:3px solid #ead4ff;border-radius:12px;outline-offset:0}
+#status{position:absolute;inset:47% 0 auto;text-align:center;color:#e3c7fa;font:500 18px Manrope,system-ui,sans-serif}
+footer{display:none}@media(max-width:750px) and (orientation:portrait){footer{display:block;padding:1rem;font-size:15px;line-height:1.6;color:#cfbfd9}body{align-content:center}}
+</style></head>
+<body><main id="player" aria-label="Damascus 3D skill replay"><canvas width="1920" height="1080" aria-label="SO-101 digital twin. Drag the scene to orbit the robot."></canvas><div id="status" role="status">Loading SO-101 meshes…</div></main>
+<footer>Rotate your screen for the full 3D view. Tap a take to compare it with the run, then drag the timeline or the arm view.</footer>
+<script type="module" src="./main.js"></script></body></html>
