@@ -118,6 +118,7 @@ export type StackView = {
   peg?: number[]
   riseMm: number
   ringFit?: number
+  ringEdges?: boolean
   pegFit?: number
   pegEdges?: boolean
   ringRangeMm?: number

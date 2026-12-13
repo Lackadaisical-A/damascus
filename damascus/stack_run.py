@@ -102,11 +102,17 @@ def verify_waypoint(label, frame, pose, layout):
         "Thread",
     ) and (peg is None or np.linalg.norm(np.subtract(peg, layout.peg)) > 0.003):
         raise ValueError("Peg moved or hidden. Holding.")
-    if label in ("Approach", "Set opening") and (
-        "ring" not in view
-        or np.linalg.norm(np.subtract(view["ring"], layout.ring)) > 0.003
-    ):
-        raise ValueError("Ring moved or hidden before descent. Holding.")
+    if label in ("Approach", "Set opening"):
+        if "ring" not in view:
+            raise ValueError("Cannot confirm the ring opening and rim. Holding.")
+        if view.get("supportPct", 100) < 64:
+            raise ValueError("Cannot confirm the surface around the ring. Holding.")
+        drift = np.linalg.norm(np.subtract(view["ring"], layout.ring))
+        if drift > 0.003:
+            raise ValueError(
+                f"Ring center is {drift * 1000:.1f} mm from the checked pickup. "
+                "Holding. Check the path again."
+            )
     if label in ("Center", "Straddle", "Grip"):
         expected_z = layout.ring[2] + (0.021 if label == "Center" else 0)
         if abs(center[2] - expected_z) > 0.0025:

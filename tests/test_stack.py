@@ -104,6 +104,84 @@ def test_shadow_connected_to_ring_requires_a_real_hole(shadow):
             np.testing.assert_allclose(measured["ring"], layout.ring, atol=0.002)
 
 
+def hard_shadow(layout, span, *, hole=True):
+    """The rim and arm shadow have identical RGB. Only the rim is raised."""
+    image, flat = picture(layout, hole=hole)
+    center = np.array(layout.ring)
+    u, v = np.rint(project(center + [0, 0, 0.009], K, T)).astype(int)
+    rim = np.zeros(flat.shape, np.uint8)
+    cv2.fillConvexPoly(rim, np.rint(shape(center, K, T, True)).astype("i"), 1)
+    wall = (rim > 0) & (image[:, :, 0] < 100)
+    cv2.rectangle(image, (u - span, v - 60), (u + span, v - 10), (28,) * 3, -1)
+    depth = flat.copy()
+    depth[wall] *= (layout.floor + 0.018 - T[2, 3]) / (layout.floor - T[2, 3])
+    return image, flat, depth
+
+
+def test_depth_recovers_edges_in_a_shadow_with_no_rgb_boundary():
+    layout = StackLayout.example(-0.181)
+    image, flat, depth = hard_shadow(layout, 24)
+
+    def detect(d):
+        return measure_stack(image, d, K, T, layout.floor, 0, image.copy())
+
+    # This much of the contour is invisible in RGB alone.
+    assert "ring" not in detect(flat)
+    report = detect(depth)
+    assert report["ringEdges"] and report["ringFit"] >= 80 and not report["issues"]
+    np.testing.assert_allclose(report["ring"], layout.ring, atol=0.001)
+    assert "ring" not in detect(np.zeros_like(depth))
+    # The same shape high above the desk is an obstruction, not a pickup.
+    depth[depth != flat] -= 0.060
+    assert "ring" not in detect(depth)
+    image, _, depth = hard_shadow(layout, 24, hole=False)
+    assert "ring" not in detect(depth)
+
+
+def test_partial_shadow_handles_missing_black_depth_but_requires_real_support():
+    layout = StackLayout.example(-0.181)
+    image, flat, depth = hard_shadow(layout, 10)
+    depth[depth != flat] = 0
+    report = measure_stack(image, depth, K, T, layout.floor, 0, image.copy())
+    assert report["ringEdges"] and not report["issues"]
+    np.testing.assert_allclose(report["ring"], layout.ring, atol=0.001)
+    assert "ring" not in measure_stack(
+        image, depth, K, T, layout.floor, 0.03, image.copy()
+    )
+
+
+def test_shadowed_second_ring_cannot_be_hidden_by_a_full_outline():
+    layout = StackLayout.example(-0.181)
+    second = StackLayout((0.226, -0.070, layout.floor), layout.peg, layout.floor)
+    clear, _ = picture(layout)
+    dark, _, depth = hard_shadow(second, 10)
+    image = np.minimum(clear, dark)
+    report = measure_stack(image, depth, K, T, layout.floor, 0, image.copy())
+    assert "ring" not in report
+    assert any("Several possible ring" in issue for issue in report["issues"])
+
+
+@pytest.mark.parametrize("step", ["Approach", "Set opening"])
+def test_shadow_recovery_still_requires_the_checked_pickup(step):
+    layout = StackLayout.example(-0.181)
+    pose = aligned(layout, layout.ring, layout.floor + 0.158, 38)
+    frame = SimpleNamespace(stack={"peg": layout.peg})
+    with pytest.raises(ValueError, match="ring opening"):
+        verify_waypoint(step, frame, pose, layout)
+    moved = StackLayout(
+        tuple(np.add(layout.ring, [0.009, 0, 0])), layout.peg, layout.floor
+    )
+    rgb, _, depth = hard_shadow(moved, 10)
+    frame.stack = measure_stack(rgb, depth, K, T, layout.floor, 0, rgb.copy())
+    assert frame.stack["ringEdges"]
+    with pytest.raises(ValueError, match="mm from the checked pickup"):
+        verify_waypoint(step, frame, pose, layout)
+    verify_waypoint(step, frame, pose, moved)
+    frame.stack["supportPct"] = 50
+    with pytest.raises(ValueError, match="surface"):
+        verify_waypoint(step, frame, pose, moved)
+
+
 @pytest.mark.parametrize("rise", [0.0, 0.040])
 def test_shadow_search_covers_both_sides_and_the_full_reach(rise):
     gray = np.empty((720, 1280), np.uint8)

@@ -172,6 +172,113 @@ def shadow_window(gray, k, transform, height):
     return int(x0), int(y0), int(x1), int(y1)
 
 
+def rim_edges(gray, depth, k, transform, height, hole):
+    """Fit the projected rim without tracing a shadow into the wrist.
+
+    Use the visible opening to seed this frame, never the planned pickup.
+    The silhouette includes the foot and raised lip. A circle in the image
+    or a circle on the table alone would bias the axis at an oblique view.
+    """
+    moments = cv2.moments(hole)
+    area = moments["m00"]
+    if area < 24 or area < 0.75 * cv2.contourArea(cv2.convexHull(hole)):
+        return None
+    pixel = np.array([moments["m10"], moments["m01"]]) / area
+    mid = height + RING_HEIGHT / 2
+    try:
+        center = plane(pixel, k, transform, mid)
+    except ValueError:
+        return None
+    center[2] = height
+    if center[0] < 0.10 or np.linalg.norm(center[:2]) > 0.48:
+        return None
+    hull = shape(center, k, transform, True)
+    if not 0.045 < area / max(cv2.contourArea(hull), 1) < 0.46:
+        return None
+
+    # For each outward normal, start at the supporting point of the CAD
+    # hull. Sample registered RGB and metric depth on the same short line.
+    outline = hull[:, 0]
+    edge = outline[np.argmax((outline - pixel) @ UNIT.T, axis=0)]
+    steps = np.arange(-6, 6.1, 0.5)
+    uv = (edge[:, None] + UNIT[:, None] * steps[None, :, None]).astype("f")
+    if np.any(uv < 0) or np.any(uv >= np.array(gray.shape[::-1]) - 1):
+        return None
+    strip = cv2.remap(gray, uv, None, cv2.INTER_LINEAR).astype("f")
+    z = cv2.remap(depth, uv, None, cv2.INTER_NEAREST)
+    # Never interpolate across a missing return or count it as an edge.
+    a, b, c = transform[2, :3] @ np.linalg.inv(k)
+    above = (a * uv[:, :, 0] + b * uv[:, :, 1] + c) * z + transform[2, 3] - height
+    raised = (z > 0.09) & (above > 0.006) & (above < RING_HEIGHT + 0.005)
+    table = (z > 0.09) & (abs(above) < 0.0045)
+    blocked = (z > 0.09) & (above > RING_HEIGHT + 0.008)
+    if np.count_nonzero(blocked.any(1)) > 12:
+        return None
+
+    # Locate transitions over two pixels. A measured wall-to-table step
+    # can recover a missing contrast edge, even in uniform black. Favor
+    # optical edges when both exist since the depth sensor is coarser.
+    gain = strip[:, 4:] - strip[:, :-4]
+    cost = 4 * abs(steps[2:-2])
+    rows = np.arange(len(UNIT))
+    idx = np.argmax(gain - cost, axis=1)
+    optical = (
+        (gain[rows, idx] >= 25)
+        & (strip[rows, idx] < 90)
+        & (strip[:, -3:].mean(1) >= strip[rows, idx] + 20)
+    )
+    step = raised[:, :-4] & table[:, 4:] & (strip[:, :-4] < 90)
+    depth_idx = np.argmax(step * 100 - cost, axis=1)
+    offsets = steps[np.where(optical, idx, depth_idx) + 2]
+    good = (optical | step.any(1)) & ~blocked.any(1)
+    # Robustly fit a single translation. The constant absorbs subpixel
+    # rasterization of the edge, but cannot scale another object to fit.
+    design = np.column_stack([UNIT, np.ones(len(UNIT))])
+    for limit in (2.25, 1.6, 1.25):
+        if good.sum() < 40:
+            return None
+        fit = np.linalg.lstsq(design[good], offsets[good], rcond=None)[0]
+        good &= abs(offsets - design @ fit) < limit
+    if (
+        good.sum() < 42
+        or (good & optical).sum() < 32
+        or len(np.unique(rows[good] // 8)) < 7
+        or abs(fit[2]) > 1.2
+        or np.linalg.norm(fit[:2]) > 3.5
+    ):
+        return None
+    center = plane(pixel + fit[:2], k, transform, mid)
+    center[2] = height
+    support = check_support(depth, k, transform, center)
+    if support < 0.64:
+        return None
+    measured = edge[good] + UNIT[good] * offsets[good, None]
+    return center, float(good.mean()), support, np.rint(measured).astype(np.int32)
+
+
+def shadow_rings(gray, depth, k, transform, height, window):
+    """Match bore contours even when the outer contour is one large shadow."""
+    x0, y0, x1, y1 = window
+    if x1 <= x0 or y1 <= y0:
+        return []
+    found = []
+    for threshold in (112, 55):
+        mask = cv2.inRange(gray[y0:y1, x0:x1], 0, threshold)
+        contours, tree = cv2.findContours(
+            mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE, offset=(x0, y0)
+        )
+        if tree is None:
+            continue
+        for i in np.flatnonzero(tree[0, :, 3] >= 0):
+            candidate = rim_edges(gray, depth, k, transform, height, contours[i])
+            if candidate is None:
+                continue
+            if found and np.linalg.norm(found[0][0] - candidate[0]) > 0.002:
+                return [found[0], candidate]
+            found.append(candidate)
+    return [max(found, key=lambda c: c[1])] if found else []
+
+
 def find_pair(image, depth, k, transform, floor, rise):
     """Fit outer silhouettes using the CAD heights and the camera projection.
 
@@ -181,13 +288,20 @@ def find_pair(image, depth, k, transform, floor, rise):
     """
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     ring, stand = outlines(image, gray, depth, k, transform, floor, rise, 112)
-    if ring:
+    if len(ring) > 1:
         return ring, stand
+    window = shadow_window(gray, k, transform, floor + rise)
+    partial = shadow_rings(gray, depth, k, transform, floor + rise, window)
+    if len(partial) > 1:
+        return partial, stand
+    if ring and partial and np.linalg.norm(ring[0][0] - partial[0][0]) > 0.002:
+        return ring + partial, stand
+    if ring or partial:
+        return ring or partial, stand
     # A dark shadow can join the black ring to the wrist silhouette. Split
     # them at darker levels. Require the bore, CAD size and the same center
     # at two contrasts. A shadow alone or the prior is never an observation.
     matches = []
-    window = shadow_window(gray, k, transform, floor + rise)
     # In double shadow even a gray value of 37 can connect the ring
     # to the fingers. Look for the darkest stable outline first.
     for threshold in (29, 26, 31, 37, 44, 55):
@@ -330,7 +444,9 @@ def measure_stack(image, depth, k, transform, floor, rise, overlay, prior_peg=No
         center, score, evidence, outline = found[0]
         report[name] = center.tolist()
         report[name + "Fit"] = round(score * 100)
-        if name == "peg" and report.get("pegEdges"):
+        if name == "ring" and outline.ndim == 2:
+            report["ringEdges"] = True
+        if report.get(name + "Edges"):
             for point in outline:
                 cv2.circle(overlay, point, 2, color, -1, cv2.LINE_AA)
         else:

@@ -125,7 +125,11 @@ export default function StackPanel({ s, online, send }: Props) {
                 <span>
                   {view[part]
                     ? view[(part + 'Fit') as 'ringFit' | 'pegFit'] +
-                      (i && view.pegEdges ? '% base edge · ' : '% outline · ') +
+                      (i && view.pegEdges
+                        ? '% base edge · '
+                        : !i && view.ringEdges
+                          ? '% rim edges · '
+                          : '% outline · ') +
                       view[(part + 'RangeMm') as 'ringRangeMm' | 'pegRangeMm'] +
                       ' mm from pivot'
                     : 'Searching'}
@@ -239,8 +243,8 @@ export default function StackPanel({ s, online, send }: Props) {
                   ? 'Apply the support height before checking.'
                   : issue ||
                     (ready
-                      ? 'Both outlines stable. Check the path with the arm resting high and clear.'
-                      : 'Checking the two outlines…')}
+                      ? 'Ring and peg stable. Check the path with the arm resting high and clear.'
+                      : 'Checking the ring and peg…')}
           </p>
         </div>
         <div className="stackActions">
