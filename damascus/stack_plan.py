@@ -21,6 +21,10 @@ from .stack_vision import (
     BORE,
     GUIDE_PEG,
     GUIDE_RING,
+    MAX_REACH,
+    MIN_FORWARD,
+    MIN_REACH,
+    MIN_SPACING,
     RING_HEIGHT,
     SHAFT,
     TOP,
@@ -84,11 +88,11 @@ class StackLayout:
             self.peg[2] - self.floor
         ) > 0.001:
             raise ValueError("Check the ring support and stand heights.")
-        if np.linalg.norm(np.subtract(self.ring[:2], self.peg[:2])) < 0.118:
+        if np.linalg.norm(np.subtract(self.ring[:2], self.peg[:2])) < MIN_SPACING:
             raise ValueError("Separate the stand and support.")
         for point in (self.ring, self.peg):
             radius = np.linalg.norm(np.subtract(point[:2], [PIVOT_X, 0]))
-            if not 0.165 <= radius <= 0.240 or point[0] < 0.195:
+            if not MIN_REACH <= radius <= MAX_REACH or point[0] < MIN_FORWARD:
                 raise ValueError("Place the ring and stand near their guides.")
 
 

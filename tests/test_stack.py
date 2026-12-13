@@ -25,8 +25,20 @@ from damascus.stack_run import (
     verify_waypoint,
     wait_for_post_plan_frame,
 )
-from damascus.stack_vision import TOP, circle, measure_stack, outlines, project, shape
+from damascus.stack_vision import (
+    MAX_REACH,
+    MIN_FORWARD,
+    MIN_SPACING,
+    TOP,
+    circle,
+    measure_stack,
+    outlines,
+    project,
+    shadow_window,
+    shape,
+)
 from damascus.targets import Targets
+from damascus.workspace import PIVOT_X
 from robot_control.joints import BODY, JOINTS
 from robot_control.transfer import TransferDrive
 from robot_control.wearable import load_config
@@ -90,6 +102,51 @@ def test_shadow_connected_to_ring_requires_a_real_hole(shadow):
         assert ("ring" in measured) == hole
         if hole:
             np.testing.assert_allclose(measured["ring"], layout.ring, atol=0.002)
+
+
+@pytest.mark.parametrize("rise", [0.0, 0.040])
+def test_shadow_search_covers_both_sides_and_the_full_reach(rise):
+    gray = np.empty((720, 1280), np.uint8)
+    z = -0.181 + rise
+    extent = np.sqrt(MAX_REACH**2 - (MIN_FORWARD - PIVOT_X) ** 2)
+    for offset in (0, -130):
+        k = K.copy()
+        k[0, 2] += offset
+        x0, y0, x1, y1 = shadow_window(gray, k, T, z)
+        assert (x1 - x0) * (y1 - y0) < gray.size // 2
+        for x, y in [
+            (MIN_FORWARD, -extent),
+            (MIN_FORWARD, extent),
+            (PIVOT_X + MAX_REACH, 0),
+        ]:
+            uv = shape(np.array([x, y, z]), k, T, True).reshape(-1, 2)
+            assert np.all(uv > [x0, y0]) and np.all(uv < [x1, y1])
+
+
+def test_two_shadowed_rings_cannot_yield_a_single_target():
+    scene = StackLayout.example(-0.181)
+    images = []
+    for center in [scene.ring, (0.226, -0.070, scene.floor)]:
+        ring = StackLayout(center, scene.peg, scene.floor)
+        rgb, d = picture(ring)
+        u, v = np.rint(project(np.array(center) + [0, 0, 0.009], K, T)).astype(int)
+        cv2.rectangle(rgb, (u - 6, v - 65), (u + 6, v - 11), (40, 40, 40), -1)
+        images.append(rgb)
+    combined = np.minimum(*images)
+    report = measure_stack(combined, d, K, T, scene.floor, 0, combined.copy())
+    assert "ring" not in report
+    assert any("Several possible ring" in problem for problem in report["issues"])
+
+
+def test_new_guides_preserve_real_spacing_and_reject_a_close_stand():
+    scene = StackLayout.example(-0.181)
+    assert 0.123 < np.linalg.norm(np.subtract(scene.ring, scene.peg)) < 0.128
+    current = StackLayout(scene.ring, (0.233, 0.126, scene.floor), scene.floor)
+    with pytest.raises(ValueError, match="Separate"):
+        current.check()
+    rgb, d = picture(current)
+    report = measure_stack(rgb, d, K, T, current.floor, 0, rgb.copy())
+    assert any(f"{MIN_SPACING * 1000:.0f} mm" in issue for issue in report["issues"])
 
 
 def test_stack_never_generates_an_instant_policy_measurement():

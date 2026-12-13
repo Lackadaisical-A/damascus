@@ -17,8 +17,24 @@ SHAFT = 0.008
 TOP = 0.076
 BASE_RADIUS = 0.045
 BASE_HEIGHT = 0.006
-GUIDE_RING = (0.240, -0.038)
-GUIDE_PEG = (0.223, 0.114)
+GUIDE_RING = (0.256, 0.053)
+GUIDE_PEG = (0.202, 0.165)
+MIN_FORWARD = 0.195
+MIN_REACH = 0.165
+MAX_REACH = 0.240
+MIN_SPACING = 0.118
+
+# Project a box around *every* legal pickup, with two rim radii of
+# padding. The dark passes never depend on a previously tracked center.
+_SIDE = np.sqrt(MAX_REACH**2 - (MIN_FORWARD - PIVOT_X) ** 2)
+_PICKUP_BOX = np.array(
+    [
+        [x, y, z]
+        for x in (MIN_FORWARD - 2 * RING_RADIUS, PIVOT_X + MAX_REACH + 2 * RING_RADIUS)
+        for y in (-_SIDE - 2 * RING_RADIUS, _SIDE + 2 * RING_RADIUS)
+        for z in (0, RING_HEIGHT)
+    ]
+)
 ANGLE = np.linspace(0, 2 * np.pi, 64, endpoint=False)
 UNIT = np.column_stack([np.cos(ANGLE), np.sin(ANGLE)])
 GOLD = (38, 167, 255)
@@ -144,6 +160,18 @@ def check_support(depth, k, transform, center):
     return float(np.count_nonzero(abs(heights - center[2]) < 0.0045) / len(uv))
 
 
+def shadow_window(gray, k, transform, height):
+    """Pixel bounds for the shadow search, recomputed with each table fit."""
+    bounds = _PICKUP_BOX + [0, 0, height]
+    if np.min((bounds - transform[:3, 3]) @ transform[:3, 2]) < 0.1:
+        return 0, 0, gray.shape[1], gray.shape[0]
+    uv = project(bounds, k, transform)
+    size = gray.shape[::-1]
+    x0, y0 = np.clip(np.floor(uv.min(0)).astype(int), 0, size)
+    x1, y1 = np.clip(np.ceil(uv.max(0)).astype(int) + 1, 0, size)
+    return int(x0), int(y0), int(x1), int(y1)
+
+
 def find_pair(image, depth, k, transform, floor, rise):
     """Fit outer silhouettes using the CAD heights and the camera projection.
 
@@ -159,10 +187,13 @@ def find_pair(image, depth, k, transform, floor, rise):
     # them at darker levels. Require the bore, CAD size and the same center
     # at two contrasts. A shadow alone or the prior is never an observation.
     matches = []
+    window = shadow_window(gray, k, transform, floor + rise)
     # In double shadow even a gray value of 37 can connect the ring
     # to the fingers. Look for the darkest stable outline first.
     for threshold in (29, 26, 31, 37, 44, 55):
-        found, _ = outlines(image, gray, depth, k, transform, floor, rise, threshold)
+        found, _ = outlines(
+            image, gray, depth, k, transform, floor, rise, threshold, window
+        )
         if len(found) > 1:
             return found, stand
         if found:
@@ -174,16 +205,29 @@ def find_pair(image, depth, k, transform, floor, rise):
     return [], stand
 
 
-def outlines(image, gray, depth, k, transform, floor, rise, threshold):
-    binary = cv2.inRange(gray, 0, threshold)
-    contours, hierarchy = cv2.findContours(
-        binary, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE
-    )
+def outlines(image, gray, depth, k, transform, floor, rise, threshold, window=None):
     candidates = [[], []]
-    for i, outline in enumerate(contours):
-        if hierarchy[0, i, 3] >= 0 or len(outline) < 8:
+    x0, y0, x1, y1 = window or (0, 0, gray.shape[1], gray.shape[0])
+    if x1 <= x0 or y1 <= y0:
+        return candidates
+    binary = cv2.inRange(gray[y0:y1, x0:x1], 0, threshold)
+    # Return contours in sensor coordinates so depth and CAD projection
+    # still use the original camera intrinsics without a round trip.
+    contours, hierarchy = cv2.findContours(
+        binary, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE, offset=(x0, y0)
+    )
+    if hierarchy is None:
+        return candidates
+    keep = hierarchy[0, :, 3] < 0
+    if threshold != 112:
+        keep &= hierarchy[0, :, 2] >= 0  # A shadow candidate must have a bore.
+    for i in np.flatnonzero(keep):
+        outline = contours[i]
+        if len(outline) < 8:
             continue
         x, y, w, h = cv2.boundingRect(outline)
+        if window and (x <= x0 or y <= y0 or x + w >= x1 or y + h >= y1):
+            continue
         if min(w, h) < 15 or max(w, h) > 185 or min(x, y) < 1:
             continue
         area = cv2.contourArea(outline)
@@ -303,13 +347,14 @@ def measure_stack(image, depth, k, transform, floor, rise, overlay, prior_peg=No
             cv2.drawMarker(overlay, tuple(top), color, cv2.MARKER_CROSS, 14, 2)
         distance = np.linalg.norm(center[:2] - [PIVOT_X, 0])
         report[name + "RangeMm"] = round(distance * 1000)
-        if not 0.165 <= distance <= 0.240 or center[0] < 0.195:
+        if not MIN_REACH <= distance <= MAX_REACH or center[0] < MIN_FORWARD:
             report["issues"].append(f"Move the {name} to the dashed guide.")
     if "ring" in report and "peg" in report:
         gap = np.linalg.norm(np.subtract(report["ring"][:2], report["peg"][:2]))
-        if gap < 0.118:
+        if gap < MIN_SPACING:
             report["issues"].append(
-                "Separate the ring and peg centers by at least 118 mm."
+                f"Centers {gap * 1000:.0f} mm apart. Move the stand to the mint guide "
+                f"for at least {MIN_SPACING * 1000:.0f} mm."
             )
     if 0 < rise < 0.020:
         report["issues"].append("Use the bare table or a 20–40 mm support.")
