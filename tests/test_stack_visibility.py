@@ -23,6 +23,7 @@ from damascus.stack_run import (
     CARRY,
     StackTransfer,
     clear_through_grip,
+    contact_center,
     on_stand,
     verify_waypoint,
     wait_for_layout,
@@ -32,6 +33,30 @@ from robot_control.joints import JOINTS
 from robot_control.transfer import Route
 from tests.test_stack import PROJECTION, K, T, picture
 from tests.test_transfer import station
+
+
+def test_measured_grip_uses_slide_to_actual_fixed_pad_and_does_not_certify_lift():
+    layout = StackLayout(
+        (0.239935, 0.048358, -0.18338), (0.2177, 0.176885, -0.18338), -0.18338, 1.8
+    )
+    pose = [-13.45131, 82.113, -22.7016, 30.89001, 0.01073, 1.047806]
+    view = SimpleNamespace(stack={})
+    verify_waypoint("Straddle", view, [*pose[:5], 18.14014], layout)
+    from damascus.stack_plan import rim_distances
+
+    assert rim_distances([*pose[:5], layout.pinch], layout.grasped)[1] < -1.25
+    where = contact_center(pose, layout)
+    assert where[2] == layout.pickup[2]
+    assert np.linalg.norm(where - layout.pickup) == pytest.approx(0.0099, abs=0.0001)
+    verify_waypoint("Grip", view, pose, layout)
+    with pytest.raises(ValueError, match="alignment"):
+        verify_waypoint("Grip", view, [*pose[:5], 10.0], layout)
+    with pytest.raises(ValueError, match="position|center|height|slide"):
+        verify_waypoint("Grip", view, [pose[0] + 4, *pose[1:]], layout)
+    with pytest.raises(ValueError, match="verified"):
+        verify_waypoint(
+            "Clear post", SimpleNamespace(stack={"peg": layout.peg}), pose, layout
+        )
 
 
 @pytest.fixture

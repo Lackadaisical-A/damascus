@@ -20,6 +20,7 @@ from .stack_cad import contour_fit, fit_ring, surfaces
 from .stack_plan import (
     HOVER,
     INSERTION,
+    OPEN,
     PICKUP_LIMIT,
     RETRY_LIMIT,
     StackLayout,
@@ -253,6 +254,25 @@ def on_stand(frame, pose, layout):
     return bool(np.count_nonzero(np.bincount(sectors) >= 3) >= 6)
 
 
+def contact_center(pose, layout):
+    """Bound the possible slide along the closing direction at the table.
+
+    The loose ring stops against the actual fixed pad. A small longitudinal
+    error in the wrist changes the slide, not the wall thickness. Keep the
+    observed cross-track coordinate and support height independent of the arm.
+    This checks compatibility only. Lift still needs a fresh camera observation.
+    """
+    axis = tool(pose)[:2, 0]
+    axis /= np.linalg.norm(axis)
+    delta = center_of_grip(pose, layout)[:2] - layout.grasped[:2]
+    correction = float(delta @ axis)
+    if abs(correction) > PICKUP_LIMIT:
+        raise ValueError("Grip is outside the checked slide along the rim. Holding.")
+    where = layout.grasped.copy()
+    where[:2] += correction * axis
+    return where
+
+
 def verify_waypoint(label, frame, pose, layout, *, lifted=False):
     """Require independent camera evidence of lift. Check the live peg all the way."""
     view = frame.stack or {}
@@ -309,7 +329,13 @@ def verify_waypoint(label, frame, pose, layout, *, lifted=False):
             return
         # The full wall must fit outside the open finger on entry. After
         # closure check fit at the new location. Depth must still prove lift.
-        where = layout.grasped if label == "Grip" else layout.pickup
+        where = layout.pickup
+        if label == "Grip":
+            # Even with a plausible final pinch, the open fingers must
+            # straddle the originally observed rim before a slide is possible.
+            if min(rim_distances([*pose[:5], OPEN], where)) < 1:
+                raise ValueError("Cannot confirm entry around the rim. Holding.")
+            where = contact_center(pose, layout)
         inside, outside = rim_distances(pose, where)
         if label == "Grip" and layout.pinch - 1 <= pose[5] < layout.pinch:
             # The empty jaw may consume the entire preload. Test alignment
@@ -321,7 +347,10 @@ def verify_waypoint(label, frame, pose, layout, *, lifted=False):
             or (label == "Grip" and abs(inside) > 1.5)
             or (label == "Grip" and abs(outside) > 1.8)
         ):
-            raise ValueError("The measured pads missed the rim. Holding.")
+            raise ValueError(
+                f"Cannot confirm rim alignment. Pad gaps {inside:.1f} and "
+                f"{outside:.1f} mm. Holding."
+            )
     if label in CARRY and not lifted:
         raise ValueError("Lift was never verified. Holding.")
     if label == "Lift" or label in CARRY:
@@ -591,6 +620,11 @@ class StackTransfer(Transfer):
                     "Jaw opening changed during grasp verification. Holding."
                 )
             self.grasp_opening = float(np.median(openings))
+            if label == "Grip":
+                where = contact_center(rig.pose, self.layout)
+                self.diagnostic["estimatedSlideMm"] = round(
+                    float(np.linalg.norm(where - self.layout.pickup)) * 1000, 2
+                )
         if label == "Lift" and not miss:
             self.lift = "lifted"
             rig.camera.stack_carry = self.layout
