@@ -233,7 +233,7 @@ export default function StackPanel({ s, online, send }: Props) {
               ? ` Leave ${preview.slideMm} mm for the ring to slide toward the arm.`
               : ' Leave room for the ring to slide toward the arm.'}
             {' '}After a confirmed miss, Studio can recheck the center and try once more.
-            Release the button to hold.
+            Click Run once to start the whole sequence. Pause or Esc holds the arm.
           </p>
           <div className="stackHeight">
             <label>

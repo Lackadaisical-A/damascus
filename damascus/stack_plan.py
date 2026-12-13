@@ -72,7 +72,8 @@ class StackLayout:
     def grip_z(self):
         # Fixed and moving tips extend about 6.3 and 5.1 mm past the TCP
         # at closure. Seat the straight faces below the chamfer on both setups.
-        return 0.013
+        # Leave a little extra room for settling on a bare tabletop.
+        return 0.013 if self.raised else 0.0134
 
     @property
     def inside(self):
@@ -233,16 +234,25 @@ def check_obstacles(pose, layout, *, low=False, insertion=False):
         < 0.012
         and tcp[2, 2] < -0.995
     )
-    if gap < (INSERTION_GAP if at_lip else 0.018):
+    # On bare tables the depth correction belongs to the table itself.
+    # There is no second platform underneath the ring.
+    local_gap = gap - layout.surface_mm * 0.001
+    if at_lip and local_gap < INSERTION_GAP:
+        raise ValueError(
+            f"Table clearance {1000 * local_gap:.1f} mm at the ring. "
+            f"Need {1000 * INSERTION_GAP:.0f} mm. Holding."
+        )
+    if not at_lip and gap < 0.018:
         if low:
             raise ValueError(
                 "Jaw clearance outside the checked ring entry. Raise the empty arm before checking."
             )
         raise ValueError("Raise the empty arm above the fixtures before checking.")
     # The pickup platform is limited to a 100 mm diameter footprint.
-    at_pick = np.linalg.norm(jaw[:, :2] - ring[:2], axis=1) < 0.055
-    if np.any(at_pick & (jaw[:, 2] < ring[2] + INSERTION_GAP)):
-        raise ValueError("The jaws would skim the ring support.")
+    if layout.raised:
+        at_pick = np.linalg.norm(jaw[:, :2] - ring[:2], axis=1) < 0.055
+        if np.any(at_pick & (jaw[:, 2] < ring[2] + INSERTION_GAP)):
+            raise ValueError("The jaws would skim the raised ring support.")
     if not low and gap < TOP + 0.020:
         raise ValueError("Start with the empty jaws at least 100 mm above the table.")
     above = jaw[:, 2] - layout.floor

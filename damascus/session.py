@@ -592,7 +592,10 @@ class Session:
                 and t.ticket == args.get("token")
             ):
                 if action == "transfer_end":
-                    self.stop("Button released. Motion stopped. Check the arm.")
+                    self.stop(
+                        "Run paused. Check the path to start again."
+                        if t.run_once else "Button released. Motion stopped. Check the arm."
+                    )
                 else:
                     now = time.monotonic()
                     if 0 <= now - t.watch < 0.24:
@@ -638,7 +641,12 @@ class Session:
                 self.transfer.confirm(
                     self, args.get("owner"), args.get("token"), args.get("clear")
                 )
-                self.set("transfer", "Stay clear. Release the button to hold.", "")
+                self.set(
+                    "transfer",
+                    "Stay clear. Pause or Esc to hold."
+                    if self.transfer.run_once else "Stay clear. Release the button to hold.",
+                    "",
+                )
                 self.remaining = 2
                 return
             if self.phase == "pad_scan":

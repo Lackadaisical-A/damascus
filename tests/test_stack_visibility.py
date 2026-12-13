@@ -111,7 +111,7 @@ def test_grace_does_not_override_invalid_start_or_lost_hold(checked, fault):
         assert s.phase == "stopped" and s.transfer is None
     elif fault == "lost hold":
         s.now += 0.25
-        with pytest.raises(ValueError, match="held button"):
+        with pytest.raises(ValueError, match="console heartbeat"):
             t.tick(s)
     elif fault == "stale":
         f.stamp -= 0.30

@@ -66,6 +66,8 @@ def save_report(path, events, reason):
 class Transfer:
     """One expiring plan built off-thread, authorized once by the visible tab."""
 
+    run_once = False
+
     def __init__(self, session, start):
         rig = session.rig
         frame = sensor_check(rig)
@@ -551,8 +553,10 @@ class Transfer:
     def drive(self, session):
         """Shared hold watchdog, countdown, serial acknowledgement and floor check."""
         now, rig = session.now, session.rig
-        if not 0 <= now - self.watch < 0.24 or now - self.entered > 75:
-            raise ValueError("Physical run timed out or lost the held button.")
+        if not 0 <= now - self.watch < 0.24:
+            raise ValueError("Lost the console heartbeat. Holding.")
+        if now - self.entered > 75:
+            raise ValueError("Physical run timed out. Holding.")
         frame = self.check_view(session)
         if self.started is None:
             session.remaining = max(0, 2 - (now - self.entered))

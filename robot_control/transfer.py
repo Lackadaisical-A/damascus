@@ -278,6 +278,16 @@ class TransferDrive(ScanDrive):
                 raise ValueError("Transfer feedback timed out.")
             self.deadline += dt
             self.stroke_end += dt
+        if (
+            self.route.guard
+            and index == self.index
+            and self.labels[index] == "Straddle"
+            and self.progress < 1
+        ):
+            # Brake before reaching the rim. Reduce the last two degrees to
+            # a crawl so a delayed shoulder response can't build up at entry.
+            remaining = (1 - self.progress) * self.span
+            self.speed = min(self.speed, max(2.0, 2.0 * (remaining - 1)))
         body = super().step(index, positions, loads, torque, dt, now)
         if self.route.guard:
             self.correct(positions, loads, dt, now)

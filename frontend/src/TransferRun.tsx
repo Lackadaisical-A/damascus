@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import { Hand } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Hand, Pause, Play } from 'lucide-react'
+import { runWatch } from './runWatch'
 import type { Snapshot } from './config'
 
 type Props = {
@@ -27,19 +28,18 @@ export default function TransferRun({
 }: Props) {
   const [clear, confirm] = useState(false)
   const [expired, expire] = useState(false)
-  const timer = useRef<number | undefined>(undefined)
+  // TransferRun is keyed by its single-use token. A click starts the ring
+  // sequence, while other transfers require continuous pointer capture.
+  const [watch] = useState(() =>
+    runWatch(send, token, () => !document.hidden && document.hasFocus()),
+  )
   const active = s.transferActive
   const status = active ? s.transferFeedback : null
   const stale = !online || (!active && (expired || s.revision !== revision))
   const ready =
     clear && !stale && s.changeable && s.stableTargets && s.arm && s.registered
 
-  function release() {
-    if (timer.current === undefined) return
-    window.clearInterval(timer.current)
-    timer.current = undefined
-    send('transfer_end', { token })
-  }
+  const release = watch.end
   useEffect(() => {
     const timeout = window.setTimeout(() => expire(true), 85000)
     const hide = () => {
@@ -55,10 +55,10 @@ export default function TransferRun({
       document.removeEventListener('visibilitychange', hide)
       release()
     }
-  }, [token])
+  }, [token, release])
   useEffect(() => {
-    if (stale) release()
-  }, [stale])
+    watch.update(!!active, !stale)
+  }, [active, stale, watch])
   return (
     <>
       {feedback && (
@@ -89,7 +89,7 @@ export default function TransferRun({
       )}
       <span>
         Planned table clearance {gap} mm · Check the whole sweep, including the
-        starting move. Release to hold. Stop cuts torque and can drop the arm.
+        starting move. {stack ? 'Keep this tab in focus. Pause or Esc holds the arm.' : 'Release to hold.'} Stop cuts torque and can drop the arm.
       </span>
       <label>
         <input
@@ -99,44 +99,53 @@ export default function TransferRun({
           onChange={(e) => confirm(e.target.checked)}
         />
         Empty jaws, rail secured, everyone clear. I’m at the power switch.
-        {stack && ' Allow a firmer rim pinch, joint corrections, up to 3 mm of centering and one checked retry within 20 mm of the original ring while held.'}
+        {stack && ' Run once with a firm rim pinch, joint corrections, up to 3 mm of centering and one checked retry within 20 mm of the original ring.'}
         {feedback && ' Allow live adjustments and one retry while held.'}
       </label>
       <button
         className="holdRun"
         data-active={!!active}
         disabled={!ready && !active}
+        onClick={stack ? (e) => {
+          if (active || watch.pending) release()
+          else if (ready && e.nativeEvent.isTrusted) watch.begin()
+        } : undefined}
+        onKeyDown={(e) => {
+          if (e.repeat) e.preventDefault()
+        }}
         onPointerDown={(e) => {
           if (
+            stack ||
             !ready ||
             document.hidden ||
             !e.isPrimary ||
             e.button !== 0 ||
             !e.nativeEvent.isTrusted ||
-            timer.current !== undefined
+            watch.pending
           )
             return
           e.currentTarget.setPointerCapture(e.pointerId)
-          send('transfer_begin', { token, clear })
-          timer.current = window.setInterval(() => {
-            if (document.hidden || !document.hasFocus()) release()
-            else send('transfer_watch', { token })
-          }, 65)
+          watch.begin()
         }}
-        onPointerUp={release}
-        onLostPointerCapture={release}
-        onPointerCancel={release}
+        onPointerUp={stack ? undefined : release}
+        onLostPointerCapture={stack ? undefined : release}
+        onPointerCancel={stack ? undefined : release}
         onContextMenu={(e) => e.preventDefault()}
       >
-        <Hand size={17} />
-        {active
+        {stack ? active ? <Pause size={17} /> : <Play size={17} /> : <Hand size={17} />}
+        {stack && active
+          ? s.remaining > 0
+            ? 'Cancel start · ' + Math.ceil(s.remaining) + ' s'
+            : 'Pause run'
+          : active
           ? s.remaining > 0
             ? 'Starting in ' + Math.ceil(s.remaining) + ' s · Release to cancel'
             : s.message
           : stale
             ? 'Check real path again'
-            : 'Hold to run on SO-101'}
+            : stack ? 'Run once on SO-101' : 'Hold to run on SO-101'}
       </button>
+      {stack && active && <span role="status">{s.message}</span>}
       {!active && ((s.notice && !(stack && s.arm && s.notice.startsWith('Connecting to the SO-101'))) || stale) && (
         <span role="status">
           {s.notice ||

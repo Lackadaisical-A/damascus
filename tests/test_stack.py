@@ -104,6 +104,19 @@ def test_dark_ring_uses_hole_and_light_support_and_real_post_height():
             assert measure_stack(rgb, d, K, T, layout.floor, 0.03, rgb.copy())["issues"]
 
 
+@pytest.mark.parametrize("post", [False, True])
+def test_bright_peg_cold_start_needs_real_depth(post):
+    layout = StackLayout.example(-0.181)
+    image, depth = picture(layout, post=post)
+    disk = shape(np.array(layout.peg), K, T, False)
+    cv2.fillConvexPoly(image, np.rint(disk).astype("i"), (127, 127, 127))
+    report = measure_stack(image, depth, K, T, layout.floor, 0, image.copy())
+    assert ("peg" in report) == post
+    assert "ring" in report
+    if post:
+        np.testing.assert_allclose(report["peg"], layout.peg, atol=0.002)
+
+
 def test_oblique_view_corrects_the_center_for_measured_local_height():
     floor = -0.181
     for dz in (0.002, 0.0025, 0.003, 0.0035):
@@ -313,6 +326,15 @@ def test_quantized_route_pinches_one_wall_and_threads_before_release(rise):
             too_low = aligned(layout, layout.grasped, layout.floor - 0.002, entry[5])
             with pytest.raises(ValueError, match="clearance"):
                 check_obstacles(too_low, layout, low=True, insertion=True)
+            local = StackLayout(layout.ring, layout.peg, layout.floor, surface_mm=2)
+            with pytest.raises(ValueError, match="Table clearance .* mm at the ring"):
+                check_obstacles(entry, local, low=True, insertion=True)
+        else:
+            too_low = aligned(
+                layout, layout.grasped, layout.pickup[2] - 0.003, entry[5]
+            )
+            with pytest.raises(ValueError, match="raised ring support"):
+                check_obstacles(too_low, layout, low=True, insertion=True)
         assert frames["Thread"]["holding"] and not frames["Release"]["holding"]
         assert frames["Thread"]["ring"][2] < layout.floor + TOP
         np.testing.assert_allclose(
@@ -443,6 +465,43 @@ def test_merged_ring_and_peg_still_need_the_disk_and_real_post():
     assert "peg" not in inspect(overlap_at(0, post=False))
     rgb, d = overlap_at(0)
     assert "peg" not in inspect((rgb * 0, d))
+
+
+def test_ring_run_brakes_at_entry_and_completes_the_entire_motor_route():
+    s, _ = station()
+    try:
+        layout = StackLayout.example(s.workspace.z)
+        start = aligned(layout, layout.ring, layout.floor + 0.158, 38)
+        route, _ = plan_stack(layout, start, s.rig.encoder, s.rig.grip_bounds)
+    finally:
+        s.close()
+    positions = dict(zip(JOINTS, route.origin, strict=True))
+    torque = dict.fromkeys(JOINTS, 1)
+    loads = dict.fromkeys(JOINTS, 0)
+    drive = TransferDrive(
+        SimpleNamespace(route=route, ticket="bench"),
+        positions,
+        route.limits,
+        load_config(),
+        0,
+    )
+    clock = 0
+    caps = {}
+    for index, (label, _) in enumerate(route.goals):
+        for _ in range(1400):
+            clock += 0.01
+            command = drive.step(index, positions, loads, torque, 0.01, clock)
+            positions.update({joint: round(command[joint]) for joint in BODY})
+            if drive.grip_command is not None:
+                positions["gripper"] = round(drive.grip_command)
+            if drive.settled:
+                caps[label] = drive.speed
+                break
+        else:
+            pytest.fail(f"{label} did not settle")
+    assert caps["Straddle"] == 2
+    assert caps["Center"] == caps["Lift"] > 2
+    assert "Release" in caps and "Withdraw" in caps
 
 
 def test_stack_corrects_steady_error_and_stops_on_a_blocked_shoulder():

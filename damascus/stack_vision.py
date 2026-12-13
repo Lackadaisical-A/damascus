@@ -17,6 +17,7 @@ SHAFT = 0.008
 TOP = 0.076
 BASE_RADIUS = 0.045
 BASE_HEIGHT = 0.006
+BRIGHT_STAND = 144
 GUIDE_RING = (0.256, 0.053)
 GUIDE_PEG = (0.202, 0.165)
 MIN_FORWARD = 0.195
@@ -109,7 +110,18 @@ def stand_axis(image, depth, k, transform, floor, seed):
     strip = cv2.cvtColor(
         cv2.remap(image, uv, None, cv2.INTER_LINEAR), cv2.COLOR_BGR2GRAY
     )
-    light = strip > 112
+    # A bright exposure can wash the black base past the normal cutoff.
+    # Reuse the same projected rays. Both fits require the same 3D post.
+    for level in (112, BRIGHT_STAND):
+        result = fit_stand_edges(strip, radii, level, depth, k, transform, floor, seed)
+        if result is not None:
+            return result
+    return None
+
+
+def fit_stand_edges(strip, radii, level, depth, k, transform, floor, seed):
+    center = np.array(seed, dtype=float)
+    light = strip > level
     good = (light[:, :9].sum(1) <= 1) & (light[:, -9:].sum(1) >= 8)
     # Cross the same intensity threshold as the initial silhouette, with
     # subpixel interpolation so raster rounding need not shift the axis.
@@ -117,7 +129,7 @@ def stand_axis(image, depth, k, transform, floor, seed):
     row = np.arange(len(UNIT))
     a = strip[row, idx - 1].astype(float)
     b = strip[row, idx].astype(float)
-    edge = radii[idx - 1] + 0.5 * np.clip((112 - a) / np.maximum(b - a, 1), 0, 1)
+    edge = radii[idx - 1] + 0.5 * np.clip((level - a) / np.maximum(b - a, 1), 0, 1)
     points = UNIT * edge[:, None]
     for threshold in (3.0, 1.8, 1.5):
         if good.sum() < 38 or len(np.unique(row[good] // 8)) < 7:
@@ -351,7 +363,7 @@ def outlines(
     if hierarchy is None:
         return candidates
     keep = hierarchy[0, :, 3] < 0
-    if threshold != 112:
+    if threshold != 112 and not peg_only:
         keep &= hierarchy[0, :, 2] >= 0  # A shadow candidate must have a bore.
     for i in np.flatnonzero(keep):
         outline = contours[i]
@@ -371,7 +383,7 @@ def outlines(
         ):
             if peg_only and kind == 0:
                 continue
-            if kind == 1 and threshold != 112:
+            if kind == 1 and threshold != 112 and not peg_only:
                 break
             try:
                 center = plane(ellipse, k, transform, base + mid)
@@ -625,6 +637,14 @@ def measure_stack(
                 1,
                 cv2.LINE_AA,
             )
+    if not peg:
+        # Search the whole frame on startup too, before any prior exists.
+        # Never use the brighter pass to select a ring or erase ambiguity.
+        if carry is None:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        _, peg = outlines(
+            image, gray, depth, k, transform, floor, rise, BRIGHT_STAND, peg_only=True
+        )
     if not peg and prior_peg is not None:
         fit = stand_axis(image, depth, k, transform, floor, prior_peg)
         if fit is not None:

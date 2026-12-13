@@ -59,7 +59,7 @@ class Settling(ValueError):
     """Both targets returned. Wait for the camera's independent stable flag."""
 
 
-# Only the observation clock gets this allowance. The held-button, motor,
+# Only the observation clock gets this allowance. The console, motor,
 # sensor freshness and whole-run clocks continue in real time.
 OCCLUSION_S = 1.0
 REACQUIRE_S = 0.5  # 350 ms steady view at start, or three fresh images at rest.
@@ -294,9 +294,10 @@ def verify_waypoint(label, frame, pose, layout, *, lifted=False):
 
 
 class StackTransfer(Transfer):
-    """Share the physical worker, held-button protocol and torque controls."""
+    """Share the physical worker, console heartbeat and torque controls."""
 
     needs_policy = False
+    run_once = True
 
     def __init__(self, session):
         self.layout = read_layout(sensor_check(session.rig), session.workspace.z)
@@ -416,7 +417,7 @@ class StackTransfer(Transfer):
             self.settle_time += elapsed
             self.since += elapsed
             self.unsteady = None
-        session.message = f"{label} · Settling for fresh depth · Release to hold"
+        session.message = f"{label} · Settling for fresh depth · Pause or Esc to hold"
         session.rig.robot.refresh_scan(self.ticket, self.index)
         return True
 
@@ -552,7 +553,7 @@ class StackTransfer(Transfer):
                 raise ValueError(
                     "Start view did not recover. Check the path again."
                 ) from exc
-            session.message = "Waiting for a clear start view · Release to cancel"
+            session.message = "Waiting for a clear start view · Pause or Esc to cancel"
             return
         if self.started is not None and self.since is None:
             self.hidden_since = None
@@ -566,7 +567,9 @@ class StackTransfer(Transfer):
         action = " · Correcting position" if correcting else ""
         retry_hover = label == "Clear post" and self.lift == "miss"
         display = "Rechecking miss" if retry_hover else label
-        session.message = f"Try {self.tries}/2 · {display}{action} · Release to hold"
+        session.message = (
+            f"Try {self.tries}/2 · {display}{action} · Pause or Esc to hold"
+        )
         target = self.decode(self.route.goals[index][1])
         offset = (tool(rig.pose)[:3, 3] - tool(target)[:3, 3]) * 1000
         self.diagnostic = {
@@ -618,9 +621,9 @@ class StackTransfer(Transfer):
                 if session.now - self.since > 6:
                     raise ValueError("Pickup recheck timed out. Holding.")
                 session.message = (
-                    "Checking retry path · Release to hold"
+                    "Checking retry path · Pause or Esc to hold"
                     if retry_hover
-                    else "Checking corrected pickup · Release to hold"
+                    else "Checking corrected pickup · Pause or Esc to hold"
                 )
                 if self.job.done():
                     self.proposed = self.job.result()
@@ -734,12 +737,10 @@ class StackTransfer(Transfer):
                 return
             elif self.hidden_since is not None:
                 session.message = (
-                    f"{display} · Holding for a clear view · Release to cancel"
+                    f"{display} · Holding for a clear view · Pause or Esc to cancel"
                 )
             else:
-                session.message = (
-                    f"{display} · Verifying {len(self.readings)}/3 · Release to hold"
-                )
+                session.message = f"{display} · Verifying {len(self.readings)}/3 · Pause or Esc to hold"
         rig.robot.refresh_scan(self.ticket, self.index)
 
 
