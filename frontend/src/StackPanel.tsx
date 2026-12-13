@@ -14,9 +14,11 @@ import LiveFeed from './LiveFeed'
 import Timeline from './Timeline'
 import TransferRun from './TransferRun'
 import { usePlayer } from './usePreview'
+import { cameraNotice, reviewStatus } from './ringStatus'
 import './stack.css'
 
 type Route = Preview & {
+  requestedAt?: number
   demoIds: string[]
   forecasts?: (Preview & { label: string; selected: number })[]
   cadMesh?: boolean
@@ -40,6 +42,9 @@ export default function StackPanel({ s, online, send }: Props) {
   const [closeup, setCloseup] = useState(true)
   const [mask, setMask] = useState(true)
   const [preview, show] = useState<Route>()
+  const [checkedPath, rememberPath] = useState<Route>()
+  const [expired, setExpired] = useState(false)
+  const [generation, advance] = useState(0)
   const [source, setSource] = useState(-1)
   const [live, setLive] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -63,7 +68,7 @@ export default function StackPanel({ s, online, send }: Props) {
   const active = raw ?? preview
   const player = usePlayer(
     active,
-    (preview?.transferId ?? 'prediction-' + preview?.revision) + '/' + source,
+    (preview?.transferId ?? 'prediction-' + generation) + '/' + source,
     running,
   )
   const showPath = preview && reviewing && !running && !live
@@ -85,16 +90,23 @@ export default function StackPanel({ s, online, send }: Props) {
   const stale = preview && !running && (preview.revision !== s.revision ||
     preview.demoIds?.join() !== selection.map(d => d.id).join())
   const changeHeight = Number(height) !== view.riseMm
-  const reviewed = !!preview?.transferId && !changeHeight && !stale
+  const samePath = !!checkedPath && checkedPath.revision === s.revision &&
+    checkedPath.demoIds.join() === selection.map(d => d.id).join()
+  const reviewed = !!preview?.transferId && !changeHeight && !stale && (!expired || running)
+  const canReturn = samePath && !expired && !changeHeight && preview?.example
+  function clearPreview() {
+    show(undefined)
+    rememberPath(undefined)
+    setError('')
+    setExpired(false)
+  }
   useEffect(() => () => request.current?.abort(), [])
   async function check(example: boolean) {
     if (locked) return
     const c = new AbortController()
     request.current = c
     setBusy(true)
-    show(undefined)
-    setSource(-1)
-    setLive(false)
+    const requestedAt = performance.now()
     setError('')
     try {
       const query = new URLSearchParams({ example: String(example), demos: selection.map(d => d.id).join(',') })
@@ -105,6 +117,14 @@ export default function StackPanel({ s, online, send }: Props) {
       const body = await r.json()
       if (!r.ok)
         throw Error(body.detail || 'Check the camera and reconnect the arm.')
+      if (c.signal.aborted) return
+      if (!example) {
+        rememberPath({ ...body, requestedAt })
+        setExpired(false)
+      }
+      setSource(-1)
+      setLive(false)
+      advance(n => n + 1)
       show(body)
     } catch (e) {
       if (!c.signal.aborted)
@@ -117,6 +137,25 @@ export default function StackPanel({ s, online, send }: Props) {
     s.arm && s.notice?.startsWith('Connecting to the SO-101') ? '' : s.notice
   const issue = view.issues.join(' ')
   const ready = s.stableTargets && s.registered && !issue && !changeHeight
+  const [warning, warn] = useState('')
+  useEffect(() => {
+    if (!checkedPath) return
+    const deadline = (checkedPath.requestedAt ?? performance.now()) + 85_000
+    const timer = window.setTimeout(() => setExpired(true), Math.max(0, deadline - performance.now()))
+    return () => window.clearTimeout(timer)
+  }, [checkedPath])
+  // Smooth text only. Motion always uses current sensor readings.
+  useEffect(() => {
+    if (!issue || running) { warn(''); return }
+    const timer = window.setTimeout(() => warn(issue), 650)
+    return () => window.clearTimeout(timer)
+  }, [issue, running])
+  const camera = cameraNotice(issue, warning)
+  const expiredView = expired && !!preview?.transferId && !running
+  const status = reviewStatus({
+    running, message: s.message, online, changeHeight, busy, camera,
+    expired: expiredView, stale: !!stale, reviewed, model: !!preview?.example,
+  })
   return (
     <main className="stackPage">
       <div className="topline">
@@ -197,7 +236,7 @@ export default function StackPanel({ s, online, send }: Props) {
                 : showPath && (preview.example || raw)
                   ? 'Instant Policy'
                   : showPath
-                    ? 'Checked path'
+                    ? 'Hybrid path'
                     : 'Live layout'}
             </h2>
             <div className="tabs">
@@ -239,7 +278,7 @@ export default function StackPanel({ s, online, send }: Props) {
           </div>
           {showPath && preview.forecasts && (
             <div className="tabs ringTracks" aria-label="Prediction view">
-              <button aria-pressed={!raw} onClick={() => setSource(-1)}>Checked path</button>
+              <button aria-pressed={!raw} onClick={() => setSource(-1)}>Hybrid path</button>
               {preview.forecasts.map((p, i) => (
                 <button key={p.label} aria-pressed={source === i} onClick={() => setSource(i)}>
                   {['Lower', 'Pinch', 'Carry', 'Release'][i]}
@@ -270,7 +309,7 @@ export default function StackPanel({ s, online, send }: Props) {
                 <div key={slot} data-current={!reviewing && slot === s.ringSlot}>
                   <button disabled={!idle || locked} onClick={() => {
                     setReview(false)
-                    show(undefined)
+                    clearPreview()
                     send('ring_slot', {target: slot})
                   }}>
                     <strong>Demo {slot}</strong>
@@ -280,7 +319,7 @@ export default function StackPanel({ s, online, send }: Props) {
                     <input type="checkbox" aria-label={'Use demo ' + slot}
                       checked={checked} disabled={locked || !idle}
                       onChange={() => {
-                        show(undefined)
+                        clearPreview()
                         exclude(checked ? [...excluded, take.id] : excluded.filter(id => id !== take.id))
                       }} />
                   )}
@@ -312,7 +351,7 @@ export default function StackPanel({ s, online, send }: Props) {
           )}
           <button className="again" disabled={locked || !idle || (!reviewing && !selection.length)}
             onClick={() => {
-              show(undefined)
+              clearPreview()
               setReview(!reviewing)
               setError('')
               if (!reviewing && ready && s.arm && s.policy) void check(false)
@@ -359,7 +398,7 @@ export default function StackPanel({ s, online, send }: Props) {
                   Number(height) > 40
                 }
                 onClick={() => {
-                  show(undefined)
+                  clearPreview()
                   setError('')
                   send('pick', { target: 'stack', height: Number(height) })
                 }}
@@ -369,17 +408,8 @@ export default function StackPanel({ s, online, send }: Props) {
             )}
             <small>0 for the table, 20–40 for a raised support</small>
           </div>
-          <p className={ready ? 'stackGood' : 'stackWarn'} role="status">
-            {running
-              ? s.message
-              : !online
-                ? 'Console disconnected.'
-                : changeHeight
-                  ? 'Apply the support height before checking.'
-                  : issue ||
-                    (ready
-                      ? reviewed ? 'Path ready. Review the sweep before running.' : 'Ring and peg stable. Start with the empty arm resting high and clear.'
-                      : 'Checking the ring and peg…')}
+          <p className={'ringStatus ' + (status.warn ? 'stackWarn' : 'stackGood')} role="status">
+            {status.text}
           </p>
         </div>
         <div className="stackActions">
@@ -394,10 +424,10 @@ export default function StackPanel({ s, online, send }: Props) {
               </button>
               <button
                 className="primary"
-                disabled={locked || !ready || !selection.length}
+                disabled={locked || !s.registered || changeHeight || !selection.length}
                 onClick={() => check(false)}
               >
-                {busy ? <LoaderCircle /> : <Scan />} {reviewed ? 'Refresh path' : 'Check real path'}
+                {busy ? <LoaderCircle /> : <Scan />} {reviewed || expiredView ? 'Refresh path' : 'Check real path'}
               </button>
             </div>
           ) : (
@@ -409,16 +439,23 @@ export default function StackPanel({ s, online, send }: Props) {
               Connect SO-101
             </button>
           )}
-          {busy && <p role="status">Querying Instant Policy with {selection.length} selected…</p>}
+          {canReturn && (
+            <button className="again" disabled={locked} onClick={() => {
+              show(checkedPath)
+              setError('')
+              setSource(-1)
+              setLive(false)
+            }}>Return to hybrid path</button>
+          )}
           {preview && !running && !stale && (
             <p role="status">
-              <strong>Instant Policy · Demos {preview.demoIds?.map(id => id.split('-')[0]).join(', ')}</strong>
+              <strong>{preview.example || raw ? 'Instant Policy only' : 'Instant Policy + geometry'} · Demos {preview.demoIds?.map(id => id.split('-')[0]).join(', ')}</strong>
               <br />
               {preview.example
                 ? `${preview.queries} queries from the first selected demo’s approach · ${preview.reason}. Preview only.`
                 : raw
-                  ? `Raw ${raw.label} prediction · Target ${raw.selected+1} selected. Orange points exceed the arm’s reach. Return to Checked path to run.`
-                  : 'The model steers descent and carry and requests close and release. Geometry aligns the bore and limits motion. Inspect each prediction under the arm.'}
+                  ? `Raw ${raw.label} prediction · Target ${raw.selected+1} selected. Orange points exceed the arm’s reach. Return to Hybrid path to run.`
+                  : 'Instant Policy steers descent and carry and requests close and release. Geometry sets the pickup and placement poses. The animation assumes a successful grip.'}
             </p>
           )}
           {preview?.insertionMm && !running && !stale && (
@@ -428,7 +465,7 @@ export default function StackPanel({ s, online, send }: Props) {
               {preview.riseFirst && ' · Empty jaws rise first'}
             </p>
           )}
-          {reviewed && preview?.transferId && ((!live && !raw) || running) && (
+          {reviewed && preview?.transferId && ((!live && !raw && !busy) || running) && (
             <div className="realPath">
               <TransferRun
                 key={preview.transferId}
@@ -443,9 +480,9 @@ export default function StackPanel({ s, online, send }: Props) {
               />
             </div>
           )}
-          {!running && !reviewed &&
-            (error || notice || stale ||
-              (!preview && !busy && ['stopped', 'error'].includes(s.phase))) && (
+          {!running && (error || (!reviewed &&
+            (notice || stale ||
+              (!preview && !busy && ['stopped', 'error'].includes(s.phase))))) && (
               <p className="stackWarn" role="status">
                 {error || notice || s.message}
               </p>

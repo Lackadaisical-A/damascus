@@ -46,6 +46,7 @@
 .stackFits {
   padding: 15px 20px;
   justify-content: space-between;
+  min-height: 78px;
 }
 .stackFits b {
   color: #ffbd76;
@@ -72,6 +73,13 @@
 .stackRun {
   padding: 22px 24px;
   gap: 24px;
+  overflow-anchor: none;
+}
+.stackRun .ringStatus {
+  min-height: 3.1em;
+}
+.stackRun .stackActions {
+  min-height: 430px;
 }
 .stackRun > div {
   display: flex;
