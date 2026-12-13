@@ -327,6 +327,7 @@ class StackTransfer(Transfer):
         self.layout = read_layout(sensor_check(session.rig), session.workspace.z)
         self.reviewed = self.layout
         self.grasp_opening = None
+        self.lift_origin = None
         super().__init__(session, Start(list(session.rig.pose)))
 
     def finish(self, session, reason):
@@ -338,7 +339,12 @@ class StackTransfer(Transfer):
         # All other transfers retain the general floor stop. A ring entry
         # has its own vertical corridor, jaw mesh and support checks.
         check_obstacles(
-            pose, self.layout, low=True, insertion=label in INSERTION, label=label
+            pose,
+            self.layout,
+            low=True,
+            insertion=label in INSERTION,
+            label=label,
+            lift_origin=self.lift_origin,
         )
 
     def missed_ring(self, frame, pose, load, *, high):
@@ -561,6 +567,8 @@ class StackTransfer(Transfer):
                 )
             self.grasp_opening = float(np.median(openings))
             if label == "Grip":
+                self.lift_origin = tuple(center_of_grip(rig.pose, self.layout)[:2])
+                self.diagnostic["liftOrigin"] = self.lift_origin
                 where = contact_center(rig.pose, self.layout)
                 self.diagnostic["estimatedSlideMm"] = round(
                     float(np.linalg.norm(where - self.layout.pickup)) * 1000, 2
@@ -608,7 +616,7 @@ class StackTransfer(Transfer):
             self.route = route
             if miss:
                 self.tries += 1
-                self.lift = self.grasp_opening = None
+                self.lift = self.grasp_opening = self.lift_origin = None
         self.index += 1
         self.reset_check()
 

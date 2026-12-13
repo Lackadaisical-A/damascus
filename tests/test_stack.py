@@ -467,6 +467,72 @@ def test_merged_ring_and_peg_still_need_the_disk_and_real_post():
     assert "peg" not in inspect((rgb * 0, d))
 
 
+def test_lift_uses_fixed_verified_grip_instead_of_adding_entry_error_to_drift():
+    layout = StackLayout(
+        (0.23780844, 0.04925003, -0.18338),
+        (0.21765657, 0.17659272, -0.18338),
+        -0.18338,
+        1.2,
+    )
+    grip = [-14.37155, 81.89, -21.295, 29.923, 0.18655, 1.04781]
+    verify_waypoint("Grip", SimpleNamespace(stack={}), grip, layout)
+    origin = center_of_grip(grip, layout)[:2]
+    # Last sample plus one elbow tick. Nominal offset 12.1 mm, actual travel 9.5 mm.
+    q = [-14.37155, 77.75848, -15.05316, 29.74715, 0.18655, 1.04781]
+    args = {"low": True, "insertion": True, "label": "Lift"}
+    with pytest.raises(ValueError, match="12.1 mm"):
+        check_obstacles(q, layout, low=True, insertion=True, label="Straddle")
+    assert check_obstacles(q, layout, **args) > 0.014
+    assert check_obstacles(q, layout, lift_origin=origin, **args) > 0.014
+    with pytest.raises(ValueError, match="origin"):
+        check_obstacles(q, layout, lift_origin=origin - 0.01, **args)
+    q[2] += 2.5
+    with pytest.raises(ValueError, match="pickup area"):
+        check_obstacles(q, layout, lift_origin=origin, **args)
+
+
+def test_lift_command_checks_low_jaw_mesh_on_table_instead_of_entry_radius():
+    layout = StackLayout(
+        (0.21826516, 0.03732873, -0.18338), (0.21704495, 0.17604833, -0.18338),
+        -0.18338, 0.9
+    )
+    # Reversal after shoulder and elbow correction, before the shoulder responds.
+    q = [-11.98, 75.18, -6.70, 19.198, -0.43, 0.79]
+    assert np.linalg.norm(center_of_grip(q, layout)[:2] - layout.grasped[:2]) > 0.012
+    args = {"low": True, "insertion": True, "label": "Lift"}
+    assert check_obstacles(q, layout, **args) > 0.010
+    with pytest.raises(ValueError, match="pickup area"):
+        check_obstacles([*q[:5], 18], layout, **args)
+    too_low = aligned(layout, layout.grasped, layout.floor - 0.005, layout.pinch)
+    with pytest.raises(ValueError, match="Table clearance"):
+        check_obstacles(too_low, layout, **args)
+
+
+def test_elbow_follows_loaded_shoulder_without_jumping_to_end_of_lift():
+    d = object.__new__(TransferDrive)
+    d.delta = {"shoulder_lift": -119, "elbow_flex": 120}
+    d.start = {"elbow_flex": 2298}
+    d.previous = d.start.copy()
+    d.speed, d.lift_start, d.lift_elbow = 12, None, 0
+    prior = 0
+    for step in range(151):
+        d.progress = min(step / 120, 1.0)
+        travel = min(119, max(0, step - 23))
+        done = d.follow_shoulder({"shoulder_lift": 2989 - travel}, 0.01)
+        actual = d.previous["elbow_flex"] - d.start["elbow_flex"]
+        assert 0 <= actual - prior <= 1.37
+        if travel == 47:
+            # Backlash compensation is already tapering past 1/3 of the rise.
+            # Stay within one degree of the planned command and at least
+            # half a degree behind the 70 ticks that pulled the jaws sideways.
+            assert 59 <= actual <= 64
+        if done:
+            assert actual == 120
+            break
+        prior = actual
+    assert done
+
+
 def test_ring_run_brakes_at_entry_and_completes_the_entire_motor_route():
     s, _ = station()
     try:

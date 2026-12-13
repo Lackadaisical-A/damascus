@@ -28,7 +28,9 @@ from .stack_vision import (
     MIN_REACH,
     MIN_SPACING,
     RING_HEIGHT,
+    RING_RADIUS,
     SHAFT,
+    SUPPORT_RADII,
     TOP,
 )
 from .transfer_plan import clearance, decode, hull
@@ -222,7 +224,9 @@ def needs_rise(pose, layout):
     return True
 
 
-def check_obstacles(pose, layout, *, low=False, insertion=False, label=None):
+def check_obstacles(
+    pose, layout, *, low=False, insertion=False, label=None, lift_origin=None
+):
     """Minimum clearance under the complete jaw mesh and above the post."""
     gap = clearance(pose, layout.floor)
     tcp = tool(pose)
@@ -230,14 +234,29 @@ def check_obstacles(pose, layout, *, low=False, insertion=False, label=None):
     ring, peg = layout.pickup, np.asarray(layout.peg)
     # Lower travel is confined to the vertical entry, stationary jaw
     # stroke and vertical exit at the registered pickup.
-    offset = np.linalg.norm(center_of_grip(pose, layout)[:2] - layout.grasped[:2])
-    at_lip = (
-        low
-        and insertion
-        and not layout.raised
-        and offset < 0.012
-        and tcp[2, 2] < -0.995
-    )
+    axis = layout.grasped[:2]
+    if label == "Lift" and lift_origin is not None:
+        # Freeze the measured pinch point once. Do not accumulate tracking
+        # error by moving the origin again on subsequent frames.
+        if not np.linalg.norm(np.subtract(lift_origin, axis)) <= 0.0035:
+            raise ValueError("Lift origin outside the verified grip.")
+        axis = lift_origin
+    offset = np.linalg.norm(center_of_grip(pose, layout)[:2] - axis)
+    at_lip = low and insertion and not layout.raised and tcp[2, 2] < -0.995
+    if label == "Lift" and at_lip:
+        # During extraction there is no stationary rim to enter. Test the low
+        # jaw vertices against the table patch sampled around the real ring.
+        # Use the same geometry on the encoder reading and the motor target.
+        if gap < RING_HEIGHT:
+            tips = jaw[jaw[:, 2] < layout.floor + RING_HEIGHT, :2]
+            if (
+                pose[5] > layout.pinch + 1.0
+                or offset > RING_RADIUS
+                or np.any(np.linalg.norm(tips - ring[:2], axis=1) > SUPPORT_RADII[-1])
+            ):
+                raise ValueError("Lift · Low jaws outside the measured pickup area. Holding.")
+    else:
+        at_lip = at_lip and offset < 0.012
     # On bare tables the depth correction belongs to the table itself.
     # There is no second platform underneath the ring.
     local_gap = gap - layout.surface_mm * 0.001
@@ -250,7 +269,7 @@ def check_obstacles(pose, layout, *, low=False, insertion=False, label=None):
         if label and insertion and not layout.raised:
             reason = (
                 f"{offset * 1000:.1f} mm from pickup axis (limit 12 mm)"
-                if offset >= 0.012 else "wrist tilted away from vertical"
+                if label != "Lift" and offset >= 0.012 else "wrist tilted away from vertical"
             )
             raise ValueError(f"{label} · Low jaw clearance · {reason}. Holding.")
         if low:
@@ -593,7 +612,7 @@ def plan_stack(layout, start, encoder, bounds, *, guidance=None):
                 # pose too, including the empty return after a miss.
                 tight_pose = [*pose[:5], tight]
                 tight_gap = check_obstacles(
-                    tight_pose, layout, low=True, insertion=label in INSERTION
+                    tight_pose, layout, low=True, insertion=label in INSERTION, label=label
                 )
                 if label in INSERTION and tight_gap < pickup_z - layout.floor + 0.0047:
                     raise ValueError("Too little clearance for the tighter pinch.")

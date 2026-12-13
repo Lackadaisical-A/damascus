@@ -12,6 +12,7 @@ from .workspace import PIVOT_X
 
 # PAUL_Stack.3mf, in the as-printed orientation. The bore has a chamfer.
 RING_RADIUS = 0.020
+SUPPORT_RADII = (0.024, 0.027, 0.030)
 BORE = 0.014
 RING_HEIGHT = 0.018
 SHAFT = 0.008
@@ -168,7 +169,7 @@ def fit_stand_edges(strip, radii, level, depth, k, transform, floor, seed):
 def support_samples(depth, k, transform, center):
     """Check the measured light surface immediately around a ring."""
     uv = np.rint(
-        np.vstack([circle(center, r, k, transform) for r in (0.024, 0.027, 0.030)])
+        np.vstack([circle(center, r, k, transform) for r in SUPPORT_RADII])
     ).astype(int)
     u, v = uv.T
     keep = (u >= 0) & (u < depth.shape[1]) & (v >= 0) & (v < depth.shape[0])
