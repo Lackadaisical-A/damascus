@@ -15,6 +15,7 @@ class LatestPair:
     def __init__(self):
         self.ready = Condition()
         self.latest = None
+        self.arrived = None
         self.skipped = 0
 
     def put(self, frames, gripper):
@@ -23,6 +24,7 @@ class LatestPair:
             if self.latest is not None:
                 self.skipped += 1
             self.latest = stamp, frames, gripper
+            self.arrived = stamp
             self.ready.notify()
 
     def get(self, timeout=0.3):

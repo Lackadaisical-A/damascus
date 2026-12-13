@@ -292,6 +292,7 @@ class Camera:
         self.error = "Connecting to Gemini 2"
         self.frame = None
         self.registration = None
+        self.incoming = None
         self.close_event = threading.Event()
         self.updates = FrameSignal()
         self.picks = (None, None)
@@ -409,6 +410,7 @@ class Camera:
         # At 30 Hz a slow fit must not leave multiple old images queued.
         # Snapshot the measured wrist at arrival, before alignment/decoding.
         pairs = LatestPair()
+        self.incoming = pairs
         pipe.start(cfg, lambda frames: pairs.put(frames, self.gripper))
         generation = -1
         tracker = Tracker()
@@ -588,6 +590,8 @@ class Camera:
                 self.error = ""
                 self.updates.notify()
         finally:
+            self.incoming = None
+            self.registration = None
             pipe.stop()
 
     def close(self):

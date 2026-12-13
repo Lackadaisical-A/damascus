@@ -637,7 +637,9 @@ def test_display_memory_expires_and_never_becomes_motor_evidence():
     assert view == {}
 
 
-@pytest.mark.parametrize("change", ["fresh", "old", "moved", "new picks", "bad depth"])
+@pytest.mark.parametrize("change", [
+    "fresh", "aligning", "stream stopped", "expired", "old", "moved", "new picks", "bad depth"
+])
 def test_motion_uses_fresh_geometry_while_segmentation_is_late(checked, change):
     from damascus.camera import Registration
 
@@ -657,7 +659,15 @@ def test_motion_uses_fresh_geometry_while_segmentation_is_late(checked, change):
         if change == "moved" else t.projection,
         6 if change == "bad depth" else 1,
     )
-    if change == "fresh":
+    if change in ("aligning", "stream stopped", "expired"):
+        from dataclasses import replace
+
+        rig.frame.stamp = time.perf_counter() - (0.52 if change == "expired" else 0.257)
+        rig.camera.registration = replace(rig.camera.registration, stamp=rig.frame.stamp)
+        rig.camera.incoming = SimpleNamespace(
+            arrived=time.perf_counter() - (0.14 if change == "stream stopped" else 0.025)
+        )
+    if change in ("fresh", "aligning"):
         held(2.1, new=False)
         assert t.index == 0 and not t.readings and not t.since
         assert t.observation_log["registrationUpdates"] == 1

@@ -627,14 +627,20 @@ class StackTransfer(Transfer):
         rig = session.rig
         sample = getattr(rig.camera, "registration", None)
         frame = rig.frame
+        arrived = getattr(getattr(rig.camera, "incoming", None), "arrived", None)
+        now = time.perf_counter()
+        receiving = isinstance(arrived, float) and 0 <= now - arrived < 0.10
         if (
             not isinstance(sample, Registration)
             or frame is None
             or not frame.calibrated
             or not frame.projection
-            or sample.stamp <= frame.stamp
-            or not 0 <= time.perf_counter() - sample.stamp < 0.25
-            or not 0 <= time.perf_counter() - frame.stamp < 0.5
+            or sample.stamp < frame.stamp
+            or not 0 <= now - sample.stamp < (0.5 if receiving else 0.25)
+            or not 0 <= now - frame.stamp < 0.5
+            or frame.generation != self.generation
+            or frame.picks is not self.picks
+            or not same_view(frame.projection, self.projection)
             or not 0 <= sample.rms <= 5
             or rig.encoder != self.encoder
             or session.workspace != self.workspace
