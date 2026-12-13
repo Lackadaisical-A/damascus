@@ -10,10 +10,11 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
+from .camera import Registration
 from .feedback import jaw_surface, unproject, without_jaws
 from .library_api import PRIVATE, console
 from .pad_detector import project
-from .pad_scan import LateFrame, sensor_check, stationary
+from .pad_scan import LateFrame, same_view, sensor_check, stationary
 from .policy import tool
 from .session import IDLE
 from .stack_cad import contour_fit, fit_ring, surfaces
@@ -345,6 +346,7 @@ class StackTransfer(Transfer):
             insertion=label in INSERTION,
             label=label,
             lift_origin=self.lift_origin,
+            measured=True,
         )
 
     def missed_ring(self, frame, pose, load, *, high):
@@ -620,6 +622,32 @@ class StackTransfer(Transfer):
         self.index += 1
         self.reset_check()
 
+    def fresh_registration(self, session):
+        """Continue only the current segment while the next CAD mask is processing."""
+        rig = session.rig
+        sample = getattr(rig.camera, "registration", None)
+        frame = rig.frame
+        if (
+            not isinstance(sample, Registration)
+            or frame is None
+            or not frame.calibrated
+            or not frame.projection
+            or sample.stamp <= frame.stamp
+            or not 0 <= time.perf_counter() - sample.stamp < 0.25
+            or not 0 <= time.perf_counter() - frame.stamp < 0.5
+            or not 0 <= sample.rms <= 5
+            or rig.encoder != self.encoder
+            or session.workspace != self.workspace
+            or sample.generation != self.generation
+            or sample.picks is not self.picks
+            or not same_view(sample.projection, self.projection)
+        ):
+            return False
+        self.observation_log["registrationUpdates"] = (
+            self.observation_log.get("registrationUpdates", 0) + 1
+        )
+        return True
+
     def tick(self, session):
         # Keep the last evidence from this step even if the next call to
         # drive() fails before it returns a usable camera frame.
@@ -655,22 +683,25 @@ class StackTransfer(Transfer):
         try:
             result = self.drive(session)
         except LateFrame as exc:
-            # The serial worker is already holding at this exact index.
-            # A late processed frame must never start, advance or steer motion.
+            # A late mask must never start, advance or steer a segment.
             rig = session.rig
             state = rig.state
             reply = state.get("enable_request") or {}
             if (
                 self.started is None
                 or state.get("scan_index") != self.index
-                or not state.get("scan_settled")
                 or reply.get("id") != self.ticket
                 or not reply.get("ok")
-                or not stationary(rig)
             ):
                 raise
             label = self.route.goals[self.index][0]
             self.check_clearance(rig.pose, label)
+            if not state.get("scan_settled") or not stationary(rig):
+                if not self.fresh_registration(session):
+                    raise
+                self.readings.clear()
+                rig.robot.refresh_scan(self.ticket, self.index)
+                return
             if self.late_since is None:
                 self.late_since = session.now
             self.diagnostic["cameraWait"] = str(exc)

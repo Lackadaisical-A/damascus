@@ -275,11 +275,23 @@ class Frame:
     stack: dict | None = None
 
 
+@dataclass(frozen=True)
+class Registration:
+    """A synchronized, registered RGB-D pair before object segmentation."""
+
+    stamp: float
+    generation: int
+    picks: tuple
+    projection: dict
+    rms: float
+
+
 class Camera:
     def __init__(self):
         self.request = (0, Workspace.from_env())
         self.error = "Connecting to Gemini 2"
         self.frame = None
+        self.registration = None
         self.close_event = threading.Event()
         self.updates = FrameSignal()
         self.picks = (None, None)
@@ -291,6 +303,7 @@ class Camera:
 
     def configure(self, workspace):
         self.fixed = None
+        self.registration = None
         self.request = (self.request[0] + 1, workspace)
         self.frame = None
 
@@ -467,6 +480,18 @@ class Camera:
                 else:
                     transform, message, rms = tracker.pose, tracker.message, tracker.rms
                 picks = self.picks
+                # A moving, previously checked segment only needs camera
+                # registration. CAD fitting can finish on its own clock.
+                projection = (
+                    base_projection(transform, k, bgr.shape[1], bgr.shape[0])
+                    if transform is not None else None
+                )
+                self.registration = (
+                    Registration(last, generation, picks, projection, rms)
+                    if projection is not None and fixed is None and rms is not None
+                    and tracker.seen == checked and last - tracker.seen < 0.32
+                    else None
+                )
                 if targets is None or targets.picks is not picks:
                     targets = Targets(picks, previous=targets)
                     last_reach = -10.0
@@ -475,7 +500,7 @@ class Camera:
                 object_depth = depth
                 if grip and len(sample) == 4 and transform is not None and workspace.model_offsets:
                     object_depth = without_jaws(
-                        depth, base_projection(transform,k,bgr.shape[1],bgr.shape[0]),
+                        depth, projection,
                         grip[0], sample[3])
                 bottle_carry = self.bottle_carry
                 mask, cloud, labels = targets.segment(
@@ -538,9 +563,7 @@ class Camera:
                     picks,
                     targets.issues,
                     visible_since is not None and last - visible_since >= 0.35,
-                    base_projection(transform, k, bgr.shape[1], bgr.shape[0])
-                    if transform is not None
-                    else None,
+                    projection,
                     targets.tracking,
                     targets.estimate,
                     (transform, depth, k, workspace.z)

@@ -637,6 +637,37 @@ def test_display_memory_expires_and_never_becomes_motor_evidence():
     assert view == {}
 
 
+@pytest.mark.parametrize("change", ["fresh", "old", "moved", "new picks", "bad depth"])
+def test_motion_uses_fresh_geometry_while_segmentation_is_late(checked, change):
+    from damascus.camera import Registration
+
+    s, t, owner, held, _ = checked
+    confirm(s, t, owner)
+    held(2.0)
+    rig = s.rig
+    rig.state.update(
+        enable_request={"id": t.ticket, "ok": True}, scan_index=0, scan_settled=False
+    )
+    rig.frame.stamp = time.perf_counter() - 0.252
+    rig.camera.registration = Registration(
+        time.perf_counter() - (0.251 if change == "old" else 0.04),
+        t.generation,
+        (False, True) if change == "new picks" else t.picks,
+        {**t.projection, "eye": np.add(t.projection["eye"], 0.02)}
+        if change == "moved" else t.projection,
+        6 if change == "bad depth" else 1,
+    )
+    if change == "fresh":
+        held(2.1, new=False)
+        assert t.index == 0 and not t.readings and not t.since
+        assert t.observation_log["registrationUpdates"] == 1
+        rig.robot.refresh_scan.assert_called_once_with(t.ticket, 0)
+    else:
+        with pytest.raises(ValueError, match="fresh camera"):
+            held(2.1, new=False)
+        rig.robot.refresh_scan.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "case", ["recovery", "moving", "timeout", "heartbeat", "missing", "unaligned"]
 )

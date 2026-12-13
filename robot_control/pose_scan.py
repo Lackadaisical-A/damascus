@@ -189,6 +189,9 @@ class ScanDrive:
         self.settled = False
         self.quiet = None
 
+    def segment_speed(self):
+        return 12.0
+
     def advance(self, index, now):
         if (
             index != self.index + 1
@@ -199,7 +202,7 @@ class ScanDrive:
         self.index = index
         self.start_segment(self.goals[index])
         self.speed = min(
-            12.0, self.config["alignment_deg_s"], self.config["speed_deg_s"]
+            self.segment_speed(), self.config["alignment_deg_s"], self.config["speed_deg_s"]
         )
         self.deadline = (
             now + self.config["alignment_stall_s"] + self.span / self.speed * 1.6

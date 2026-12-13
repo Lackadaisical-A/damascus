@@ -480,15 +480,30 @@ def test_lift_uses_fixed_verified_grip_instead_of_adding_entry_error_to_drift():
     # Last sample plus one elbow tick. Nominal offset 12.1 mm, actual travel 9.5 mm.
     q = [-14.37155, 77.75848, -15.05316, 29.74715, 0.18655, 1.04781]
     args = {"low": True, "insertion": True, "label": "Lift"}
-    with pytest.raises(ValueError, match="12.1 mm"):
-        check_obstacles(q, layout, low=True, insertion=True, label="Straddle")
+    assert np.linalg.norm(center_of_grip(q, layout)[:2] - layout.grasped[:2]) > 0.012
     assert check_obstacles(q, layout, **args) > 0.014
     assert check_obstacles(q, layout, lift_origin=origin, **args) > 0.014
     with pytest.raises(ValueError, match="origin"):
         check_obstacles(q, layout, lift_origin=origin - 0.01, **args)
     q[2] += 2.5
-    with pytest.raises(ValueError, match="pickup area"):
+    with pytest.raises(ValueError, match="footprint"):
         check_obstacles(q, layout, lift_origin=origin, **args)
+
+
+def test_straddle_and_grip_with_preload_check_physical_pad_position():
+    layout = StackLayout(
+        (0.23318184, 0.03633612, -0.18338), (0.21783760, 0.17617981, -0.18338),
+        -0.18338, 1.8
+    )
+    measured = [-10.87466, 76.0903, -12.76753, 26.23067, 0.01073, 18.075]
+    command = [-10.691, 76.715, -15.229, 26.23, -0.341, 18.009]
+    args = {"low": True, "insertion": True}
+    assert check_obstacles(measured, layout, label="Straddle", measured=True, **args) > 0.014
+    assert np.linalg.norm(center_of_grip(command, layout)[:2] - layout.grasped[:2]) > 0.012
+    assert check_obstacles(command, layout, label="Straddle", **args) > 0.010
+    assert check_obstacles(command, layout, label="Grip", **args) > 0.010
+    with pytest.raises(ValueError, match="intersects"):
+        check_obstacles(command, layout, label="Straddle", measured=True, **args)
 
 
 def test_lift_command_checks_low_jaw_mesh_on_table_instead_of_entry_radius():
@@ -567,6 +582,8 @@ def test_ring_run_brakes_at_entry_and_completes_the_entire_motor_route():
             pytest.fail(f"{label} did not settle")
     assert caps["Straddle"] == 2
     assert caps["Center"] == caps["Lift"] > 2
+    assert caps["Approach"] == caps["Lower"] == caps["Over peg"] == 18
+    assert caps["Center"] == caps["Thread"] == 12
     assert "Release" in caps and "Withdraw" in caps
 
 

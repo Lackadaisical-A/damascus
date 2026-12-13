@@ -156,6 +156,15 @@ class TransferDrive(ScanDrive):
         route.validate(self.route.origin, self.route.limits, continuation=True)
         self.install(route)
 
+    def segment_speed(self):
+        # Long, checked transit legs only. Keep entry, lift reversal, threading
+        # and all jaw strokes at their existing precision settings.
+        if self.route.guard and self.labels[self.index] in (
+            "Approach", "Lower", "Clear post", "Over peg"
+        ):
+            return 18.0
+        return super().segment_speed()
+
     def advance(self, index, now):
         super().advance(index, now)
         via = lift_via(self.route.goals, index) if self.route.guard else None

@@ -225,7 +225,8 @@ def needs_rise(pose, layout):
 
 
 def check_obstacles(
-    pose, layout, *, low=False, insertion=False, label=None, lift_origin=None
+    pose, layout, *, low=False, insertion=False, label=None, lift_origin=None,
+    measured=False,
 ):
     """Minimum clearance under the complete jaw mesh and above the post."""
     gap = clearance(pose, layout.floor)
@@ -243,20 +244,27 @@ def check_obstacles(
         axis = lift_origin
     offset = np.linalg.norm(center_of_grip(pose, layout)[:2] - axis)
     at_lip = low and insertion and not layout.raised and tcp[2, 2] < -0.995
-    if label == "Lift" and at_lip:
+    if at_lip and gap < RING_HEIGHT:
+        # A servo target contains the correction for gravity and backlash.
+        # Its uncorrected FK is not a measurement of where the pads are.
+        # Test both poses against the table, stand and pickup footprint.
+        if offset > RING_RADIUS:
+            raise ValueError("Low jaws outside the ring footprint. Holding.")
+        if measured and label == "Straddle":
+            # Match the actual open fingertips to the printed wall. During
+            # Grip contact with that wall is intentional and the ring slides.
+            if min(rim_distances(pose, layout.pickup)) < -0.50:
+                raise ValueError("Straddle · A measured pad intersects the rim. Holding.")
         # During extraction there is no stationary rim to enter. Test the low
         # jaw vertices against the table patch sampled around the real ring.
         # Use the same geometry on the encoder reading and the motor target.
-        if gap < RING_HEIGHT:
+        if label == "Lift":
             tips = jaw[jaw[:, 2] < layout.floor + RING_HEIGHT, :2]
             if (
                 pose[5] > layout.pinch + 1.0
-                or offset > RING_RADIUS
                 or np.any(np.linalg.norm(tips - ring[:2], axis=1) > SUPPORT_RADII[-1])
             ):
                 raise ValueError("Lift · Low jaws outside the measured pickup area. Holding.")
-    else:
-        at_lip = at_lip and offset < 0.012
     # On bare tables the depth correction belongs to the table itself.
     # There is no second platform underneath the ring.
     local_gap = gap - layout.surface_mm * 0.001
@@ -267,11 +275,7 @@ def check_obstacles(
         )
     if not at_lip and gap < 0.018:
         if label and insertion and not layout.raised:
-            reason = (
-                f"{offset * 1000:.1f} mm from pickup axis (limit 12 mm)"
-                if label != "Lift" and offset >= 0.012 else "wrist tilted away from vertical"
-            )
-            raise ValueError(f"{label} · Low jaw clearance · {reason}. Holding.")
+            raise ValueError(f"{label} · Wrist tilted away from vertical. Holding.")
         if low:
             raise ValueError(
                 "Jaw clearance outside the checked ring entry. Raise the empty arm before checking."
