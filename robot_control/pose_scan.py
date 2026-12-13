@@ -56,6 +56,7 @@ class ScanPermit:
     index: int
     start: tuple
     close_jaws: bool = False
+    route: object | None = None
 
 
 def require_permit(permit, ticket, generation, now):
@@ -65,7 +66,7 @@ def require_permit(permit, ticket, generation, now):
         or permit.generation != generation
         or not 0 <= now - permit.seen < 0.32
     ):
-        raise ValueError("Calibration stopped. Lost the motion watchdog.")
+        raise ValueError("Motion stopped. Lost the motion watchdog.")
     return permit
 
 
@@ -149,6 +150,10 @@ class ScanDrive:
             for n, q in zip(BODY, permit.start)
         ):
             raise ValueError("Arm moved since the path check. Check again.")
+        self.labels = [label for label, _ in POSES]
+        self.begin(measured, now)
+
+    def begin(self, measured, now):
         self.previous = {n: measured[n] for n in BODY}
         self.index = -1
         self.settled = False
@@ -189,7 +194,7 @@ class ScanDrive:
         # error on a stationary shoulder must not arrest a wrist-only roll.
         allowed = 1.0
         gaps = {}
-        label = POSES[self.index][0]
+        label = self.labels[self.index]
         for n in BODY:
             lo, hi = self.limits[n]
             if torque[n] != 1 or not lo <= positions[n] <= hi:

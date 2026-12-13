@@ -36,6 +36,7 @@ from robot_control.tuning import (
     tuning_values,
 )
 from robot_control.urdf_mapping import JointMapping
+from robot_control.transfer import Route, TransferDrive
 from wearable_test.io import fresh_frame
 from wearable_test.retarget import Retargeter
 
@@ -423,13 +424,21 @@ class WearableRobot:
         self.commands.put((command, generation, self.clock(), request_id))
 
     def begin_scan(self, ticket, start, *, close_jaws=False):
+        self._permit_motion(ticket, tuple(start), close_jaws is True, None)
+
+    def begin_transfer(self, ticket, route):
+        if not isinstance(route, Route):
+            raise ValueError("Need a checked physical route.")
+        self._permit_motion(ticket, (), False, route)
+
+    def _permit_motion(self, ticket, start, close_jaws, route):
         with self.lock:
             if self.closed.is_set() or self.pause_pending or self.scan_permit:
                 raise ValueError("Wait for the arm to stop before scanning.")
             now = self.clock()
             self.scan_failure = None
             self.scan_permit = ScanPermit(
-                ticket, self.generation, now, 0, tuple(start), close_jaws is True
+                ticket, self.generation, now, 0, start, close_jaws, route
             )
             self.commands.put(("scan", self.generation, now, ticket))
 
@@ -713,7 +722,7 @@ class WearableRobot:
         self.alignment = None
         self.claw.pause(reason)
         if scanning:
-            arm.hold_enabled(body_only=scanning.grip is None)
+            arm.hold_enabled(body_only=scanning.grip is None and not isinstance(scanning, TransferDrive))
         elif had_control:
             arm.hold_enabled()
         self.note("PAUSED: " + reason.rstrip(". ") + ". Manual enable required.")
@@ -825,25 +834,37 @@ class WearableRobot:
                         for n in BODY
                     ):
                         raise ValueError("Start pose outside servo limits.")
-                    self.scan = ScanDrive(
-                        permit,
-                        measured,
-                        self.joint_mapping,
-                        {n: arm.limits(n) for n in BODY},
-                        self.config,
-                        self.clock(),
-                        grip=(gripper, arm.limits("gripper"))
-                        if permit.close_jaws
-                        else None,
-                    )
+                    if permit.route is not None:
+                        if abs(loads["gripper"]) >= SCAN_GRIP_CONTACT:
+                            raise ValueError("Check the empty gripper before transfer.")
+                        self.scan = TransferDrive(
+                            permit,
+                            {**measured, "gripper": gripper},
+                            tuple(arm.limits(n) for n in JOINTS),
+                            self.config,
+                            self.clock(),
+                        )
+                    else:
+                        self.scan = ScanDrive(
+                            permit,
+                            measured,
+                            self.joint_mapping,
+                            {n: arm.limits(n) for n in BODY},
+                            self.config,
+                            self.clock(),
+                            grip=(gripper, arm.limits("gripper"))
+                            if permit.close_jaws
+                            else None,
+                        )
                     self.scan_guard(request_id, telemetry_started)
                     arm.latch_and_enable(measured)
-                    if permit.close_jaws:
+                    if permit.close_jaws or permit.route is not None:
                         self.scan_guard(request_id, telemetry_started)
                         arm.latch_gripper_and_enable(gripper)
                     new_arm = True
-                    self.note("Camera calibration. Esc holds the arm.")
-                    self.enable_reply(request_id, True, "Calibration powered.")
+                    purpose = "Physical transfer" if permit.route is not None else "Calibration"
+                    self.note(f"{purpose}. Esc holds the arm.")
+                    self.enable_reply(request_id, True, f"{purpose} powered.")
                     continue
                 if command == "release_for_teaching":
                     if self.enabled or self.claw.enabled or self.aligning:
@@ -1326,7 +1347,7 @@ class WearableRobot:
             if arm is not None:
                 try:
                     if scanning:
-                        arm.hold_enabled(body_only=scanning.grip is None)
+                        arm.hold_enabled(body_only=scanning.grip is None and not isinstance(scanning, TransferDrive))
                     else:
                         arm.hold_enabled()
                 except Exception:

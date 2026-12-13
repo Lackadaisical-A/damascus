@@ -78,6 +78,7 @@ const stageOf: Record<string, number> = {
   preview: 3,
 }
 const phaseName: Record<string, string> = {
+  transfer: 'Physical transfer',
   pad_scan: 'Calibrating closed tip',
   switching: 'Switching modes',
   idle: 'Ready to teach',
@@ -1287,7 +1288,7 @@ function App() {
         />
       )}
       {dialog === 'skills' && s && (
-        <Skills station={s} online={online} close={() => open('')} />
+        <Skills station={s} send={send} online={online} close={() => open('')} />
       )}
       {scanOpen && s && (
         <PadScan s={s} online={online} send={send} close={() => open('')} />

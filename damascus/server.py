@@ -213,6 +213,8 @@ def app_for(simulate=False):
                 action = msg.get("action")
                 if action == "heartbeat":
                     s.last_heartbeat = time.monotonic()
+                elif action in ("transfer_watch", "transfer_end"):
+                    s.command(action, owner=owner, token=msg.get("token"))
                 elif action == "scan_watch":
                     if (
                         s.phase == "pad_scan"
@@ -228,6 +230,7 @@ def app_for(simulate=False):
                         "stop_off" if msg.get("revision") == s.revision else "stop"
                     )
                 elif msg.get("revision") == s.revision and action in (
+                    "transfer_begin",
                     "scan_connect",
                     "scan_plan",
                     "scan_refit",
@@ -262,6 +265,7 @@ def app_for(simulate=False):
                             in (
                                 "text",
                                 "clear",
+                                "token",
                                 "closeJaws",
                                 "target",
                                 "supported",
@@ -283,9 +287,11 @@ def app_for(simulate=False):
             pass
         finally:
             sender.cancel()
-            if s.phase == "pad_scan" and s.pad_scan and s.pad_scan.owner is owner:
+            if s.phase == "transfer" and s.transfer and s.transfer.owner is owner:
+                s.stop("Transfer console disconnected. Check the arm.")
+            elif s.phase == "pad_scan" and s.pad_scan and s.pad_scan.owner is owner:
                 s.stop("Calibration console disconnected. Check the arm.")
-            elif (s.phase in MOTION and s.phase != "pad_scan") or s.voice_state:
+            elif (s.phase in MOTION - {"pad_scan", "transfer"}) or s.voice_state:
                 s.stop("Console disconnected. Start setup again.")
 
     app.mount("/", StaticFiles(directory=BASE / "frontend/dist", html=True))

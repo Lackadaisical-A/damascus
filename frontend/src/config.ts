@@ -132,6 +132,8 @@ export type PreviewFrame = Geometry & {
   gap?: number[]
 }
 export type Preview = Geometry & {
+  transferId?: string
+  clearanceMm?: number
   check?: {
     transitions: number
     closeTime: number | null
@@ -163,6 +165,7 @@ type TipComparison = {
 }
 
 export type Snapshot = {
+  transferActive?: boolean
   scan?: {
     state:
       | 'idle'

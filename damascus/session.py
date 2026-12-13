@@ -26,6 +26,7 @@ MOTION = {
     "relaxing",
     "teaching",
     "pad_scan",
+    "transfer",
 }
 IDLE = {"idle", "stopped", "error", "preview"}
 MAX_COVER_SECONDS = 2.0
@@ -43,6 +44,7 @@ class Session:
         self.skills = skills
         self.save_job = None
         self.library_run = None
+        self.transfer = None
         self.sim = rig is None
         self.workspace, self.alternate = Workspace.load_pair()
         if rig:
@@ -194,6 +196,7 @@ class Session:
         self.speaker.say("")
 
     def hold(self, *, release=False):
+        self.transfer = None
         if self.library_run is not None:
             self.library_run.set()
         self.cancel_rollout.set()
@@ -517,6 +520,19 @@ class Session:
             self.speaker.say(self.notice)
 
     def command(self, action, **args):
+        if action in ("transfer_watch", "transfer_end"):
+            t = self.transfer
+            if (
+                self.phase == "transfer" and t and t.owner is args.get("owner")
+                and t.ticket == args.get("token")
+            ):
+                if action == "transfer_end":
+                    self.stop("Button released. Motion stopped. Check the arm.")
+                else:
+                    now = time.monotonic()
+                    if 0 <= now - t.watch < 0.24:
+                        t.watch = now
+            return
         if action == "hand_grip":
             target = args.get("target")
             if (
@@ -546,6 +562,19 @@ class Session:
             if self.checking_off:
                 return
             if self.releasing:
+                return
+            if self.phase == "transfer":
+                if action in ("voice", "click"):
+                    self.stop("Transfer interrupted. Check the arm.")
+                return
+            if action == "transfer_begin":
+                if self.phase not in IDLE or not self.transfer or self.sim:
+                    raise ValueError("Check the real path first.")
+                self.transfer.confirm(
+                    self, args.get("owner"), args.get("token"), args.get("clear")
+                )
+                self.set("transfer", "Stay clear. Release the button to hold.", "")
+                self.remaining = 2
                 return
             if self.phase == "pad_scan":
                 if action in ("voice", "click"):
@@ -831,6 +860,12 @@ class Session:
                 return
             if action:
                 self.command(action)
+        if self.phase == "transfer":
+            try:
+                self.transfer.tick(self)
+            except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+                self.stop(str(exc), True)
+            return
         if self.phase == "pad_scan":
             try:
                 self.pad_scan.tick(self)
@@ -1006,6 +1041,10 @@ class Session:
             floor = self.workspace.z
         return dict(
             scan=self.pad_scan.data if self.pad_scan else idle_scan(rig),
+            transferActive=bool(
+                owner is not None and self.phase == "transfer" and self.transfer
+                and self.transfer.owner is owner
+            ),
             workspace=asdict(self.workspace),
             modelFit=bool(
                 rig

@@ -13,6 +13,7 @@ from .grasp_check import live_opening
 from .recovery import completed, forecast
 from .rollout import geometry, teaching
 from .session import IDLE
+from .transfer import Transfer
 
 library = APIRouter(prefix="/api/skills")
 PRIVATE = {"Cache-Control": "no-store"}
@@ -85,19 +86,31 @@ async def recover(request: Request, key: str):
 
 
 @library.post("/{key}/predict")
-async def predict(request: Request, key: str, live: bool = False):
+async def predict(
+    request: Request, key: str, live: bool = False, physical: bool = False
+):
     s = console(request)
     if s.phase not in IDLE or s.voice_state or s.releasing or s.library_run is not None:
         raise HTTPException(409, "Finish the current session first.")
     if not s.policy.ready:
         raise HTTPException(409, "Wait for the local model to load.")
-    current = None
+    s.transfer = None
+    transfer = current = None
+    if physical and (s.sim or not live or s.checking_off or s.pad_scan):
+        raise HTTPException(
+            409, "Check a fresh live scene in Real mode outside calibration."
+        )
     if live:
         if not s.rig or not s.rig.online or not s.rig.frame or not s.rig.frame.stable:
             raise HTTPException(409, "Need a connected arm and both objects in view.")
         current = s.rig.observe()
         if current is None:
             raise HTTPException(409, "Need a synchronized arm and camera reading.")
+        if physical:
+            try:
+                transfer = Transfer(s, current)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
     floor = s.workspace.z
     s.library_run = cancel = Event()
 
@@ -111,11 +124,18 @@ async def predict(request: Request, key: str, live: bool = False):
         if live and simulated:
             raise HTTPException(409, "Use a real demonstration for a live scene.")
         start = current if live else samples[0]
-        if live:
+        if transfer:
+            start = transfer.policy_start(meta, samples)
+        elif live:
             start = live_opening(samples, start)
         if cancel.is_set():
             raise CancelledError()
         height = floor if live else meta["floor"]
+        if transfer:
+            preview = forecast(
+                s.policy, samples, start, height, cancel, build=transfer.plan
+            )
+            return JSONResponse(preview, headers=PRIVATE)
         if meta.get("recovery"):
             result = forecast(s.policy, samples, start, height, cancel)
         else:
@@ -146,8 +166,17 @@ async def predict(request: Request, key: str, live: bool = False):
             if not job.cancelled():
                 job.exception()
             raise HTTPException(409, "Prediction canceled.")
-        return job.result()
-    except (OSError, RuntimeError, ValueError):
+        response = job.result()
+        if transfer:
+            if s.phase not in IDLE or s.revision != transfer.revision or s.voice_state:
+                raise HTTPException(409, "Session changed. Recheck the real path.")
+            transfer.check_start(s)
+            s.notice = ""
+            s.transfer = transfer
+        return response
+    except (OSError, RuntimeError, ValueError) as exc:
+        if transfer and isinstance(exc, ValueError):
+            raise HTTPException(409, str(exc)) from None
         raise HTTPException(
             409, "Prediction failed. The teaching example is still saved."
         ) from None

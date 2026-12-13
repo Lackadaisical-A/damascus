@@ -17,6 +17,7 @@ import { outcome, type Preview, type Snapshot, type Workspace } from './config'
 import { usePlayer } from './usePreview'
 import Timeline, { clock } from './Timeline'
 import Scene from './Scene'
+import TransferRun from './TransferRun'
 
 type Skill = {
   id: string
@@ -67,11 +68,18 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 type Props = {
   station?: Snapshot
+  send?: (action: string, data?: object) => void
   reviewId?: string
   online: boolean
   close: () => void
 }
-export default function Skills({ station, reviewId, online, close }: Props) {
+export default function Skills({
+  station,
+  reviewId,
+  online,
+  close,
+  send,
+}: Props) {
   const [catalog, set] = useState<Catalog>()
   const [selected, select] = useState(reviewId ?? station?.savedSkill?.id)
   const [error, report] = useState(false)
@@ -152,6 +160,7 @@ export default function Skills({ station, reviewId, online, close }: Props) {
                 return (
                   <button
                     key={item.id}
+                    disabled={station?.phase === 'transfer'}
                     onClick={() => select(item.id)}
                     aria-pressed={skill.id === item.id}
                   >
@@ -170,6 +179,7 @@ export default function Skills({ station, reviewId, online, close }: Props) {
             <SkillView
               key={skill.id}
               skill={skill}
+              send={send}
               update={update}
               station={station}
               online={online}
@@ -203,6 +213,7 @@ export default function Skills({ station, reviewId, online, close }: Props) {
 function SkillView({
   skill,
   station: s,
+  send,
   online,
   update,
   recovered,
@@ -211,6 +222,7 @@ function SkillView({
   onSelect,
 }: {
   skill: Skill
+  send: Props['send']
   station?: Snapshot
   online: boolean
   update: (item: Skill) => void
@@ -230,12 +242,15 @@ function SkillView({
   const check = track?.check ?? (tab === 'taught' ? savedCheck : undefined)
   const [live, setLive] = useState(false)
   const [running, run] = useState(false)
+  const [checking, checkPath] = useState(false)
+  const [routeRevision, setRouteRevision] = useState(-1)
+  const moving = !!s?.transferActive
   const [pending, setPending] = useState(false)
   const [error, report] = useState('')
   const [version, refresh] = useState(0)
   const job = useRef<AbortController | null>(null)
   const loading = useRef<AbortController | null>(null)
-  const player = usePlayer(track, tab + version, running)
+  const player = usePlayer(track, tab + version, running || moving)
   const { scene } = player
   const base = '/' + skill.id + '/'
   const enabled =
@@ -297,20 +312,26 @@ function SkillView({
       setPending(false)
     }
   }
-  async function predict(fromLive: boolean) {
+  async function predict(fromLive: boolean, physical = false) {
     const c = new AbortController()
     loading.current?.abort()
     job.current = c
     report('')
+    setRouteRevision(-1)
+    checkPath(physical)
     run(true)
     try {
-      const p = await request<Preview>(base + 'predict?live=' + fromLive, {
-        method: 'POST',
-        signal: c.signal,
-      })
+      const p = await request<Preview>(
+        base + 'predict?live=' + fromLive + '&physical=' + physical,
+        {
+          method: 'POST',
+          signal: c.signal,
+        },
+      )
       if (!c.signal.aborted) {
         if (!fromLive) update({ ...skill, hasPolicy: true })
         select('policy')
+        if (p.transferId) setRouteRevision(s?.revision ?? -1)
         setLive(fromLive)
         setTrack(p)
         refresh((n) => n + 1)
@@ -319,6 +340,7 @@ function SkillView({
       if (!c.signal.aborted) report((e as Error).message)
     } finally {
       run(false)
+      checkPath(false)
     }
   }
   async function recover() {
@@ -420,7 +442,10 @@ function SkillView({
             </span>
           </div>
           {original && (
-            <button onClick={() => onSelect(original.id)} disabled={running}>
+            <button
+              onClick={() => onSelect(original.id)}
+              disabled={running || moving}
+            >
               Original
             </button>
           )}
@@ -434,10 +459,10 @@ function SkillView({
               reviewing
               floor={live && s ? s.floor : skill.floor}
               workspace={live && s ? s.workspace : skill.workspace}
-              pose={scene.pose}
+              pose={moving ? s?.pose : scene.pose}
               prediction={track}
-              points={scene.points}
-              cursor={scene.index}
+              points={moving ? s?.points : scene.points}
+              cursor={moving ? undefined : scene.index}
               reset={0}
             />
           ) : (
@@ -446,7 +471,9 @@ function SkillView({
           {running && (
             <div className="skillBusy">
               <LoaderCircle className="spin" />
-              Predicting on the twin…
+              {checking
+                ? 'Checking the real path · Motors idle'
+                : 'Predicting on the twin…'}
             </div>
           )}
         </div>
@@ -457,7 +484,7 @@ function SkillView({
           {skill.hasDemo && (
             <button
               aria-pressed={tab === 'taught'}
-              disabled={running}
+              disabled={running || moving}
               onClick={() => show('taught')}
             >
               Taught
@@ -466,7 +493,7 @@ function SkillView({
           {(skill.hasPolicy || live) && (
             <button
               aria-pressed={tab === 'policy'}
-              disabled={running || !skill.hasPolicy}
+              disabled={running || moving || !skill.hasPolicy}
               onClick={() => show('policy')}
             >
               Policy
@@ -498,17 +525,19 @@ function SkillView({
       </div>
       <p role="status">
         {error ||
-          (!skill.hasDemo
-            ? 'This entry has a saved prediction only. Teach the task again to create a reusable skill.'
-            : !skill.compatible
-              ? 'Saved with a different model version. Playback is available.'
-              : tab === 'policy' && track
-                ? (live ? 'Live start · ' : 'Simulated · ') + outcome(track)
-                : s
-                  ? skill.recovery
-                    ? 'Select Predict to test the recovered pick on the digital twin.'
-                    : 'Predict runs this example on the digital twin. The real arm stays untouched.'
-                  : 'Teaching example · View only')}
+          (track?.transferId
+            ? 'Physical preview · Live scene with taught grasp and lift'
+            : !skill.hasDemo
+              ? 'This entry has a saved prediction only. Teach the task again to create a reusable skill.'
+              : !skill.compatible
+                ? 'Saved with a different model version. Playback is available.'
+                : tab === 'policy' && track
+                  ? (live ? 'Live start · ' : 'Simulated · ') + outcome(track)
+                  : s
+                    ? skill.recovery
+                      ? 'Select Predict to test the recovered pick on the digital twin.'
+                      : 'Predict runs this example on the digital twin. The real arm stays untouched.'
+                    : 'Teaching example · View only')}
         {!error && tab === 'policy' && track?.attempts && (
           <>
             {' '}
@@ -518,6 +547,60 @@ function SkillView({
           </>
         )}
       </p>
+      {s &&
+        send &&
+        s.mode === 'hardware' &&
+        skill.source !== 'simulation' &&
+        skill.hasDemo && (
+          <div className="realPath">
+            <div className="realHeader">
+              <strong>
+                <Waypoints size={16} /> SO-101 · Physical run
+              </strong>
+              <button
+                className="again"
+                disabled={
+                  !enabled ||
+                  pending ||
+                  !s.arm ||
+                  !s.registered ||
+                  !s.manualTargets ||
+                  !s.stableTargets ||
+                  !s.modelFit ||
+                  s.locked
+                }
+                onClick={() => void predict(true, true)}
+              >
+                {checking ? 'Checking…' : 'Check real path'}
+              </button>
+            </div>
+            {track?.transferId && routeRevision >= 0 ? (
+              <TransferRun
+                key={track.transferId}
+                token={track.transferId}
+                revision={routeRevision}
+                station={s}
+                online={online}
+                send={send}
+                gap={track.clearanceMm}
+              />
+            ) : (
+              <span>
+                {!s.arm
+                  ? 'Connect the arm in Calibration first.'
+                  : !s.modelFit
+                    ? 'Apply the fitted joint model in Calibration first.'
+                    : s.locked
+                      ? 'Replace the marker and unlock the camera.'
+                      : !s.registered
+                        ? 'Show the table marker.'
+                        : !s.manualTargets || !s.stableTargets
+                          ? 'Outline the bottle and tray and keep them visible.'
+                          : 'Fresh prediction, taught grip and rim clearance. Checking leaves the motors unchanged.'}
+              </span>
+            )}
+          </div>
+        )}
       {track && check?.problem && (
         <p className="graspIssue" role="status">
           <strong>Pickup check · </strong>

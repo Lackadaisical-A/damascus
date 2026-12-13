@@ -192,7 +192,7 @@ For a hand take with a single recorded jaw state and a distinct opening stroke, 
 
 As in the [upstream simulation](https://github.com/vv19/instant_policy/blob/72281736672a555e9c9834eb15c225e2f1baaf93/sim_utils.py), each model call receives an updated scene. The console projects targets onto the SO-101, then feeds the resulting pose and object points back to the model. It asks for another prediction at a jaw transition or the end of the current group of actions. Orange targets show a rejected pose. The arm holds its last valid pose and the model gets another chance to replan.
 
-The preview approximates a grasp when enough part points lie between the jaws at closure. It moves those points rigidly with the simulated gripper and estimates a vertical drop at release. “Released over the tray” means the projected part center fell within the tray's estimated footprint. This simplified check cannot verify real contact, clearance or a successful placement. The simulation ends on release, a predicted tool position below the table, four calls with little progress or 30 calls. Policy playback uses illustrative timing. The prediction has no motor-command path.
+The preview approximates a grasp when enough part points lie between the jaws at closure. It moves those points rigidly with the simulated gripper and estimates a vertical drop at release. “Released over the tray” means the projected part center fell within the tray's estimated footprint. This simplified check cannot verify real contact, clearance or a successful placement. The simulation ends on release, a predicted tool position below the table, four calls with little progress or 30 calls. Policy playback uses illustrative timing. A saved prediction cannot command motors.
 
 ## Save and reuse a skill
 
@@ -200,7 +200,7 @@ When you finish a valid demonstration in **By hand**, **PAUL** or **Sim**, the c
 
 - Open **Skills** to review a take, change its name with the pencil, or switch between **Taught** and the last saved **Policy** prediction. Both timelines work with the camera and arm disconnected. An older **Preview only** entry contains just the prediction.
 - **Predict** runs the local checkpoint again using the saved demonstration and its starting scene. The new forecast replaces the previous forecast for that skill, except when a recovered skill already has a successful preview and the new attempt fails. The example stays unchanged.
-- **Use live** uses a saved real demonstration with the current measured arm pose and visible objects. It requires an idle, connected Real session and calibrated view. The result is temporary. All predictions stay on the digital twin. Opening a skill never starts a hardware connection, changes calibration or commands motors.
+- **Use live** uses a saved real demonstration with the current measured arm pose and visible objects. It requires an idle, connected Real session and calibrated view. The result is temporary and stays on the twin. Opening a skill never starts a hardware connection, changes calibration or commands motors.
 
 Instant Policy uses each example as context at prediction time. Skills share the installed model in WSL. Each skill records the checkpoint SHA-256 and inference settings so the console can check compatibility. A model mismatch still allows playback.
 
@@ -216,11 +216,19 @@ Choose **Predict** on the recovered copy for up to three fresh Instant Policy at
 
 To back up skills, copy the entire `recordings/skills/` folder. Each entry has a unique directory with `skill.json` for metadata and calibration, `demo.npz` for measured joint angles, gripper openings and states, relative times, estimated-frame flags and segmented 3D points, and `policy.json` when a prediction is available. To restore from your backup, put those directories back under `recordings/skills/` and reopen **Skills**. Keep a separate backup when moving or removing the repository.
 
+### Supervised physical transfer
+
+1. Start in **Real** with the arm supported at a raised, stationary pose and the empty gripper open. Use the fitted arm model and the same stationary rail, marker, work surface, upright part and tray as the skill. Show the marker, unlock the camera reference, outline both objects and verify them in **Mask**.
+2. Choose **Skills → your physical skill → Check real path**. This leaves torque unchanged. The server uses fresh geometry and up to three local policy predictions. A distant resting pose adds a checked approach to the taught starting posture. Review the entire path on the twin.
+3. The route uses the prediction's pick, carry and release phases. The controller adjusts the endpoints to the taught grasp and live tray interior, checks an angled grasp against calibrated servo travel and adds a vertical lift over the measured rim. The preview estimates clearance from the table and selected objects. It cannot detect people, all obstacles, cable snags, a missed grasp or a dropped object.
+4. Stay outside the arm's full reach, keep power cutoff accessible and check the sweep and cable slack. Confirm in the panel, then **Hold to run on SO-101** for the countdown and movement. Keep the tab focused. Release or press **Esc** to request a powered hold. **Stop · Torque off** releases all six motors and the arm and object can fall. The button is a software control, not an emergency stop.
+5. The serial worker follows the checked joint segments with encoder feedback, using the taught jaw openings and a 500-count gripper load ceiling. The motion follows one precomputed route. It cannot replan around obstacles. Verify the placement yourself. A completed or interrupted run requires a new path check.
+
 ## Voice and privacy
 
 The backend uses `GEMINI_API_KEY` or the existing PAUL key in `~/Documents/HackPrinceton26/.env`. To use a different path, set `PAUL_ENV_FILE`. Copy [the example](.env.example) to a local `.env` to override settings. Gemini receives only the requested audio or text and the intent prompt. Windows speech synthesis reads local instructions aloud. Use `-Quiet` or the speaker control to mute guidance.
 
-The server binds to loopback. Camera frames, masks, joint telemetry and object geometry stay on this machine. Teaching holds up to two minutes of measurements in memory. Completed skills persist locally without camera video, audio or transcripts. Recordings, calibration and diagnostic files are excluded from Git. Instant Policy conditions on one demonstration at inference time. The console never plays a recording or a prediction back to the hardware.
+The server binds to loopback. Camera frames, masks, joint telemetry and object geometry stay on this machine. Teaching holds up to two minutes of measurements in memory. Completed skills persist locally without camera video, audio or transcripts. Recordings, calibration and diagnostic files are excluded from Git. Instant Policy conditions on one demonstration at inference time. Only a fresh, locally checked route can enter supervised transfer. Voice and recorded previews cannot start it.
 
 ## Checks and troubleshooting
 

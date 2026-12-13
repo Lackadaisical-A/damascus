@@ -26,9 +26,10 @@ def completed(result):
     )
 
 
-def forecast(policy, samples, start, floor, cancel):
+def forecast(policy, samples, start, floor, cancel, *, build=None):
     """Run up to three independent diffusion rollouts from the same observation."""
     attempts = []
+    error = "No clean simulated transfer. Check the outlines and try again."
     for _ in range(3):
         if cancel.is_set():
             raise CancelledError()
@@ -37,7 +38,17 @@ def forecast(policy, samples, start, floor, cancel):
         )
         attempts.append(result["reason"])
         if completed(result):
+            if build:
+                try:
+                    result = build(samples, result)
+                except ValueError as exc:
+                    error = str(exc)
+                    attempts[-1] = "path_rejected"
+                    continue
             break
+    else:
+        if build:
+            raise ValueError(error)
     result["attempts"] = attempts
     return result
 
