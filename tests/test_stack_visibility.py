@@ -17,6 +17,7 @@ from damascus.stack_plan import (
     moves,
     plan_stack,
     recenter_stack,
+    retry_stack,
 )
 from damascus.stack_run import (
     CARRY,
@@ -153,6 +154,50 @@ def test_preflight_restarts_streak_on_occlusion(checked):
     s.rig.robot.begin_transfer.assert_not_called()
 
 
+def test_local_surface_lifts_only_the_pick_and_stays_fixed_for_retry(checked):
+    s, t, _, _, fresh = checked
+    rig = s.rig
+    view = rig.frame.stack
+    view.update(supportPct=89, supportOffsetMm=1.92)
+
+    async def run():
+        async def feed():
+            for height in (2.18, 1.97, 2.03, 2.25, 2.05):
+                await asyncio.sleep(0.05)
+                view["supportOffsetMm"] = height
+                fresh()
+
+        fresh()
+        publisher = asyncio.create_task(feed())
+        result = await wait_for_layout(s, Event())
+        await publisher
+        return result
+
+    updated = asyncio.run(run())
+    scene = updated.layout
+    assert scene is updated.reviewed and scene.surface_mm == 2.0
+    assert scene.ring == t.layout.ring and scene.peg == t.layout.peg
+    assert scene.pickup[2] == pytest.approx(scene.floor + 0.002)
+    original = dict(moves(t.layout, rig.pose))
+    adjusted = dict(moves(scene, rig.pose))
+    assert adjusted["Thread"] == original["Thread"]
+    assert (
+        tool(adjusted["Grip"])[2, 3] - tool(original["Grip"])[2, 3]
+    ) == pytest.approx(0.002, abs=0.0001)
+    route, preview = plan_stack(scene, rig.pose, t.encoder, t.grip_bounds)
+    assert preview["surfaceMm"] == 2.0
+    assert min(preview["insertionMm"]) >= 9
+    assert preview["ring"] == scene.pickup.tolist()
+    retry, revised = retry_stack(route, 7, np.add(scene.ring, [-0.012, -0.005, 0]))
+    assert retry.surface_mm == 2.0
+    assert route.goals[-5:] == revised.goals[-5:]
+    view["supportOffsetMm"] = 3.1
+    fresh()
+    with pytest.raises(ValueError, match="surface|measurement"):
+        updated.check_start(s)
+    rig.robot.begin_transfer.assert_not_called()
+
+
 @pytest.mark.parametrize("hidden", ["ring", "peg", "marker"])
 def test_late_blink_preserves_waypoint_but_discards_the_old_proof(checked, hidden):
     s, t, owner, held, _ = checked
@@ -276,6 +321,92 @@ def test_closed_loop_pickup_rechecks_a_new_sweep_and_observes_again(checked):
     for shift in ([0.0031, 0, 0], [0, 0, 0.0001], [0, np.nan, 0]):
         with pytest.raises(ValueError, match="outside"):
             recenter_stack(old, t.reviewed, np.add(t.reviewed.ring, shift))
+
+
+def test_confirmed_miss_requires_two_views_and_a_fresh_checked_retry(
+    checked, monkeypatch
+):
+    s, t, owner, held, fresh = checked
+    rig = s.rig
+    t.route, _ = plan_stack(t.layout, rig.pose, t.encoder, t.grip_bounds)
+    old = t.route
+    fresh()
+    confirm(s, t, owner)
+    held(2)
+    rig.state.update(enable_request={"id": t.ticket, "ok": True}, scan_settled=True)
+
+    def arrive(index):
+        rig.state["scan_index"] = t.index = index
+        rig.pose = t.decode(t.route.goals[index][1])
+        t.grasp_opening = rig.pose[5]
+
+    arrive(6)
+    view = rig.frame.stack
+    moved = tuple(np.add(t.layout.ring, [-0.014, -0.008, 0]))
+    view.update(ring=moved, ringFit=93, supportOffsetMm=0.4, supportPct=90)
+    monkeypatch.setattr("damascus.stack_run.carried", lambda *args: False)
+    monkeypatch.setattr("damascus.stack_run.clear_through_grip", lambda *args: False)
+    for i in range(4):
+        held(2.1 + i / 10)
+    assert t.lift == "miss" and t.index == 7 and t.route is old and t.tries == 1
+    assert t.route.goals[7][0] == "Clear post"
+    arrive(7)
+    for i in range(4):
+        held(2.5 + i / 10)
+    assert t.job is None and t.index == 7 and not t.readings
+    monkeypatch.setattr("damascus.stack_run.clear_through_grip", lambda *args: True)
+    for i in range(3):
+        held(2.9 + i / 10)
+    assert t.job is not None and t.route is old
+    t.job.result(timeout=8)
+    held(3.2)
+    held(3.3)
+    held(3.4)
+    held(3.45, new=False)
+    assert t.route is old and t.index == 7
+    held(3.5)
+    assert t.index == 8 and t.tries == 2 and t.lift is None
+    assert t.layout.ring == moved and t.layout.peg == t.reviewed.peg
+    assert t.route.guard.retry_of is old.guard
+    assert t.route.goals[:8] == old.goals[:8]
+    assert t.route.goals[8][0] == "Approach" and t.route.goals[-5:] == old.goals[-5:]
+    rig.robot.refresh_scan.assert_called_with(t.ticket, 8, continuation=t.route)
+    arrive(14)
+    held(4)
+    held(4.1)
+    held(4.2)
+    with pytest.raises(ValueError, match="after two attempts"):
+        held(4.3)
+    assert t.index == 14 and t.job is None
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["unknown", "ambiguous", "outside", "raised", "load", "carried", "height", "peg"],
+)
+def test_ambiguous_miss_never_requests_a_retry(checked, monkeypatch, fault):
+    s, t, _, _, _ = checked
+    f = s.rig.frame
+    view = f.stack
+    view.update(ringFit=93, supportOffsetMm=0.4, supportPct=90)
+    if fault == "unknown":
+        del view["ring"]
+        view["lastRing"] = t.layout.ring
+    elif fault == "ambiguous":
+        view["ambiguousRing"] = True
+    elif fault == "outside":
+        view["ring"] = np.add(t.layout.ring, [-0.021, 0, 0])
+    elif fault == "raised":
+        view["liftedRing"] = np.add(t.layout.ring, [0, 0, 0.08])
+    elif fault == "height":
+        view["supportOffsetMm"] = 2.1
+    elif fault == "peg":
+        view["peg"] = np.add(t.layout.peg, [0.004, 0, 0])
+    monkeypatch.setattr("damascus.stack_run.carried", lambda *args: fault == "carried")
+    monkeypatch.setattr("damascus.stack_run.clear_through_grip", lambda *args: True)
+    with pytest.raises(ValueError):
+        t.missed_ring(f, s.rig.pose, 101 if fault == "load" else 0, high=True)
+    assert t.job is None and t.tries == 1
 
 
 def test_noisy_centers_do_not_replan_or_advance(checked):

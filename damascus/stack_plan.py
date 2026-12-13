@@ -22,6 +22,7 @@ from .stack_vision import (
     GUIDE_PEG,
     GUIDE_RING,
     MAX_REACH,
+    MAX_SURFACE_MM,
     MIN_FORWARD,
     MIN_REACH,
     MIN_SPACING,
@@ -38,6 +39,9 @@ CRUISE = 0.128
 THREAD = 0.074  # Only the rounded 2 mm of the taper enters before release.
 SETTLED = BASE_HEIGHT
 PICKUP_LIMIT = 0.003
+RETRY_LIMIT = 0.020  # one outer radius from the original reviewed pickup
+INSERTION = ("Straddle", "Grip", "Lift")
+INSERTION_GAP = 0.004
 HOVER = ("Approach", "Set opening", "Recenter")
 
 
@@ -46,6 +50,19 @@ class StackLayout:
     ring: tuple
     peg: tuple
     floor: float
+    surface_mm: float = 0.0
+
+    @property
+    def pickup(self):
+        """Local support height for the jaws. Keep camera coordinates and peg fixed."""
+        return np.add(self.ring, (0, 0, self.surface_mm * 0.001))
+
+    def check_surface(self, observed):
+        if (
+            not -2 <= observed <= MAX_SURFACE_MM
+            or not -2 <= observed - self.surface_mm <= 1
+        ):
+            raise ValueError("Local surface changed. Check the pickup height again.")
 
     @property
     def raised(self):
@@ -53,23 +70,24 @@ class StackLayout:
 
     @property
     def grip_z(self):
-        # The pad origin is above the last 6 mm of the fixed finger.
-        return 0.013 if self.raised else 0.0209
+        # Fixed and moving tips extend about 6.3 and 5.1 mm past the TCP
+        # at closure. Seat the straight faces below the chamfer on both setups.
+        return 0.013
 
     @property
     def inside(self):
-        return 0.01315 if self.raised else 0.01375
+        return 0.01315
 
     @property
     def slide(self):
         # The TCP is on the *face* of the fixed finger, not its center.
         # Half the thickness of the STL at the insertion depth goes into
         # the bore on each side of center. The loose ring then slides inward.
-        return self.inside - (0.0045 if self.raised else 0.00325)
+        return self.inside - 0.0045
 
     @property
     def pinch(self):
-        return CLOSED if self.raised else 1.4
+        return CLOSED
 
     def held_center(self, tcp):
         """Estimated bottom of the ring from the measured fixed finger."""
@@ -78,16 +96,17 @@ class StackLayout:
     @property
     def grasped(self):
         radial = np.subtract(self.ring[:2], [PIVOT_X, 0])
-        return (
-            np.array(self.ring) - np.r_[self.slide * radial / np.linalg.norm(radial), 0]
-        )
+        return self.pickup - np.r_[self.slide * radial / np.linalg.norm(radial), 0]
 
     @classmethod
     def example(cls, floor, rise=0):
         return cls((*GUIDE_RING, floor + rise), (*GUIDE_PEG, floor), floor)
 
     def check(self):
-        if not np.isfinite([*self.ring, *self.peg, self.floor]).all():
+        if (
+            not np.isfinite([*self.ring, *self.peg, self.floor]).all()
+            or not 0 <= self.surface_mm <= MAX_SURFACE_MM
+        ):
             raise ValueError("Invalid camera measurement.")
         rise = self.ring[2] - self.floor
         if (rise != 0 and not 0.01999 <= rise <= 0.04001) or abs(
@@ -155,7 +174,7 @@ def aligned(layout, point, height, opening, back=0):
 
 def moves(layout, initial):
     layout.check()
-    ring, peg, floor = layout.ring, layout.peg, layout.floor
+    ring, peg, floor = layout.pickup, layout.peg, layout.floor
     high = floor + CRUISE
     mid = (high + ring[2]) / 2
     # Center the solid tip in the bore. Finish correcting the approach in
@@ -181,27 +200,48 @@ def moves(layout, initial):
     ]
 
 
-def check_obstacles(pose, layout, *, low=False):
+def needs_rise(pose, layout):
+    """A stopped empty lift may first rise over the same pickup. No low traverse."""
+    gap = check_obstacles(pose, layout, low=True)
+    if gap >= TOP + 0.020:
+        return False
+    center = center_of_grip(pose, layout)
+    if (
+        gap < 0.065
+        or center[2] < layout.pickup[2] + 0.050
+        or pose[5] > 4.5
+        or tool(pose)[2, 2] > -0.998
+        or np.linalg.norm(center[:2] - layout.ring[:2]) > RETRY_LIMIT
+    ):
+        raise ValueError("Start with the empty jaws at least 100 mm above the table.")
+    return True
+
+
+def check_obstacles(pose, layout, *, low=False, insertion=False):
     """Minimum clearance under the complete jaw mesh and above the post."""
     gap = clearance(pose, layout.floor)
     tcp = tool(pose)
     jaw = hull(round(pose[-1])) @ tcp[:3, :3].T + tcp[:3, 3]
-    ring, peg = (np.asarray(c) for c in (layout.ring, layout.peg))
-    # Away from the pickup keep the standard 18 mm transit clearance.
-    # Only a vertical, unraised lip pinch can enter the 12–18 mm band.
-    # The measured 10 mm floor interlock stays active throughout.
+    ring, peg = layout.pickup, np.asarray(layout.peg)
+    # Lower travel is confined to the vertical entry, stationary jaw
+    # stroke and vertical exit at the registered pickup.
     at_lip = (
         low
+        and insertion
         and not layout.raised
         and np.linalg.norm(center_of_grip(pose, layout)[:2] - layout.grasped[:2])
         < 0.012
         and tcp[2, 2] < -0.995
     )
-    if gap < (0.012 if at_lip else 0.018):
+    if gap < (INSERTION_GAP if at_lip else 0.018):
+        if low:
+            raise ValueError(
+                "Jaw clearance outside the checked ring entry. Raise the empty arm before checking."
+            )
         raise ValueError("Raise the empty arm above the fixtures before checking.")
     # The pickup platform is limited to a 100 mm diameter footprint.
     at_pick = np.linalg.norm(jaw[:, :2] - ring[:2], axis=1) < 0.055
-    if np.any(at_pick & (jaw[:, 2] < ring[2] + 0.003)):
+    if np.any(at_pick & (jaw[:, 2] < ring[2] + INSERTION_GAP)):
         raise ValueError("The jaws would skim the ring support.")
     if not low and gap < TOP + 0.020:
         raise ValueError("Start with the empty jaws at least 100 mm above the table.")
@@ -220,9 +260,9 @@ def check_obstacles(pose, layout, *, low=False):
 def predicted_ring(layout, opening):
     """Approximate the free slide for display. Never certify a lift with this."""
     # The swept jaw mesh first touches the outer lip at these openings.
-    touch = 8.0 if layout.raised else 8.9
+    touch = 8.0
     fraction = np.clip((touch - opening) / (touch - layout.pinch), 0.0, 1.0)
-    return np.array(layout.ring) + fraction * (layout.grasped - layout.ring)
+    return layout.pickup + fraction * (layout.grasped - layout.pickup)
 
 
 @dataclass(frozen=True)
@@ -230,6 +270,32 @@ class StackGuard:
     layout: StackLayout
     encoder: object
     bounds: tuple
+    retry_of: "StackGuard | None" = None
+
+    def allows_retry(self, previous, revised, cut):
+        """Accept a new insertion zone only at the first checked, closed hover."""
+        other = revised.guard
+        return (
+            self.retry_of is None
+            and isinstance(other, StackGuard)
+            and other.retry_of is self
+            and other.encoder is self.encoder
+            and other.bounds == self.bounds
+            and other.layout.peg == self.layout.peg
+            and other.layout.floor == self.layout.floor
+            and other.layout.surface_mm == self.layout.surface_mm
+            and other.layout.ring[2] == self.layout.ring[2]
+            and np.linalg.norm(np.subtract(other.layout.ring, self.layout.ring))
+            <= RETRY_LIMIT
+            and previous.goals[cut - 1][0] == "Clear post"
+            and tuple(label for label, _ in revised.goals[cut:])
+            == tuple(
+                label
+                for label, _ in previous.goals
+                if label not in ("Recenter", "Rise clear")
+            )
+            and revised.goals[-5:] == previous.goals[-5:]
+        )
 
     def within_goal(self, label, measured, goal):
         """Stop trimming an already usable pose. Never certify a waypoint here."""
@@ -257,7 +323,41 @@ class StackGuard:
         q = np.deg2rad(pose[:5])
         if np.any(q < BOUNDS[0]) or np.any(q > BOUNDS[1]):
             raise ValueError(f"{label} adjustment would exceed the joint range.")
-        check_obstacles(pose, self.layout, low=label not in HOVER)
+        check_obstacles(
+            pose, self.layout, low=label not in HOVER, insertion=label in INSERTION
+        )
+
+
+def retry_stack(route, index, ring):
+    """Compile exactly one fresh approach, including its move from Clear post."""
+    guard = route.guard
+    if (
+        not isinstance(guard, StackGuard)
+        or guard.retry_of is not None
+        or route.goals[index][0] != "Clear post"
+        or not np.isfinite(ring).all()
+        or ring[2] != guard.layout.ring[2]
+        or np.linalg.norm(np.subtract(ring, guard.layout.ring)) > RETRY_LIMIT
+    ):
+        raise ValueError("Retry outside the reviewed pickup. Check the path again.")
+    scene = replace(guard.layout, ring=tuple(ring))
+    hover = route.goals[index][1]
+    start = decode(hover, guard.encoder, guard.bounds)
+    plan, _ = plan_stack(scene, start, guard.encoder, guard.bounds)
+    cut = index + 1
+    revised = replace(
+        route,
+        goals=route.goals[:cut] + plan.goals,
+        guard=replace(plan.guard, retry_of=guard),
+    )
+    if (
+        plan.origin != hover
+        or plan.limits != route.limits
+        or not guard.allows_retry(route, revised, cut)
+    ):
+        raise ValueError("Retry changed the checked start or placement.")
+    revised.validate(route.origin, route.limits, continuation=True)
+    return scene, revised
 
 
 def recenter_stack(route, layout, ring):
@@ -268,10 +368,12 @@ def recenter_stack(route, layout, ring):
     Neither the camera nor the browser can supply joint goals.
     """
     guard = route.guard
+    first = int(route.goals[0][0] == "Rise clear")
+    cut = first + 2
     if (
         not isinstance(guard, StackGuard)
         or guard.layout != layout
-        or tuple(label for label, _ in route.goals[:2]) != HOVER[:2]
+        or tuple(label for label, _ in route.goals[first:cut]) != HOVER[:2]
         or any(label == "Recenter" for label, _ in route.goals)
         or not np.isfinite(ring).all()
         or ring[2] != layout.ring[2]
@@ -279,17 +381,17 @@ def recenter_stack(route, layout, ring):
     ):
         raise ValueError("Pickup outside the checked adjustment. Check the path again.")
     scene = replace(layout, ring=tuple(ring))
-    hover = route.goals[1][1]
+    hover = route.goals[cut - 1][1]
     start = decode(hover, guard.encoder, guard.bounds)
     plan, _ = plan_stack(scene, start, guard.encoder, guard.bounds)
     if (
         plan.origin != hover
         or plan.limits != route.limits
         or plan.goals[0][1] != plan.goals[1][1]
-        or plan.goals[8:] != route.goals[8:]  # Over peg through Withdraw
+        or plan.goals[-5:] != route.goals[-5:]  # Over peg through Withdraw
     ):
         raise ValueError("Pickup correction changed the approved placement.")
-    goals = route.goals[:2] + (("Recenter", plan.goals[0][1]),) + plan.goals[2:]
+    goals = route.goals[:cut] + (("Recenter", plan.goals[0][1]),) + plan.goals[2:]
     revised = replace(route, goals=goals)
     revised.validate(route.origin, route.limits, continuation=True)
     return scene, revised
@@ -300,14 +402,21 @@ def plan_stack(layout, start, encoder, bounds):
     limits = (*encoder.limits, bounds)
     origin = encoder.raw_pose(start, bounds)
     check_range(origin, limits)
-    check_obstacles(start, layout)
+    recovery = needs_rise(start, layout)
+    steps = moves(layout, start)
+    if recovery:
+        anchor = center_of_grip(start, layout)
+        steps.insert(
+            0, ("Rise clear", aligned(layout, anchor, layout.floor + CRUISE, start[5]))
+        )
     previous = np.array(start, dtype=float)
     frames, goals = [], []
-    ring = np.asarray(layout.ring)
+    ring = layout.pickup
+    pickup_z = ring[2]
     holding = False
     minimum = math.inf
     time = 0.0
-    for label, target in moves(layout, start):
+    for label, target in steps:
         raw = encoder.raw_pose(target, bounds)
         check_range(raw, limits, margin=True)
         goals.append((label, raw))
@@ -319,12 +428,29 @@ def plan_stack(layout, start, encoder, bounds):
                 (np.deg2rad(pose[:5]) < BOUNDS[0]) | (np.deg2rad(pose[:5]) > BOUNDS[1])
             ):
                 raise ValueError("Pose outside the SO-101 joint range.")
-            gap = check_obstacles(pose, layout, low=label not in HOVER)
-            minimum = min(minimum, gap)
+            gap = check_obstacles(
+                pose, layout, low=label not in HOVER, insertion=label in INSERTION
+            )
+            if label == "Rise clear":
+                center = center_of_grip(pose, layout)
+                if (
+                    gap < 0.064
+                    or center[2] < anchor[2] - 0.001
+                    or np.linalg.norm(center[:2] - anchor[:2]) > 0.005
+                    or tool(pose)[2, 2] > -0.998
+                ):
+                    raise ValueError(
+                        "Cannot rise vertically here. Use a raised empty start."
+                    )
+            if label in INSERTION and gap < pickup_z - layout.floor + 0.0047:
+                raise ValueError("Too little planned clearance under the ring pinch.")
+            minimum = min(
+                minimum, gap - (layout.surface_mm * 0.001 if label in INSERTION else 0)
+            )
             final = i == len(segment) - 1
             if (
                 label in ("Lower", "Center", "Straddle")
-                and gap < layout.ring[2] - layout.floor + RING_HEIGHT + 0.003
+                and gap < pickup_z - layout.floor + RING_HEIGHT + 0.003
             ) and min(rim_distances(pose, ring)) < -0.50:
                 raise ValueError(
                     "The entry would catch the ring. Move it toward its guide."
@@ -341,6 +467,15 @@ def plan_stack(layout, start, encoder, bounds):
                     raise ValueError(
                         "The pads must pinch the inner and outer rim together."
                     )
+                mesh, n = geometry(pose[5])
+                tcp = tool(pose)
+                depth = pickup_z + RING_HEIGHT - (mesh[:n] @ tcp[2, :3] + tcp[2, 3])
+                bite = [
+                    round(float(part.max()) * 1000, 1)
+                    for part in (depth[:15000], depth[15000:])
+                ]
+                if min(bite) < 0.5 * RING_HEIGHT * 1000:
+                    raise ValueError("Fingers would only catch the ring lip.")
                 holding = True
             if holding:
                 ring = center_of_grip(pose, layout)
@@ -386,9 +521,12 @@ def plan_stack(layout, start, encoder, bounds):
         "start": list(start),
         "origin": tool(start)[:3, 3].tolist(),
         "frames": frames,
-        "ring": list(layout.ring),
+        "ring": layout.pickup.tolist(),
+        "surfaceMm": layout.surface_mm,
         "peg": list(layout.peg),
         "reason": "stack",
         "slideMm": round(layout.slide * 1000, 1),
-        "clearanceMm": int(minimum * 1000),
+        "insertionMm": bite,
+        "riseFirst": recovery,
+        "clearanceMm": math.floor(minimum * 10000) / 10,
     }

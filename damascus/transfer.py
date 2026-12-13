@@ -544,6 +544,10 @@ class Transfer:
         self.owner = owner
         self.watch = self.entered = now
 
+    def check_clearance(self, pose, label):
+        if clearance(pose, self.workspace.z) < 0.010:
+            raise ValueError("Measured arm too close to table. Check clearance.")
+
     def drive(self, session):
         """Shared hold watchdog, countdown, serial acknowledgement and floor check."""
         now, rig = session.now, session.rig
@@ -570,8 +574,7 @@ class Transfer:
         index = state.get("scan_index")
         if index is None:
             raise ValueError(state["message"])
-        if clearance(rig.pose, self.workspace.z) < 0.010:
-            raise ValueError("Measured arm too close to table. Check clearance.")
+        self.check_clearance(rig.pose, self.route.goals[index][0])
         return frame, state, index, self.route.goals[index][0]
 
     def tick(self, session):

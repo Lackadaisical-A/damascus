@@ -15,9 +15,11 @@ from damascus.stack_plan import (
     StackLayout,
     aligned,
     center_of_grip,
+    check_obstacles,
     moves,
     plan_stack,
     recenter_stack,
+    retry_stack,
     rim_distances,
 )
 from damascus.stack_run import (
@@ -88,6 +90,21 @@ def test_dark_ring_uses_hole_and_light_support_and_real_post_height():
             np.testing.assert_allclose(result["ring"], layout.ring, atol=0.002)
             np.testing.assert_allclose(result["peg"], layout.peg, atol=0.002)
             assert measure_stack(rgb, d, K, T, layout.floor, 0.03, rgb.copy())["issues"]
+
+
+def test_oblique_view_corrects_the_center_for_measured_local_height():
+    floor = -0.181
+    for dz in (0.002, 0.0025, 0.003, 0.0035):
+        layout = StackLayout.example(floor + dz)
+        rgb, depth = picture(layout)
+        view = measure_stack(rgb, depth, K, T, floor, 0, rgb.copy())
+        assert view["supportOffsetMm"] == pytest.approx(1000 * dz, abs=0.02)
+        if dz > 0.003:
+            assert any("support height" in issue for issue in view["issues"])
+        else:
+            assert not view["issues"]
+            np.testing.assert_allclose(view["ring"][:2], layout.ring[:2], atol=0.0005)
+            assert view["ring"][2] == floor
 
 
 @pytest.mark.parametrize("shadow", [65, 35])
@@ -254,7 +271,8 @@ def test_quantized_route_pinches_one_wall_and_threads_before_release(rise):
         layout = StackLayout.example(s.workspace.z, rise)
         high = aligned(layout, layout.ring, layout.floor + 0.158, 38)
         route, preview = plan_stack(layout, high, s.rig.encoder, s.rig.grip_bounds)
-        assert preview["clearanceMm"] >= (30 if rise else 12)
+        assert preview["clearanceMm"] >= (30 if rise else 4)
+        assert all(9.5 < depth < 12 for depth in preview["insertionMm"])
         route.validate(route.origin, route.limits)
         frames = {f["label"]: f for f in preview["frames"]}
         grip = frames["Grip"]["pose"]
@@ -263,7 +281,7 @@ def test_quantized_route_pinches_one_wall_and_threads_before_release(rise):
         assert max(abs(rim_distances(grip, layout.grasped))) < 0.75
         assert entry[:5] == grip[:5]
         assert frames["Straddle"]["ring"] == list(layout.ring)
-        assert preview["slideMm"] == pytest.approx(8.65 if rise else 10.5, abs=0.06)
+        assert preview["slideMm"] == pytest.approx(8.65, abs=0.06)
         tcp = tool(entry)
         tip = tcp[:3, 3] + tcp[:3, 0] * (layout.inside - layout.slide)
         np.testing.assert_allclose(tip[:2], layout.ring[:2], atol=0.0006)
@@ -272,6 +290,17 @@ def test_quantized_route_pinches_one_wall_and_threads_before_release(rise):
         )
         verify_waypoint("Straddle", SimpleNamespace(stack={}), entry, layout)
         verify_waypoint("Grip", SimpleNamespace(stack={}), grip, layout)
+        if not rise:
+            with pytest.raises(ValueError, match="clearance"):
+                check_obstacles(entry, layout, low=True)
+            assert (
+                0.0047
+                < check_obstacles(entry, layout, low=True, insertion=True)
+                < 0.006
+            )
+            too_low = aligned(layout, layout.grasped, layout.floor - 0.002, entry[5])
+            with pytest.raises(ValueError, match="clearance"):
+                check_obstacles(too_low, layout, low=True, insertion=True)
         assert frames["Thread"]["holding"] and not frames["Release"]["holding"]
         assert frames["Thread"]["ring"][2] < layout.floor + TOP
         np.testing.assert_allclose(
@@ -506,8 +535,10 @@ def test_approach_waits_for_lag_and_does_not_chase_a_small_residual():
             assert len(frozen) >= 20 and len(set(frozen)) == 1
 
 
-@pytest.mark.parametrize("adjust", [False, True])
-def test_vertical_stack_worker_completes_all_stops_on_fake_encoders(adjust):
+@pytest.mark.parametrize(
+    ("adjust", "retry"), [(False, False), (True, False), (True, True)]
+)
+def test_vertical_stack_worker_completes_all_stops_on_fake_encoders(adjust, retry):
     from tests.test_pad_scan import fake_bus
 
     s, _ = station()
@@ -515,7 +546,10 @@ def test_vertical_stack_worker_completes_all_stops_on_fake_encoders(adjust):
         rig = s.rig
         layout = StackLayout.example(s.workspace.z)
         start = aligned(layout, layout.ring, layout.floor + 0.158, 38)
-        route, _ = plan_stack(layout, start, rig.encoder, rig.grip_bounds)
+        if retry:
+            start = dict(moves(layout, start))["Lift"]
+        route, preview = plan_stack(layout, start, rig.encoder, rig.grip_bounds)
+        assert preview["riseFirst"] == retry
         robot, arm, bus, timer = fake_bus()
         bus.position.update(dict(zip(JOINTS, route.origin, strict=True)))
         robot.cycle(arm, 0.01)
@@ -529,15 +563,29 @@ def test_vertical_stack_worker_completes_all_stops_on_fake_encoders(adjust):
             continuation = None
             if state["scan_settled"]:
                 assert tuple(bus.position[n] for n in JOINTS) == route.goals[index][1]
-                if adjust and index == 1:
+                if adjust and index == 1 + int(retry):
                     _, continuation = recenter_stack(
                         route, layout, tuple(np.add(layout.ring, [0.002, 0, 0]))
                     )
                     route = continuation
+                if retry and index == 9:
+                    assert route.goals[index][0] == "Clear post"
+                    before = route
+                    _, continuation = retry_stack(
+                        route, index, np.add(layout.ring, [-0.014, -0.008, 0])
+                    )
+                    assert continuation.goals[:10] == before.goals[:10]
+                    assert continuation.goals[-5:] == before.goals[-5:]
+                    assert continuation.goals[10][0] == "Approach"
+                    assert continuation.goals[10][1][5] == route.goals[index][1][5]
+                    assert continuation.goals[11][0] == "Set opening"
+                    route = continuation
+                    with pytest.raises(ValueError, match="Retry outside"):
+                        retry_stack(route, 17, layout.ring)
                 index += 1
                 if index == len(route.goals):
                     break
             robot.refresh_scan("stack", index, continuation=continuation)
-        assert index == 13 + int(adjust)
+        assert index == (23 if retry else 13 + int(adjust))
     finally:
         s.close()

@@ -23,6 +23,7 @@ def check_range(values, limits, *, margin=False):
 class RouteGuard(Protocol):
     def __call__(self, label: str, raw: tuple) -> None: ...
     def within_goal(self, label: str, measured: tuple, goal: tuple) -> bool: ...
+    def allows_retry(self, previous: "Route", revised: "Route", cut: int) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -88,10 +89,16 @@ class TransferDrive(ScanDrive):
             not self.settled
             or permit.ticket != self.ticket
             or permit.index != cut
-            or route.guard is not self.route.guard
             or route.origin != self.route.origin
             or len(route.goals) <= cut
             or route.goals[:cut] != self.route.goals[:cut]
+            or (
+                route.guard is not self.route.guard
+                and (
+                    self.route.guard is None
+                    or not self.route.guard.allows_retry(self.route, route, cut)
+                )
+            )
         ):
             raise ValueError("Transfer changed before the arm settled.")
         route.validate(self.route.origin, self.route.limits, continuation=True)

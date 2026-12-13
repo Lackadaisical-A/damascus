@@ -16,7 +16,14 @@ import TransferRun from './TransferRun'
 import { usePlayer } from './usePreview'
 import './stack.css'
 
-type Route = Preview & { revision: number; example: boolean; slideMm: number }
+type Route = Preview & {
+  revision: number
+  example: boolean
+  slideMm: number
+  insertionMm: [number, number]
+  surfaceMm: number
+  riseFirst: boolean
+}
 type Props = {
   s: Snapshot
   online: boolean
@@ -225,8 +232,7 @@ export default function StackPanel({ s, online, send }: Props) {
             {preview
               ? ` Leave ${preview.slideMm} mm for the ring to slide toward the arm.`
               : ' Leave room for the ring to slide toward the arm.'}
-            {' '}Studio rechecks the center before descent. Once depth confirms
-            lift, the twin follows the gripper while the camera tracks the peg.
+            {' '}After a confirmed miss, Studio can recheck the center and try once more.
             Release the button to hold.
           </p>
           <div className="stackHeight">
@@ -261,7 +267,7 @@ export default function StackPanel({ s, online, send }: Props) {
                 Apply
               </button>
             )}
-            <small>0 for the table, 20–40 for a deeper pinch</small>
+            <small>0 for the table, 20–40 for a raised support</small>
           </div>
           <p className={ready ? 'stackGood' : 'stackWarn'} role="status">
             {running
@@ -309,6 +315,13 @@ export default function StackPanel({ s, online, send }: Props) {
               cannot move the arm.
             </p>
           )}
+          {preview?.insertionMm && !running && !stale && (
+            <p>
+              Planned insertion · Fixed {preview.insertionMm[0]} mm · Moving {preview.insertionMm[1]} mm
+              {preview.surfaceMm > 0 && ` · Local surface +${preview.surfaceMm} mm`}
+              {preview.riseFirst && ' · Empty jaws rise first'}
+            </p>
+          )}
           {reviewed && preview?.transferId && (!live || running) && (
             <div className="realPath">
               <TransferRun
@@ -334,7 +347,7 @@ export default function StackPanel({ s, online, send }: Props) {
           {!running && !reviewed && (
             <p>
               Center the ring on gold and the stand on mint. Keep the paper
-              marker visible. Start with empty jaws at least 100 mm above the table.
+              marker visible. Start high with empty jaws. A missed lift can start with a checked vertical rise.
             </p>
           )}
         </div>

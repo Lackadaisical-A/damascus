@@ -23,6 +23,7 @@ MIN_FORWARD = 0.195
 MIN_REACH = 0.165
 MAX_REACH = 0.240
 MIN_SPACING = 0.118
+MAX_SURFACE_MM = 3.0
 
 # Project a box around *every* legal pickup, with two rim radii of
 # padding. The dark passes never depend on a previously tracked center.
@@ -147,7 +148,7 @@ def stand_axis(image, depth, k, transform, floor, seed):
     return center, len(post), np.rint(pixels).astype(np.int32)
 
 
-def check_support(depth, k, transform, center):
+def support_samples(depth, k, transform, center):
     """Check the measured light surface immediately around a ring."""
     uv = np.rint(
         np.vstack([circle(center, r, k, transform) for r in (0.024, 0.027, 0.030)])
@@ -157,7 +158,12 @@ def check_support(depth, k, transform, center):
     u, v = u[keep], v[keep]
     rays = np.column_stack([u, v, np.ones(len(u))]) @ np.linalg.inv(k).T
     heights = (rays @ transform[2, :3]) * depth[v, u] + transform[2, 3]
-    return float(np.count_nonzero(abs(heights - center[2]) < 0.0045) / len(uv))
+    return heights - center[2], len(uv)
+
+
+def check_support(depth, k, transform, center):
+    delta, total = support_samples(depth, k, transform, center)
+    return float(np.count_nonzero(abs(delta) < 0.0045) / total)
 
 
 def shadow_window(gray, k, transform, height):
@@ -653,6 +659,25 @@ def measure_stack(
                 report["issues"].append(
                     "Check the support height and show its flat top around the ring."
                 )
+            else:
+                delta, _ = support_samples(depth, k, transform, center)
+                height = float(np.median(delta[abs(delta) < 0.0045]))
+                report["supportOffsetMm"] = round(1000 * height, 2)
+                if not -2 <= report["supportOffsetMm"] <= MAX_SURFACE_MM:
+                    report["issues"].append(
+                        "Local depth outside the pickup range. Check the support height."
+                    )
+                elif height > 0:
+                    # The outline was fitted at the nominal table height. Project
+                    # its center ray onto the raised local plane, or an oblique
+                    # camera turns a height change into a sideways pickup error.
+                    # Keep Z nominal here. The planner freezes it over six views.
+                    middle = center + [0, 0, RING_HEIGHT / 2]
+                    axis = plane(
+                        project(middle, k, transform), k, transform, middle[2] + height
+                    )
+                    center = np.array([*axis[:2], center[2]])
+                    report["ring"] = center.tolist()
         else:
             report["postPixels"] = evidence
             top = np.rint(project(center + [0, 0, TOP], k, transform)).astype(int)

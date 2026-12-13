@@ -77,6 +77,15 @@ export default function TransferRun({
           </span>
         </div>
       )}
+      {stack && status && (
+        <strong role="status">
+          Attempt {status.attempt} of 2 · {status.lift === 'miss'
+            ? 'Ring on table, checking retry'
+            : status.lift === 'lifted'
+              ? 'Lift verified, tracking the peg'
+              : 'Checking pickup'}
+        </strong>
+      )}
       <span>
         Planned table clearance {gap} mm · Check the whole sweep, including the
         starting move. Release to hold. Stop cuts torque and can drop the arm.
@@ -89,7 +98,7 @@ export default function TransferRun({
           onChange={(e) => confirm(e.target.checked)}
         />
         Empty jaws, rail secured, everyone clear. I’m at the power switch.
-        {stack && ' Allow joint corrections and one camera adjustment of up to 3 mm above the ring while held.'}
+        {stack && ' Allow joint corrections, up to 3 mm of centering and one checked retry within 20 mm of the original ring while held.'}
         {feedback && ' Allow live adjustments and one retry while held.'}
       </label>
       <button
