@@ -54,10 +54,9 @@ class GraspHold:
         if not closing or self.load<self.contact_load:
             self.since = self.anchor = self.target = self.request = self.unloaded = None
             return target
-        # Keep the full travel command while the encoder is making progress.
-        # Normal acceleration and gearbox friction can exceed contact_load.
-        # Observe 120 ms of loaded, nearly stationary jaws BEFORE changing the
-        # target; otherwise pressure relief can produce a false self-latching grip.
+        # Acceleration and gearbox friction can exceed contact_load. Even when
+        # the caller limits lead, require sustained load and an encoder stall
+        # before inferring a grasp. Motion restarts the observation window.
         if self.since is None or abs(measured-self.anchor)>self.STILL_TICKS:
             self.since,self.anchor = now,measured
         elif now-self.since>=self.CONFIRM_S:

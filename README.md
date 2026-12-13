@@ -174,7 +174,11 @@ Following starts after a three-second countdown and alignment. Keep your arm sti
 
 Load stops stay enabled at 650 raw counts for the arm and 350 for the gripper. During following only, a moving wrist roll within 5% above the limit and away from either endpoint gets an immediate measured hold. To continue, the next load must be below 520 counts and fresh wearable input must arrive within 50 ms. A repeated spike within half a second, a stationary wrist, a larger overload or a failed recheck requires manual enable. The latest wrist recheck is available under `servos.wrist_event` in `/api/status`.
 
-During an active close, reaching 350 cancels further squeezing immediately. The gripper uses [PAUL’s contact and hold settings](https://github.com/Lackadaisical-A/HackPrinceton26/blob/main/robot_control/WEARABLE.md) of 180 and 120 raw counts. Contact requires 120 ms of sustained resistance and nearly stationary jaws. A single spike cannot confirm a pickup. Load still at or above 350 after that window, a reading above 125% of the limit, or an overload while opening, starting or aligning pauses following. The console shows **Grip detected** for inferred contact. Verify the pickup in the camera. The latest closing spike is available under `servos.grip_contact` in `/api/status`.
+During an active close the gripper uses [PAUL’s contact and hold settings](https://github.com/Lackadaisical-A/HackPrinceton26/blob/main/robot_control/WEARABLE.md) of 180 and 120 raw counts. At 180 it reduces closing lead to at most 12 encoder ticks. At 350 it cancels further squeezing. **Grip detected** requires 120 ms of sustained resistance with nearly stationary jaws. Verify the pickup in the camera.
+
+With the default settings, a closing impact above 437.5 counts before a grasp is established immediately holds all powered joints at their measured positions. Following can continue only if load drops below 280 and a newer joystick sample arrives within 50 ms. A repeat impact within 120 ms, a failed check, an impact during an established grip, or a reading of 700 or more requires manual enable. The 350-count pause still applies immediately on startup, alignment, opening or uncommanded load, and after 120 ms of sustained closing overload.
+
+Servo load counts do not measure calibrated grip force. In `/api/status`, `servos.grip_check` indicates an active hold and `servos.grip_contact` reports the peak load and opening from the latest closing check.
 
 ## Review a demonstration
 

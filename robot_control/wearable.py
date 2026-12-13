@@ -843,6 +843,7 @@ class WearableRobot:
             # Inspect the same telemetry before issuing any following target.
             # The gripper stays latched until the first deliberate Y input.
             claw_target = None
+            was_checking = self.wrist_check is not None or self.claw.impact is not None
             if self.claw.enabled and not new_claw:
                 if self.timer() - telemetry_started >= 0.25:
                     raise ValueError("robot telemetry too slow/stale")
@@ -856,7 +857,15 @@ class WearableRobot:
                     dt,
                     self.clock(),
                     aligning=self.aligning,
+                    sample_time=telemetry_started,
                 )
+            checking_grip = self.claw.impact is not None
+            if checking_grip:
+                # Never combine two overload exceptions.
+                self.check_arm_load(loads)
+                if not self.enabled and not was_checking:
+                    arm.hold_enabled()
+                claw_target = None
             if self.scan is not None and not new_arm:
                 permit = self.scan_guard(self.scan.ticket, telemetry_started)
                 targets = self.scan.step(
@@ -873,11 +882,10 @@ class WearableRobot:
                 packet = self.checked_packet(self.active_generation, self.active_epoch)
                 if not all(torque[n] for n in BODY):
                     raise ValueError("arm torque switched off")
-                was_checking = self.wrist_check is not None
                 checking_roll = self.check_follow_load(
                     positions, loads, packet["seen"], telemetry_started
                 )
-                if checking_roll:
+                if checking_roll or checking_grip:
                     desired = {n: positions[n] for n in BODY}
                 elif self.config["mapping_mode"] == "relative":
                     source = self.source_target(packet)
@@ -924,13 +932,13 @@ class WearableRobot:
                     previous_config,
                 )
                 self.checked_packet(self.active_generation, self.active_epoch)
-                if checking_roll:
+                if checking_roll or checking_grip:
                     # Cancel accumulated lead immediately. No following or grip
                     # command is sent while awaiting independent measurements.
                     if not was_checking:
                         arm.hold_enabled()
                     target = desired
-                    flags["wrist_roll"] = "LOAD HOLD"
+                    flags["gripper" if checking_grip else "wrist_roll"] = "LOAD HOLD"
                     claw_target = None
                     if self.claw.enabled:
                         self.claw.previous = positions["gripper"]
@@ -987,6 +995,7 @@ class WearableRobot:
                 wrist_event=self.wrist_event,
                 grip_contact=self.claw.last_contact,
                 grip_relief=self.claw.relief is not None,
+                grip_check=self.claw.impact is not None,
                 torque=torque,
                 targets=targets,
                 loop_hz=loop_hz,

@@ -7,6 +7,8 @@ from robot_control.grasp import GraspHold
 
 
 class JoystickClaw:
+    IMPACT_CHECK_S = 0.050
+
     def __init__(
         self, axis="y", reverse=False, calibration=None, speed=0.2, max_lead=0.02
     ):
@@ -31,7 +33,7 @@ class JoystickClaw:
         self.load_stops_enabled = True
         self.enabled = False
         self.grasp = GraspHold()
-        self.relief = None
+        self.relief = self.impact = None
         self.last_contact = None
         self.status = "Claw OFF. Center the joystick before enabling."
         self.waiting = self.needs_center = False
@@ -58,7 +60,9 @@ class JoystickClaw:
         self.waiting = True
         self.needs_center = False
         self.direction = 0
-        self.relief = self.last_contact = None
+        self.relief = self.impact = self.last_contact = None
+        self.last_impact = -math.inf
+        self.resistance = False
         self.grasp.reset()
         self.enabled = True
         endpoints = "0=closed / 4095=open" if self.reverse else "0=open / 4095=closed"
@@ -67,11 +71,13 @@ class JoystickClaw:
     def pause(self, reason="paused"):
         self.enabled = False
         self.waiting = self.needs_center = False
-        self.relief = None
+        self.relief = self.impact = None
         self.grasp.reset()
         self.status = f"Claw PAUSED: {reason}; enable claw position control to resume"
 
-    def step(self, sample, measured, load, dt, now, *, aligning=False):
+    def step(
+        self, sample, measured, load, dt, now, *, aligning=False, sample_time=None
+    ):
         """None leaves the latched servo goal alone, including during alignment."""
         if not self.enabled:
             raise ValueError("claw control is not enabled")
@@ -109,7 +115,16 @@ class JoystickClaw:
                 return None
             self.waiting = False
             self.previous = measured
-        return self.position_target(desired, measured, load, dt, now)
+        # Sensor freshness uses the producer's clock. Use the serial loop's
+        # high-resolution clock for contact and impact durations on Windows.
+        return self.position_target(
+            desired,
+            measured,
+            load,
+            dt,
+            now if sample_time is None else sample_time,
+            sample["seen"],
+        )
 
     def load_fault(self, measured, load, state):
         opening = 100 * (measured - self.low) / (self.high - self.low)
@@ -118,18 +133,20 @@ class JoystickClaw:
             f"during {state} at {opening:.0f}% open"
         )
 
-    def check_contact(self, desired, measured, load, now):
+    def check_contact(self, desired, measured, load, now, seen):
         """Cancel closing lead on contact, without treating a spike as a grasp."""
-        high = self.load_stops_enabled and abs(load) >= self.load_limit
+        effort = abs(load)
+        high = self.load_stops_enabled and effort >= self.load_limit
         if high:
             # Only a previously commanded close can get contact relief. A
             # fresh joystick deflection cannot excuse an unrelated overload.
             closing = self.direction == -1 and (
                 self.previous < measured - 1
                 or self.relief is not None
+                or self.grasp.since is not None
                 or self.grasp.contacted
             )
-            if not closing or abs(load) > 1.25 * self.load_limit:
+            if not closing or effort >= 2 * self.load_limit:
                 self.load_fault(
                     measured,
                     load,
@@ -139,29 +156,50 @@ class JoystickClaw:
                     if self.direction == 1
                     else "holding",
                 )
-            if self.relief is None:
-                self.relief = (now, measured)
+            if self.relief is None or effort > self.last_contact["load"]:
                 self.last_contact = {
-                    "load": abs(load),
+                    "load": effort,
                     "opening": round(
                         100 * (measured - self.low) / (self.high - self.low)
                     ),
                 }
-            if not 0 <= now - self.relief[0] < self.grasp.CONFIRM_S:
+            if self.relief is None:
+                self.relief = now
+            if not 0 <= now - self.relief < self.grasp.CONFIRM_S:
                 self.load_fault(measured, load, "sustained closing contact")
+            if effort > 1.25 * self.load_limit and self.impact is None:
+                if self.grasp.contacted:
+                    self.load_fault(measured, load, "established grip")
+                if now - self.last_impact < self.grasp.CONFIRM_S:
+                    self.load_fault(measured, load, "repeated closing impact")
+                # Stop all following while checking a closing impact. Further
+                # high samples must never restart either deadline.
+                self.impact = (now, seen)
+                self.last_impact = now
             self.previous = measured
-        elif self.relief is not None:
-            started, anchor = self.relief
-            if (
+        if self.impact is not None:
+            started, input_seen = self.impact
+            if not 0 <= now - started < self.IMPACT_CHECK_S:
+                if high:
+                    self.load_fault(measured, load, "sustained closing impact")
+                raise ValueError(
+                    f"gripper impact check timed out at {effort:g} raw counts"
+                )
+            if effort < 0.8 * self.load_limit and now > started and seen > input_seen:
+                self.impact = None
+        if (
+            not high
+            and self.relief is not None
+            and (
                 desired >= measured
                 or self.grasp.contacted
-                or abs(measured - anchor) > self.grasp.STILL_TICKS
-                or now - started >= self.grasp.CONFIRM_S
-            ):
-                self.relief = None
+                or now - self.relief >= self.grasp.CONFIRM_S
+            )
+        ):
+            self.relief = None
         return high
 
-    def position_target(self, desired, measured, load, dt, now):
+    def position_target(self, desired, measured, load, dt, now, seen):
         if (
             not all(math.isfinite(v) for v in (desired, measured, load, dt, now))
             or dt < 0
@@ -170,7 +208,10 @@ class JoystickClaw:
         if not self.low <= measured <= self.high:
             raise ValueError("Gripper outside calibrated range")
         desired = max(self.low, min(self.high, desired))
-        high = self.check_contact(desired, measured, load, now)
+        high = self.check_contact(desired, measured, load, now, seen)
+        if self.impact is not None:
+            self.previous = measured
+            return measured
         travel = self.high - self.low
         # Start a reversal from the measured aperture without unwinding the
         # previous lead first. Use PAUL's full configured speed immediately.
@@ -186,10 +227,15 @@ class JoystickClaw:
         target = self.previous + max(-step, min(step, desired - self.previous))
         lead = travel * self.max_lead
         target = min(measured + lead, max(measured - lead, target))
-        if self.relief is not None:
-            # Anchor the bias to first contact so a stationary object cannot
-            # accumulate another 20% of closing travel during confirmation.
-            target = max(target, self.relief[1] - self.grasp.STILL_TICKS)
+        self.resistance = direction == -1 and (
+            self.relief is not None
+            or abs(load) >= self.grasp.contact_load
+            or (self.resistance and abs(load) >= self.grasp.hold_load)
+        )
+        if self.resistance:
+            # Shed accumulated lead at the first sign of resistance. Follow
+            # the measured gap if the jaws coast beyond the first contact.
+            target = min(measured, max(target, measured - self.grasp.STILL_TICKS))
         target = self.grasp.update(
             desired,
             target,
@@ -201,6 +247,6 @@ class JoystickClaw:
             now,
         )
         if high:
-            target = max(measured, target)
+            target = measured if direction < 0 else max(measured, target)
         self.previous = min(self.high, max(self.low, target))
         return self.previous

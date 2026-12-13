@@ -119,6 +119,18 @@ def test_contact_spike_does_not_report_a_pickup_or_stop_further_closing():
     assert claw.enabled and claw.relief is None and target < 2309 - 12
 
 
+def test_resistance_reduces_lead_before_limit_without_latching_or_chattering():
+    claw = claw_at(2309)
+    for i, effort in enumerate([32, 190, 150, 179, 120, 40]):
+        now = 1 + i * 0.01
+        target = claw.step(stick(now, 4095), 2309, effort, 0.01, now)
+        if effort >= 120:
+            assert target == 2309 - 12
+        else:
+            assert target < 2309 - 12
+        assert not claw.grasp.holding and claw.relief is None
+
+
 @pytest.mark.parametrize("mode", ["large", "opening", "sustained", "uncommanded"])
 def test_grip_relief_is_only_for_brief_commanded_closure(mode):
     claw = claw_at(2309)
@@ -133,36 +145,42 @@ def test_grip_relief_is_only_for_brief_commanded_closure(mode):
         claw.step(stick(1.15, y), 2309, 800 if mode == "large" else 388, 0.01, 1.15)
 
 
-def test_serial_worker_relieves_388_at_38_percent_without_interrupting_following():
+def gripping():
     robot, arm, bus, timer = fake_bus()
     robot.source_target = lambda packet: dict(
         zip(BODY, map(math.radians, START), strict=True)
     )
     # An object stops further jaw travel while the wearer holds the stick closed.
     arm.move_gripper.side_effect = None
-    position = bus.position["gripper"] = round(
-        BOUNDS[0] + 0.38 * (BOUNDS[1] - BOUNDS[0])
-    )
+    bus.position["gripper"] = round(BOUNDS[0] + 0.38 * (BOUNDS[1] - BOUNDS[0]))
 
-    def tick(y, load):
-        timer.now += 0.01
+    def tick(y, load, *, fresh=True, dt=0.01):
+        timer.now += dt
         bus.load["gripper"] = load
-        robot.submit(
-            {
-                "epoch": 1,
-                "published": timer.now,
-                "seen": timer.now,
-                "valid": True,
-                "joystick": stick(timer.now, y),
-                "reverse": dict.fromkeys(JOINTS, False),
-            }
-        )
-        robot.cycle(arm, 0.01)
+        if fresh:
+            robot.submit(
+                {
+                    "epoch": 1,
+                    "published": timer.now,
+                    "seen": timer.now,
+                    "valid": True,
+                    "joystick": stick(timer.now, y),
+                    "reverse": dict.fromkeys(JOINTS, False),
+                }
+            )
+        robot.cycle(arm, dt)
 
     robot.request("enable_arm", "grip")
     for _ in range(60):
         tick(CAL.center_y, 24)
     tick(4095, 24)
+    assert robot.enabled and not robot.aligning
+    return robot, arm, bus, tick
+
+
+def test_serial_worker_relieves_388_at_38_percent_without_interrupting_following():
+    robot, arm, bus, tick = gripping()
+    position = bus.position["gripper"]
     tick(4095, -388)
     arm.move_gripper.assert_called_with(position)
     assert robot.snapshot()["grip_relief"]
@@ -176,6 +194,91 @@ def test_serial_worker_relieves_388_at_38_percent_without_interrupting_following
     assert state["controls"]["gripper_max_load"] == 350
     arm.hold_enabled.assert_not_called()
     arm.release_for_teaching.assert_not_called()
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_bottle_impact_at_34_percent_cancels_lead_and_checks_fresh_input(sign):
+    robot, arm, bus, tick = gripping()
+    tick(4095, sign * 180)
+    arm.move_gripper.assert_called_with(bus.position["gripper"] - 12)
+    # The jaw continues to coast beyond its reduced target. Do not pull it
+    # back to an earlier gap or interpret a moving jaw as a successful grasp.
+    for opening, load in [(36, 376), (34, 464)]:
+        pos = bus.position["gripper"] = round(
+            BOUNDS[0] + opening * (BOUNDS[1] - BOUNDS[0]) / 100
+        )
+        tick(4095, sign * load)
+        if opening == 36:
+            arm.move_gripper.assert_called_with(pos)
+            writes = len(bus.writes), arm.move_gripper.call_count
+    state = robot.snapshot()
+    assert state["grip_contact"] == {"load": 464, "opening": 34}
+    assert state["grip_check"] and state["flags"]["gripper"] == "LOAD HOLD"
+    assert not state["grasp"]["holding"]
+    tick(4095, sign * 380, fresh=False)
+    tick(4095, sign * 240, fresh=False)
+    assert writes == (len(bus.writes), arm.move_gripper.call_count)
+    tick(4095, sign * 220)
+    assert not robot.snapshot()["grip_check"]
+    assert (len(bus.writes), arm.move_gripper.call_count) == tuple(
+        n + 1 for n in writes
+    )
+    arm.hold_enabled.assert_called_once()
+    for _ in range(15):
+        tick(4095, sign * 190)
+        assert pos - 12 <= arm.move_gripper.call_args.args[0] <= pos + 4
+    assert robot.snapshot()["grasp"]["holding"] and robot.enabled
+    tick(0, 60)
+    assert arm.move_gripper.call_args.args[0] > pos
+    assert not robot.snapshot()["grasp"]["holding"]
+    arm.release_for_teaching.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "fault", ["sustained", "near", "stale", "late", "other_joint", "pause", "stop"]
+)
+def test_impact_hold_expires_without_retrying_or_reenabling(fault):
+    robot, arm, bus, tick = gripping()
+    writes = len(bus.writes), arm.move_gripper.call_count
+    tick(4095, -464)
+    assert robot.snapshot()["grip_check"]
+    if fault == "other_joint":
+        bus.load["elbow_flex"] = 680
+    if fault in ("pause", "stop"):
+        robot.pause("Operator stop", release=fault == "stop")
+        arm.release_for_teaching.return_value = dict.fromkeys(JOINTS, 0)
+    for _ in range(6):
+        tick(
+            4095,
+            {"sustained": 464, "near": 320}.get(fault, 40),
+            fresh=fault != "stale",
+            dt=0.06 if fault == "late" else 0.01,
+        )
+    tick(4095, 24)
+    assert not robot.enabled and not robot.claw.enabled
+    assert not robot.snapshot()["grip_check"]
+    assert writes == (len(bus.writes), arm.move_gripper.call_count)
+    if fault == "sustained":
+        assert "sustained closing impact" in robot.snapshot()["message"]
+    arm.latch_and_enable.assert_called_once()
+    assert arm.release_for_teaching.call_count == int(fault == "stop")
+
+
+@pytest.mark.parametrize("established", [True, False])
+def test_second_impact_or_overload_during_established_grasp_requires_manual_enable(
+    established,
+):
+    robot, arm, bus, tick = gripping()
+    tick(4095, 464)
+    for _ in range(15 if established else 1):
+        tick(4095, 200)
+    assert robot.enabled and robot.claw.grasp.holding == established
+    writes = len(bus.writes), arm.move_gripper.call_count
+    tick(4095, 464)
+    tick(4095, 30)
+    assert not robot.enabled and not robot.claw.enabled
+    assert writes == (len(bus.writes), arm.move_gripper.call_count)
+    assert "high gripper load" in robot.snapshot()["message"]
 
 
 @pytest.mark.parametrize("fault", [True, False])

@@ -126,6 +126,7 @@ def app_for(simulate=False):
                     "wrist_event",
                     "grip_contact",
                     "grip_relief",
+                    "grip_check",
                     "grasp",
                     "tuning",
                     "controls",
