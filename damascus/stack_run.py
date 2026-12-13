@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 from .feedback import jaw_surface, unproject, without_jaws
 from .library_api import PRIVATE, console
 from .pad_detector import project
-from .pad_scan import sensor_check, stationary
+from .pad_scan import LateFrame, sensor_check, stationary
 from .policy import tool
 from .session import IDLE
 from .stack_cad import contour_fit, fit_ring, surfaces
@@ -441,6 +441,7 @@ class StackTransfer(Transfer):
 
     def reset_check(self):
         super().reset_check()
+        self.late_since = None
         self.querying = False
         self.decision = None
         self.hidden_since = None
@@ -639,6 +640,33 @@ class StackTransfer(Transfer):
     def tick(self, session):
         try:
             result = self.drive(session)
+        except LateFrame as exc:
+            # The serial worker is already holding at this exact index.
+            # A late processed frame must never start, advance or steer motion.
+            rig = session.rig
+            state = rig.state
+            reply = state.get("enable_request") or {}
+            if (
+                self.started is None
+                or state.get("scan_index") != self.index
+                or not state.get("scan_settled")
+                or reply.get("id") != self.ticket
+                or not reply.get("ok")
+                or not stationary(rig)
+            ):
+                raise
+            label = self.route.goals[self.index][0]
+            self.check_clearance(rig.pose, label)
+            if self.late_since is None:
+                self.late_since = session.now
+            if session.now - self.late_since >= OCCLUSION_S:
+                raise ValueError(f"{label} · Camera did not recover. Holding.") from exc
+            self.readings.clear()
+            self.frame_seen = rig.frame.stamp
+            self.diagnostic["lateFrame"] = str(exc)
+            session.message = f"{label} · Waiting for fresh depth at rest"
+            rig.robot.refresh_scan(self.ticket, self.index)
+            return
         except (TargetHidden, Settling) as exc:
             # The two-second countdown can finish in the middle of a blink.
             # drive() checks owner/watchdog and live camera on every retry.
@@ -653,6 +681,7 @@ class StackTransfer(Transfer):
                 ) from exc
             session.message = "Waiting for a clear start view · Pause or Esc to cancel"
             return
+        self.late_since = None
         if self.started is not None and self.since is None:
             self.hidden_since = None
         if result is None:

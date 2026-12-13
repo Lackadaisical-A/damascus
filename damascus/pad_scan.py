@@ -42,6 +42,10 @@ def idle_scan(rig):
     }
 
 
+class LateFrame(ValueError):
+    """An otherwise aligned camera view is too old to use."""
+
+
 def sensor_check(rig):
     if not rig.online:
         raise ValueError("Connect the SO-101 and wait for live measurements.")
@@ -54,10 +58,14 @@ def sensor_check(rig):
         frame is None
         or not frame.calibrated
         or not frame.projection
-        or time.perf_counter() - frame.stamp > 0.25
         or frame.color.shape != (720, 1280, 3)
     ):
         raise ValueError("Need fresh 1280 × 720 RGB, depth and table alignment.")
+    age = time.perf_counter() - frame.stamp
+    if age > 0.25:
+        raise LateFrame(
+            f"Need fresh camera data. Last aligned frame is {age * 1000:.0f} ms old."
+        )
     if frame.rms is None or frame.rms > 5:
         raise ValueError("Unstable table depth. Verify marker size and placement.")
     return frame

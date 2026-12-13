@@ -610,3 +610,39 @@ def test_display_memory_expires_and_never_becomes_motor_evidence():
     display.update({"ambiguousRing": True}, 3.1)
     display.update(view, 3.2)
     assert view == {}
+
+
+@pytest.mark.parametrize("case", ["recovery", "moving", "timeout", "heartbeat"])
+def test_late_frame_only_waits_at_confirmed_stationary_waypoint(checked, case):
+    s, t, owner, held, _ = checked
+    confirm(s, t, owner)
+    held(2.0)
+    rig = s.rig
+    rig.state.update(
+        enable_request={"id": t.ticket, "ok": True}, scan_index=0, scan_settled=True
+    )
+    held(2.10)
+    held(2.15)
+    assert len(t.readings) == 1
+    rig.frame.stamp -= 0.32
+    if case == "moving":
+        rig.state["scan_settled"] = False
+        with pytest.raises(ValueError, match="fresh camera"):
+            held(2.2, new=False)
+        return
+    held(2.2, new=False)
+    assert t.index == 0 and not t.readings
+    rig.robot.refresh_scan.assert_called_with(t.ticket, 0)
+    if case == "timeout":
+        with pytest.raises(ValueError, match="did not recover"):
+            held(3.25, new=False)
+    elif case == "heartbeat":
+        s.now += 0.3
+        with pytest.raises(ValueError, match="heartbeat"):
+            t.tick(s)
+    else:
+        held(2.35)
+        held(2.43)
+        assert t.index == 0
+        held(2.52)
+        assert t.index == 1
