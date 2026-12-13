@@ -202,7 +202,7 @@ export type Snapshot = {
   transferFeedback?: {
     attempt: number
     queries: number
-    lift: 'lifted' | 'miss' | null
+    lift: 'lifted' | 'miss' | 'unconfirmed' | null
     jawLoad?: number | null
   } | null
   scan?: {

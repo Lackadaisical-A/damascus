@@ -1,4 +1,4 @@
-"""Supervised PAUL Stack run with at most one measured retry."""
+"""Supervised PAUL Stack using gripper telemetry during the carry."""
 
 import asyncio
 import time
@@ -68,6 +68,34 @@ REACQUIRE_S = 0.5  # 350 ms steady view at start, or three fresh images at rest.
 CARRY = ("Clear post", "Over peg", "Above tip", "Thread")
 PICKUP_DEADBAND = 0.001
 MAX_SCATTER = 0.0015
+
+
+class RingContact:
+    """Estimate sustained contact from independent SO-101 encoder samples."""
+
+    def __init__(self):
+        self.samples = []
+
+    def update(self, state):
+        goal = state.get("scan_jaw_goal")
+        if goal is None:
+            self.samples.clear()
+            return None
+        stamp = state["sample_time"]
+        position = state["positions"]["gripper"]
+        load = state["loads"]["gripper"]
+        if self.samples and not 0 <= stamp - self.samples[-1][0] < 0.10:
+            self.samples.clear()
+        if not self.samples or stamp > self.samples[-1][0]:
+            self.samples.append((stamp, load, position - goal))
+        self.samples = [row for row in self.samples if stamp - row[0] <= 0.30]
+        if len(self.samples) < 5 or stamp - self.samples[0][0] < 0.16:
+            return False
+        # On this gripper an empty lift held 28 counts and four ticks.
+        # The visibly successful lift held 36 counts and six ticks.
+        # Require a closing effort AND resistance to the commanded position.
+        votes = sum(effort >= 32 and gap >= 5 for _, effort, gap in self.samples)
+        return votes * 4 >= len(self.samples) * 3
 
 
 def surface_height(view):
@@ -255,8 +283,8 @@ def on_stand(frame, pose, layout):
     return bool(np.count_nonzero(np.bincount(sectors) >= 3) >= 6)
 
 
-def verify_waypoint(label, frame, pose, layout, *, lifted=False):
-    """Require independent camera evidence of lift. Check the live peg all the way."""
+def verify_waypoint(label, frame, pose, layout, *, lifted=False, contact=None):
+    """Check pickup contact and the live stand. A mask cannot veto motor contact."""
     view = frame.stack or {}
     peg = view.get("peg")
     if (
@@ -298,9 +326,9 @@ def verify_waypoint(label, frame, pose, layout, *, lifted=False):
                 "Holding. Check the path again."
             )
     verify_alignment(label, pose, layout, peg)
-    if label in CARRY and not lifted:
+    if label in CARRY and not lifted and contact is None:
         raise ValueError("Lift was never verified. Holding.")
-    if label == "Lift" or label in CARRY:
+    if (label == "Lift" or label in CARRY) and contact is None:
         if (
             "ring" in view
             and min(
@@ -329,6 +357,8 @@ class StackTransfer(Transfer):
         self.reviewed = self.layout
         self.grasp_opening = None
         self.lift_origin = None
+        self.contact = RingContact()
+        self.motor_carry = False
         super().__init__(session, Start(list(session.rig.pose)))
 
     def finish(self, session, reason):
@@ -569,6 +599,9 @@ class StackTransfer(Transfer):
                 )
             self.grasp_opening = float(np.median(openings))
             if label == "Grip":
+                self.contact = RingContact()
+                self.motor_carry = True
+                rig.camera.stack_carry = self.layout
                 self.lift_origin = tuple(center_of_grip(rig.pose, self.layout)[:2])
                 self.diagnostic["liftOrigin"] = self.lift_origin
                 where = contact_center(rig.pose, self.layout)
@@ -576,11 +609,16 @@ class StackTransfer(Transfer):
                     float(np.linalg.norm(where - self.layout.pickup)) * 1000, 2
                 )
         if label == "Lift" and not miss:
-            self.lift = "lifted"
+            self.lift = (
+                "lifted"
+                if not self.motor_carry or self.diagnostic.get("motorContact")
+                else "unconfirmed"
+            )
             rig.camera.stack_carry = self.layout
-        elif label == "Thread":
-            # Restore vision before the first release command.
+        elif label == "Release":
+            # Search for the seated ring after opening, never during transport.
             rig.camera.stack_carry = None
+            self.motor_carry = False
         elif label == "Withdraw":
             placed = all(reading.seated for reading in self.readings)
             self.diagnostic["placementVerified"] = placed
@@ -751,9 +789,7 @@ class StackTransfer(Transfer):
         action = " · Correcting position" if correcting else ""
         retry_hover = label == "Clear post" and self.lift == "miss"
         display = "Rechecking miss" if retry_hover else label
-        session.message = (
-            f"Try {self.tries}/2 · {display}{action} · Pause or Esc to hold"
-        )
+        session.message = f"{display}{action} · Pause or Esc to hold"
         target = self.decode(self.route.goals[index][1])
         offset = (tool(rig.pose)[:3, 3] - tool(target)[:3, 3]) * 1000
         self.diagnostic = {
@@ -775,7 +811,16 @@ class StackTransfer(Transfer):
                 np.subtract(self.layout.ring, self.reviewed.ring) * 1000, 2
             ).tolist(),
         }
+        contact = None
         if index == self.index and (label == "Lift" or label in CARRY):
+            if self.motor_carry:
+                contact = bool(self.contact.update(state))
+                self.diagnostic["motorContact"] = contact
+                self.diagnostic["contactSamples"] = len(self.contact.samples)
+                if self.contact.samples:
+                    self.diagnostic["jawResistanceTicks"] = self.contact.samples[-1][2]
+                if label in CARRY:
+                    self.lift = "lifted" if contact else "unconfirmed"
             closing_empty = (
                 label == "Lift"
                 and self.grasp_opening is not None
@@ -789,7 +834,7 @@ class StackTransfer(Transfer):
                     "Gripper opening changed after pickup. Check for a slip. Holding."
                 )
             self.diagnostic["gripOpening"] = self.grasp_opening
-        if label in CARRY and self.lift == "lifted":
+        if label in CARRY and self.motor_carry:
             self.diagnostic["estimatedRing"] = center_of_grip(
                 rig.pose, self.layout
             ).tolist()
@@ -854,7 +899,7 @@ class StackTransfer(Transfer):
                             f"Tip {gap * 1000:.1f} mm off target after correction. Holding."
                         )
                     ring = None
-                    if label == "Lift" or retry_hover:
+                    if not self.motor_carry and (label == "Lift" or retry_hover):
                         ring = self.missed_ring(
                             frame, pose, state["loads"]["gripper"], high=retry_hover
                         )
@@ -869,6 +914,7 @@ class StackTransfer(Transfer):
                             pose,
                             self.layout,
                             lifted=self.lift == "lifted",
+                            contact=contact,
                         )
                     if label in HOVER:
                         ring = tuple(frame.stack["ring"])
@@ -888,6 +934,7 @@ class StackTransfer(Transfer):
                     if (
                         label in CARRY
                         and not retry_hover
+                        and contact is None
                         and clear_through_grip(frame, pose, self.layout)
                     ):
                         self.empty_views += 1

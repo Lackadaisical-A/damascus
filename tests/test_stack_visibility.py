@@ -256,6 +256,53 @@ def test_late_blink_preserves_waypoint_but_discards_the_old_proof(checked, hidde
     rig.robot.refresh_scan.assert_called_with(t.ticket, 1)
 
 
+@pytest.mark.parametrize(
+    "load,position,expected", [(36, 1713, "lifted"), (28, 1711, "unconfirmed")]
+)
+def test_grip_to_peg_uses_telemetry_and_never_recaptures(
+    checked, monkeypatch, load, position, expected
+):
+    s, t, owner, held, fresh = checked
+    rig = s.rig
+    t.route, _ = plan_stack(t.layout, rig.pose, t.encoder, t.grip_bounds)
+    fresh()
+    confirm(s, t, owner)
+    held(2)
+    rig.state.update(enable_request={"id": t.ticket, "ok": True}, scan_settled=True)
+
+    def reject(*args, **kwargs):
+        pytest.fail("Tried to segment a held ring or recapture a missed one")
+
+    monkeypatch.setattr("damascus.stack_run.carried", reject)
+    monkeypatch.setattr("damascus.stack_run.clear_through_grip", reject)
+    monkeypatch.setattr(t, "missed_ring", reject)
+    t.index = 5
+    for index in range(5, 12):
+        label, raw = t.route.goals[index]
+        assert t.index == index
+        rig.pose = t.decode(raw)
+        if index < 11:
+            rig.pose[5] = 100 * (position - 1704) / 1527
+        rig.state.update(
+            scan_index=index, scan_jaw_goal=1707, positions={"gripper": position}
+        )
+        rig.state["loads"]["gripper"] = load
+        for i in range(9):
+            stamp = 2.1 + (index - 5) * 0.45 + i * 0.05
+            rig.state["scan_settled"] = i >= 5
+            rig.state["sample_time"] = stamp
+            held(stamp)
+            if t.index != index:
+                break
+        assert t.index == index + 1, label
+        if label == "Grip":
+            assert rig.camera.stack_carry is t.layout
+            rig.frame.stack = {"peg": t.layout.peg, "carryMode": True}
+        if label in CARRY:
+            assert t.lift == expected
+    assert rig.camera.stack_carry is None and t.tries == 1
+
+
 def test_carry_recovers_from_occlusion_only_on_new_jaw_evidence(checked, monkeypatch):
     s, t, owner, held, _ = checked
     raw = t.route.origin
@@ -637,9 +684,19 @@ def test_display_memory_expires_and_never_becomes_motor_evidence():
     assert view == {}
 
 
-@pytest.mark.parametrize("change", [
-    "fresh", "aligning", "stream stopped", "expired", "old", "moved", "new picks", "bad depth"
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "fresh",
+        "aligning",
+        "stream stopped",
+        "expired",
+        "old",
+        "moved",
+        "new picks",
+        "bad depth",
+    ],
+)
 def test_motion_uses_fresh_geometry_while_segmentation_is_late(checked, change):
     from damascus.camera import Registration
 
@@ -656,16 +713,20 @@ def test_motion_uses_fresh_geometry_while_segmentation_is_late(checked, change):
         t.generation,
         (False, True) if change == "new picks" else t.picks,
         {**t.projection, "eye": np.add(t.projection["eye"], 0.02)}
-        if change == "moved" else t.projection,
+        if change == "moved"
+        else t.projection,
         6 if change == "bad depth" else 1,
     )
     if change in ("aligning", "stream stopped", "expired"):
         from dataclasses import replace
 
         rig.frame.stamp = time.perf_counter() - (0.52 if change == "expired" else 0.257)
-        rig.camera.registration = replace(rig.camera.registration, stamp=rig.frame.stamp)
+        rig.camera.registration = replace(
+            rig.camera.registration, stamp=rig.frame.stamp
+        )
         rig.camera.incoming = SimpleNamespace(
-            arrived=time.perf_counter() - (0.14 if change == "stream stopped" else 0.025)
+            arrived=time.perf_counter()
+            - (0.14 if change == "stream stopped" else 0.025)
         )
     if change in ("fresh", "aligning"):
         held(2.1, new=False)

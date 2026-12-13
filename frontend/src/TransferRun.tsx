@@ -79,13 +79,13 @@ export default function TransferRun({
       )}
       {stack && status && (
         <strong role="status">
-          Attempt {status.attempt} of 2 · {status.lift === 'miss'
-            ? 'Ring on table, checking retry'
-            : status.lift === 'lifted'
-              ? 'Lift verified, tracking the peg'
+          {status.lift === 'lifted'
+            ? 'Grip load detected · Tracking peg'
+            : status.lift === 'unconfirmed'
+              ? 'Grip unconfirmed · Tracking peg'
               : 'Checking pickup'}
           {' · '}{status.queries} policy decisions
-          {status.jawLoad != null && ` · Jaw load ${(status.jawLoad / 10).toFixed(1)}%`}
+          {status.jawLoad != null && ` · Jaw load ${status.jawLoad} counts`}
         </strong>
       )}
       <span>
@@ -100,7 +100,7 @@ export default function TransferRun({
           onChange={(e) => confirm(e.target.checked)}
         />
         Empty jaws, rail secured, everyone clear. I’m at the power switch.
-        {stack && ' Run once with a firm rim pinch, joint corrections, up to 3 mm of centering and one checked retry within 20 mm of the original ring.'}
+        {stack && ' Run once. The arm continues to the peg even if grip load is inconclusive.'}
         {feedback && ' Allow live adjustments and one retry while held.'}
       </label>
       <button
