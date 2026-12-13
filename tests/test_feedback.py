@@ -1,9 +1,10 @@
 """Closed-loop bottle checks, using synthetic RGB-D and the fake serial bus."""
 
+import asyncio
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -11,9 +12,11 @@ import pytest
 from damascus.bottle import Bottle, centered_pick, check_contacts, pads
 from damascus.camera import base_projection
 from damascus.feedback import Reading, inspect, without_jaws
+from damascus.library_api import settle_bottle
 from damascus.pad_detector import project
 from damascus.policy import Observation, Policy, tool
 from damascus.scan_tip import geometry
+from damascus.transfer import START_FRAMES, measured_start
 from damascus.transfer_plan import solve, steer
 from tests.test_transfer import fixture, station
 
@@ -32,6 +35,73 @@ def wall(center=AXIS):
         ],
         axis=-1,
     ).reshape(-1, 3)
+
+
+def start_views():
+    # A partly visible, noisy curved wall. Each exposure sees a different arc.
+    rng = np.random.default_rng(31)
+    views = []
+    for i in range(START_FRAMES):
+        arc = wall().reshape(22, 48, 3)[:, i + 3 : i + 37].reshape(-1, 3)
+        part = arc[rng.integers(len(arc), size=1024)] + rng.normal(0, 0.0009, (1024, 3))
+        tray = np.full((1024, 3), i * 0.0001)
+        cloud = np.vstack([part, tray]).astype("f")
+        views.append(Observation([*POSE[:5], 50], cloud, True, i * 0.08))
+    return views
+
+
+def test_start_pools_only_measured_wall_pixels_and_preserves_latest_tray():
+    views = start_views()
+    start = measured_start(views)
+    bottle = Bottle.fit(start.cloud[:1024], FLOOR)
+    np.testing.assert_allclose(bottle.center, AXIS, atol=0.002)
+    assert abs(bottle.radius - 0.017) < 0.002
+    assert start.stamp == views[-1].stamp
+    np.testing.assert_array_equal(start.cloud[1024:], views[-1].cloud[1024:])
+    assert not np.array_equal(start.cloud[:1024], views[-1].cloud[:1024])
+    check_contacts(bottle, POSE, FLOOR)
+
+
+@pytest.mark.parametrize("fault", ["repeat", "old", "estimated", "part", "tray", "arm"])
+def test_never_blend_motion_or_estimates_into_start(fault):
+    views = start_views()
+    if fault == "repeat":
+        views[4] = views[3]
+    elif fault == "old":
+        views[0].stamp -= 2
+    elif fault == "estimated":
+        views[3].estimated = True
+    elif fault == "arm":
+        views[4].pose[1] += 2
+    elif fault == "part":
+        views[4].cloud[:1024, 0] += 0.02
+    else:
+        views[4].cloud[1024:, 1] += 0.02
+    with pytest.raises(ValueError):
+        measured_start(views)
+
+
+def test_physical_start_waits_for_distinct_frames_and_checks_each():
+    views = start_views()
+    s, t = station()
+    try:
+        t.start = views[0]
+        t.check_start = Mock(side_effect=views[1:])
+        request = Mock()
+
+        async def update():
+            s.rig.frame.stamp = views[
+                min(t.check_start.call_count + 1, len(views) - 1)
+            ].stamp
+            return False
+
+        request.is_disconnected = AsyncMock(side_effect=update)
+        asyncio.run(settle_bottle(request, s, t, Event()))
+        assert t.check_start.call_count == START_FRAMES - 1
+        assert t.start.stamp == views[-1].stamp
+        s.rig.robot.begin_transfer.assert_not_called()
+    finally:
+        s.close()
 
 
 def view(pose, where):
@@ -155,12 +225,12 @@ def test_no_early_release_or_wrong_way_chunk():
     bad = start.copy()
     bad[:3, 3] -= goal[:3, 3] - start[:3, 3]
     for chunk in (
-        dict(targets=[goal, goal], grips=[1, 0]),
-        dict(targets=[bad], grips=[0]),
+        {"targets": [goal, goal], "grips": [1, 0]},
+        {"targets": [bad], "grips": [0]},
     ):
         with pytest.raises(ValueError):
             steer(chunk, obs, dest)
-    assert steer(dict(targets=[goal], grips=[0]), obs, dest)[5] == POSE[5]
+    assert steer({"targets": [goal], "grips": [0]}, obs, dest)[5] == POSE[5]
 
 
 def test_worker_only_accepts_a_checked_tail_at_rest():

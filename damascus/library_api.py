@@ -13,7 +13,7 @@ from .grasp_check import live_opening
 from .recovery import completed, forecast
 from .rollout import geometry, teaching
 from .session import IDLE
-from .transfer import Transfer
+from .transfer import START_FRAMES, Transfer
 
 library = APIRouter(prefix="/api/skills")
 PRIVATE = {"Cache-Control": "no-store"}
@@ -83,6 +83,23 @@ async def recover(request: Request, key: str):
         raise HTTPException(
             409, "Could not recover this demo. The original is unchanged."
         ) from None
+
+
+async def settle_bottle(request, session, transfer, cancel):
+    views = [transfer.start]
+    deadline = asyncio.get_running_loop().time() + 1.5
+    while len(views) < START_FRAMES:
+        await asyncio.sleep(0.015)
+        if cancel.is_set() or await request.is_disconnected():
+            raise HTTPException(409, "Prediction canceled.")
+        if session.phase not in IDLE or session.revision != transfer.revision:
+            raise ValueError("Session changed. Recheck the real path.")
+        if asyncio.get_running_loop().time() > deadline:
+            raise ValueError("Need a steady live depth stream. Recheck the view.")
+        frame = session.rig.frame
+        if frame is not None and frame.stamp > views[-1].stamp:
+            views.append(transfer.check_start(session))
+    transfer.set_start(views)
 
 
 @library.post("/{key}/predict")
@@ -157,6 +174,8 @@ async def predict(
         return JSONResponse(result, headers=PRIVATE)
 
     try:
+        if transfer:
+            await settle_bottle(request, s, transfer, cancel)
         job = asyncio.create_task(run_in_threadpool(run))
         while not job.done():
             await asyncio.wait([job], timeout=0.25)

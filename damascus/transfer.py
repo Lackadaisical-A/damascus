@@ -15,17 +15,43 @@ from .bottle import Bottle, check_contacts, pads
 from .feedback import consistent_error, inspect, tip_error
 from .pad_scan import same_view, sensor_check, stationary
 from .policy import BASE, tool
+from .targets import paired_cloud
 from .transfer_plan import centers, clearance, compile_route, decode, revise
 from .workspace import Workspace
 
 LOOK = {"Set opening", "Align", "Lift", "Clear rim", "Carry", "Over tray"}
+START_FRAMES = 9
+
+
+def measured_start(views):
+    """Pool visible wall samples only at a stationary start, before inference."""
+    stamps = np.array([v.stamp for v in views])
+    if (
+        len(views) != START_FRAMES
+        or np.any(np.diff(stamps) <= 0)
+        or stamps[-1] - stamps[0] > 1.5
+        or any(v.estimated or not v.opened for v in views)
+        or np.max(np.ptp([v.pose for v in views], axis=0)) > 0.85
+    ):
+        raise ValueError("Need nine fresh, steady views with open jaws.")
+    positions = np.stack([centers(v.cloud) for v in views])
+    if np.any(
+        np.linalg.norm(positions - np.median(positions, axis=0), axis=2)
+        > [0.005, 0.009]
+    ):
+        raise ValueError("Bottle or tray moved during the depth check.")
+    # Only the narrow arc on the bottle needs temporal coverage. Preserve
+    # the latest synchronized tray pixels for subsequent depth comparisons.
+    last = views[-1]
+    wall = np.concatenate([v.cloud[:1024] for v in views])
+    return replace(last, cloud=paired_cloud([wall, last.cloud[1024:]]))
 
 
 def save_report(events, reason):
     path = BASE / ".runtime/last-transfer.local.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(
-        json.dumps(dict(events=events, outcome=reason), allow_nan=False),
+        json.dumps({"events": events, "outcome": reason}, allow_nan=False),
         encoding="utf-8",
     )
 
@@ -127,6 +153,11 @@ class Transfer:
         check_range(measured, limits)
         if self.route:
             self.route.validate(measured, limits)
+        return current
+
+    def set_start(self, views):
+        self.start = measured_start(views)
+        self.centers = centers(self.start.cloud)
 
     def policy_start(self, meta, samples):
         if (
@@ -174,15 +205,15 @@ class Transfer:
 
     def record(self, session, label, reading=None):
         rig = session.rig
-        event = dict(
-            seconds=round(session.now - self.started, 3),
-            step=label,
-            pose=list(rig.pose),
-            goal=self.decode(self.route.goals[self.index][1]),
-            gripLoad=rig.state["loads"]["gripper"],
-            attempt=self.tries,
-            queries=self.queries,
-        )
+        event = {
+            "seconds": round(session.now - self.started, 3),
+            "step": label,
+            "pose": list(rig.pose),
+            "goal": self.decode(self.route.goals[self.index][1]),
+            "gripLoad": rig.state["loads"]["gripper"],
+            "attempt": self.tries,
+            "queries": self.queries,
+        }
         if reading:
             event.update(
                 seen=reading.kind,
