@@ -22,8 +22,10 @@ class Route:
     goals: tuple
     limits: tuple
 
-    def validate(self, measured, limits):
-        if limits != self.limits or not 1 <= len(self.goals) <= 16:
+    def validate(self, measured, limits, *, continuation=False):
+        if limits != self.limits or not 1 <= len(self.goals) <= (
+            28 if continuation else 16
+        ):
             raise ValueError("Calibration or route changed. Check the path again.")
         check_range(measured, limits)
         check_range(self.origin, limits)
@@ -53,19 +55,42 @@ class TransferDrive(ScanDrive):
         self.ticket = permit.ticket
         self.config = config
         self.limits = dict(zip(JOINTS, limits, strict=True))
-        self.labels = [name for name, _ in route.goals]
-        self.goals = [dict(zip(BODY, raw[:5], strict=True)) for _, raw in route.goals]
-        self.jaws = [raw[5] for _, raw in route.goals]
+        self.install(route)
         self.span_ticks = limits[-1][1] - limits[-1][0]
         self.jaw = measured["gripper"]
         self.grip = self.grip_command = None
         self.begin(measured, now)
+
+    def install(self, route):
+        self.route = route
+        self.labels = [name for name, _ in route.goals]
+        self.goals = [dict(zip(BODY, raw[:5], strict=True)) for _, raw in route.goals]
+        self.jaws = [raw[5] for _, raw in route.goals]
+
+    def revise(self, permit):
+        # Only the serial thread can replace an unexecuted tail, at rest.
+        route = permit.route
+        if route is self.route:
+            return
+        cut = self.index + 1
+        if (
+            not self.settled
+            or permit.ticket != self.ticket
+            or permit.index != cut
+            or route.origin != self.route.origin
+            or len(route.goals) <= cut
+            or route.goals[:cut] != self.route.goals[:cut]
+        ):
+            raise ValueError("Transfer changed before the arm settled.")
+        route.validate(self.route.origin, self.route.limits, continuation=True)
+        self.install(route)
 
     def advance(self, index, now):
         super().advance(index, now)
         self.stroke = self.labels[index] in ("Set opening", "Grip", "Release")
         self.stroke_end = now + 6
         self.at_jaw = None
+        self.waited = 0
 
     def step(self, index, positions, loads, torque, dt, now):
         check_range(tuple(positions[n] for n in JOINTS), tuple(self.limits.values()))
@@ -76,6 +101,14 @@ class TransferDrive(ScanDrive):
         current = positions["gripper"]
         if abs(current - self.jaw) > 0.040 * self.span_ticks:
             raise ValueError("Gripper stopped tracking its measured opening.")
+        # Camera and inference run outside this worker. Allow bounded dwell
+        # only AFTER settling. Tracking, load and the watchdog stay live.
+        if self.settled and self.index == index:
+            self.waited += dt
+            if self.waited > 12:
+                raise ValueError("Transfer feedback timed out.")
+            self.deadline += dt
+            self.stroke_end += dt
         body = super().step(index, positions, loads, torque, dt, now)
         if self.stroke:
             goal = self.jaws[index]

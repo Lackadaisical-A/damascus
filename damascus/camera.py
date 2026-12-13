@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from .fixed_camera import FixedCamera
+from .feedback import without_jaws
 from .live import FrameImages, FrameSignal
 from .plane import Tracker, desk_width_hint, refine_plane
 from .targets import Pick, Targets
@@ -438,9 +439,14 @@ class Camera:
                     last_reach = -10.0
                     visible_since = None
                 sample = self.gripper
-                grip = sample[1:] if sample and abs(last - sample[0]) <= 0.075 else None
+                grip = sample[1:3] if sample and abs(last - sample[0]) <= 0.075 else None
+                object_depth = depth
+                if grip and len(sample) == 4 and transform is not None and workspace.model_offsets:
+                    object_depth = without_jaws(
+                        depth, base_projection(transform,k,bgr.shape[1],bgr.shape[0]),
+                        grip[0], sample[3])
                 mask, cloud, labels = targets.segment(
-                    bgr, depth, k, transform, workspace.z, gripper=grip
+                    bgr, object_depth, k, transform, workspace.z, gripper=grip
                 )
                 if cloud is None or targets.tracking != "visible":
                     reach = None

@@ -183,7 +183,7 @@ class Rig:
                 # Both teaching methods use encoder travel for the binary
                 # policy state. Servo effort does not identify a pickup.
                 opened = pct >= 36
-                self.camera.gripper = (s["sample_time"], tool(self.pose), not opened)
+                self.camera.gripper = (s["sample_time"], tool(self.pose), not opened, pct)
                 self.history.append((s["sample_time"], self.pose, opened))
         else:
             self.camera.gripper = None

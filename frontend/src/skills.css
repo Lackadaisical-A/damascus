@@ -203,6 +203,14 @@
   font-size: 12px;
   line-height: 1.45;
 }
+.liftCheck {
+  display: grid;
+  gap: 3px;
+  border-left: 2px solid #c9a4ff;
+  padding-left: 10px;
+  color: #e4cdff;
+  font-variant-numeric: tabular-nums;
+}
 .realPath input[type=checkbox] {
   width: 16px;
   height: 16px;

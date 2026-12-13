@@ -33,8 +33,15 @@ def forecast(policy, samples, start, floor, cancel, *, build=None):
     for _ in range(3):
         if cancel.is_set():
             raise CancelledError()
+        # A coarse candidate stays private. Only a rebuilt, contact-checked
+        # route can become a physical preview.
         result = policy.infer(
-            samples, start, simulated=False, floor=floor, cancel=cancel
+            samples,
+            start,
+            simulated=False,
+            floor=floor,
+            cancel=cancel,
+            **({"proposal": True} if build else {}),
         )
         attempts.append(result["reason"])
         if completed(result):

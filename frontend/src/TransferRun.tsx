@@ -8,6 +8,8 @@ type Props = {
   station: Snapshot
   online: boolean
   gap?: number
+  feedback: boolean
+  width?: number
   send: (action: string, data?: object) => void
 }
 
@@ -18,11 +20,14 @@ export default function TransferRun({
   online,
   send,
   gap,
+  feedback,
+  width,
 }: Props) {
   const [clear, confirm] = useState(false)
   const [expired, expire] = useState(false)
   const timer = useRef<number | undefined>(undefined)
   const active = s.transferActive
+  const status = active ? s.transferFeedback : null
   const stale = !online || (!active && (expired || s.revision !== revision))
   const ready =
     clear && !stale && s.changeable && s.stableTargets && s.arm && s.registered
@@ -54,6 +59,22 @@ export default function TransferRun({
   }, [stale])
   return (
     <>
+      {feedback && (
+        <div className="liftCheck" role="status">
+          <strong>
+            {status
+              ? 'Attempt ' + status.attempt + ' of 2 · ' + status.queries + ' live queries'
+              : 'Bottle Ø ' + width + ' mm · Live depth checks'}
+          </strong>
+          <span>
+            {status?.lift === 'lifted'
+              ? 'Lift confirmed · Checking the carry'
+              : status?.lift === 'miss'
+                ? 'Bottle still on table · Confirming the miss'
+                : 'One retry after a confirmed miss. An unclear view pauses the run.'}
+          </span>
+        </div>
+      )}
       <span>
         Planned table clearance {gap} mm · Check the whole sweep, including the
         starting move. Release to hold. Stop cuts torque and can drop the arm.
@@ -66,6 +87,7 @@ export default function TransferRun({
           onChange={(e) => confirm(e.target.checked)}
         />
         Empty jaws, rail secured, everyone clear. I’m at the power switch.
+        {feedback && ' Allow live adjustments and one retry while held.'}
       </label>
       <button
         className="holdRun"

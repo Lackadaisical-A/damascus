@@ -182,7 +182,26 @@ class Policy:
             raise ValueError(result["error"])
         return result
 
-    def infer(self, samples, current, *, simulated, floor, cancel=None, progress=None):
+    def horizon(self, samples, current, cancel):
+        """One real observation, one action chunk. Never roll the scene forward."""
+        if current.estimated or cancel.is_set():
+            raise ValueError("Need current measured geometry.")
+        return self.infer(
+            samples, current, simulated=False, floor=None, cancel=cancel, single=True
+        )
+
+    def infer(
+        self,
+        samples,
+        current,
+        *,
+        simulated,
+        floor,
+        cancel=None,
+        progress=None,
+        single=False,
+        proposal=False,
+    ):
         from .conditioning import waypoints
         from .rollout import rollout
 
@@ -202,6 +221,10 @@ class Policy:
                 return result
 
             try:
+                if single:
+                    if cancel.is_set():
+                        raise ValueError("Live query canceled.")
+                    return self._query(fields)
                 result = rollout(
                     samples,
                     current,
@@ -210,6 +233,7 @@ class Policy:
                     floor=floor,
                     cancel=cancel,
                     progress=progress,
+                    proposal=proposal,
                 )
                 if indices:
                     result["waypoints"] = indices

@@ -526,13 +526,18 @@ function SkillView({
       <p role="status">
         {error ||
           (track?.transferId
-            ? 'Physical preview · Live scene with taught grasp and lift'
+            ? track.feedback
+              ? 'Physical preview · Centered bottle grasp with live checks'
+              : 'Physical preview · Single pass'
             : !skill.hasDemo
               ? 'This entry has a saved prediction only. Teach the task again to create a reusable skill.'
               : !skill.compatible
                 ? 'Saved with a different model version. Playback is available.'
                 : tab === 'policy' && track
-                  ? (live ? 'Live start · ' : 'Simulated · ') + outcome(track)
+                  ? (live ? 'Live start · ' : 'Simulated · ') + outcome(track) +
+                    (skill.source !== 'simulation' && !track.bottleFit && track.picked
+                      ? ' · Estimated grasp, pad contact unverified'
+                      : '')
                   : s
                     ? skill.recovery
                       ? 'Select Predict to test the recovered pick on the digital twin.'
@@ -542,7 +547,7 @@ function SkillView({
           <>
             {' '}
             · {track.attempts.length}{' '}
-            {track.attempts.length === 1 ? 'attempt' : 'attempts'}
+            {track.attempts.length === 1 ? 'forecast' : 'forecasts'}
             {track.retained && ' · Previous successful preview kept on disk'}
           </>
         )}
@@ -583,6 +588,8 @@ function SkillView({
                 online={online}
                 send={send}
                 gap={track.clearanceMm}
+                width={track.graspWidthMm}
+                feedback={!!track.feedback}
               />
             ) : (
               <span>
@@ -596,7 +603,7 @@ function SkillView({
                         ? 'Show the table marker.'
                         : !s.manualTargets || !s.stableTargets
                           ? 'Outline the bottle and tray and keep them visible.'
-                          : 'Fresh prediction, taught grip and rim clearance. Checking leaves the motors unchanged.'}
+                          : 'Fit the bottle between both pads and preview the route. Checking leaves the motors unchanged.'}
               </span>
             )}
           </div>

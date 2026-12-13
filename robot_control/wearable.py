@@ -534,7 +534,7 @@ class WearableRobot:
         arm.move_gripper(goal)
         return goal
 
-    def refresh_scan(self, ticket, index):
+    def refresh_scan(self, ticket, index, *, continuation=None):
         with self.lock:
             # A hold can cancel the permit between two published snapshots.
             # Surface the motor fault instead of misreporting a lost heartbeat.
@@ -542,6 +542,11 @@ class WearableRobot:
                 raise ValueError(self.scan_failure[1])
             now = self.clock()
             permit = require_permit(self.scan_permit, ticket, self.generation, now)
+            if continuation is not None:
+                if (not isinstance(continuation, Route) or permit.route is None
+                        or index != permit.index + 1):
+                    raise ValueError("Stale physical transfer update.")
+                permit = replace(permit, route=continuation)
             self.scan_permit = replace(permit, seen=now, index=index)
 
     def scan_guard(self, ticket, started):
@@ -1019,6 +1024,8 @@ class WearableRobot:
                 claw_target = None
             if self.scan is not None and not new_arm:
                 permit = self.scan_guard(self.scan.ticket, telemetry_started)
+                if isinstance(self.scan, TransferDrive):
+                    self.scan.revise(permit)
                 targets = self.scan.step(
                     permit.index, positions, loads, torque, dt, self.clock()
                 )

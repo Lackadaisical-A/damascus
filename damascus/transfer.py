@@ -1,258 +1,33 @@
-"""Turn a fresh policy pick into a supervised, calibrated SO-101 route.
+"""Supervised real-time SO-101 transfers. Serial commands stay on the worker."""
 
-The twin only checks whether points are between the fingers. A physical pick
-also needs a taught grasp depth, space for the carried object over the rim and
-a path that fits this arm's actual encoder travel. Never execute preview JSON.
-"""
-
-import math
+import json
 import time
 import uuid
 from dataclasses import replace
-from functools import lru_cache
+from threading import Event
 
 import numpy as np
-from scipy.optimize import least_squares
-from scipy.spatial import ConvexHull
-from scipy.spatial.transform import Rotation
 
 from robot_control.joints import JOINTS
-from robot_control.transfer import Route, check_range
+from robot_control.transfer import check_range
 
-from .conditioning import cycle
-from .grasp_check import audit_demo, pad_points
+from .bottle import Bottle, check_contacts, pads
+from .feedback import consistent_error, inspect, tip_error
 from .pad_scan import same_view, sensor_check, stationary
-from .policy import BODY, BOUNDS, KIN, tool
-from .recovery import completed
-from .rollout import Tabletop, geometry
-from .scan_tip import geometry as jaw_mesh
+from .policy import BASE, tool
+from .transfer_plan import centers, clearance, compile_route, decode, revise
 from .workspace import Workspace
 
-
-def centers(cloud):
-    return np.median(cloud.reshape(2, -1, 3), axis=1)
+LOOK = {"Set opening", "Align", "Lift", "Clear rim", "Carry", "Over tray"}
 
 
-@lru_cache(maxsize=24)
-def hull(opening):
-    points, _ = jaw_mesh(opening)
-    return points[ConvexHull(points).vertices]
-
-
-def clearance(pose, floor):
-    """Check the swept jaw, wrist and elbow in the fitted base frame."""
-    tcp = tool(pose)
-    jaw = hull(round(pose[5])) @ tcp[:3, :3].T + tcp[:3, 3]
-    joints = KIN.frames(dict(zip(BODY, np.deg2rad(pose[:5]), strict=True)))
-    wrist = joints["wrist_flex"][0]
-    elbow = joints["elbow_flex"][0]
-    if (
-        (jaw[:, 0].min() < 0.130 and jaw[:, 2].min() < 0.075)
-        or (wrist[0] < 0.130 and wrist[2] < 0.095)
-        or elbow[2] < 0.050
-    ):
-        raise ValueError("Path too near the base or rail. Check the raised start.")
-    return min(jaw[:, 2].min(), wrist[2] - 0.045, elbow[2] - 0.045) - floor
-
-
-def solve(xyz, rotation, seed):
-    """Solve in the fitted model. The encoder conversion is checked separately."""
-
-    def residual(q):
-        t = tool(q)
-        rv = Rotation.from_matrix(rotation.T @ t[:3, :3]).as_rotvec()
-        return np.r_[t[:3, 3] - xyz, 0.030 * rv, 0.00001 * (q - seed)]
-
-    bounds = np.rad2deg(BOUNDS) + np.array([[2], [-2]])
-    fit = least_squares(residual, np.clip(seed, *bounds), bounds=bounds, max_nfev=65)
-    if (
-        not fit.success
-        or np.linalg.norm(fit.fun[:3]) > 0.003
-        or np.linalg.norm(fit.fun[3:6]) / 0.030 > math.radians(11)
-    ):
-        raise ValueError(
-            "Angled pickup or carry is out of reach. Check object placement."
-        )
-    return fit.x
-
-
-def shape(prediction, samples, start, floor):
-    """Anchor the predicted transfer to the demonstrated part and live tray.
-
-    Preserve the model's lateral path between corrected endpoints. Replace
-    the twin's approximate close height and lateral slide with an approach,
-    an isolated jaw stroke and a vertical lift before crossing the rim.
-    """
-    if not completed(prediction) or not start.opened or start.estimated:
-        raise ValueError("Need a successful live transfer starting with open jaws.")
-    if prediction["start"] != start.pose or audit_demo(samples)["problem"]:
-        raise ValueError("Check the taught pickup and the live starting pose.")
-    _, close, release = cycle(samples)
-    demo = samples[0].cloud
-    part, tray = np.split(start.cloud, 2)
-    shift = centers(start.cloud) - centers(demo)
-    if np.linalg.norm(shift, axis=1).max() > 0.070 or abs(shift[:, 2]).max() > 0.012:
-        raise ValueError(
-            "Use the same upright object and tray near their taught positions."
-        )
-
-    def spans(pts):
-        return np.ptp(np.percentile(pts, [3, 97], axis=0), axis=0)
-
-    for live, taught in zip((part, tray), np.split(demo, 2), strict=True):
-        if np.any(abs(spans(live) - spans(taught)) > 0.012 + 0.25 * spans(taught)):
-            raise ValueError("Object or tray size changed. Check both outlines.")
-    frames = prediction["frames"]
-    grab = next(i for i, f in enumerate(frames) if f["holding"])
-    if (
-        grab < 2
-        or len(frames) - grab < 4
-        or not frames[-1]["opened"]
-        or any(
-            f["opened"] != (i < grab or i == len(frames) - 1)
-            for i, f in enumerate(frames)
-        )
-    ):
-        raise ValueError("Need one clear predicted approach, grasp and release.")
-    path = np.array([tool(f["pose"])[:3, 3] for f in frames])
-    grip = tool(samples[close].pose)
-    place = tool(samples[release].pose)
-    pick = grip[:3, 3] + np.r_[shift[0, :2], 0.0]
-    # The fixed pad is near the bottom of the finger. Leave room below it
-    # for the printed tip and a tracking margin on the way into the grasp.
-    pick[2] = max(pick[2], floor + 0.029)
-    lo, hi = np.percentile(tray[:, :2], [3, 97], axis=0)
-    rim = np.percentile(tray[:, 2], 99)
-    top = max(rim, np.percentile(part[:, 2], 99))
-    safe_z = max(top + 0.070, pick[2] + 0.085)
-    opening = float(np.percentile([s.pose[5] for s in samples if s.opened], 95))
-    closed = float(np.median([s.pose[5] for s in samples[close:release]]))
-    if not (3 <= closed <= opening - 10 <= 80 and 35 <= start.pose[5] <= 95):
-        raise ValueError("Check the empty jaws and the taught opening range.")
-    rot = grip[:3, :3]
-    q = solve(pick, rot, samples[close].pose[:5])
-    local, inside = pad_points(part, tool(q))
-    if inside.sum() < len(part) * 0.12:
-        raise ValueError(
-            "Too little measured surface between the fingers. Check the bottle."
-        )
-    # Aim the carried object's center at the tray interior, not the fixed pad.
-    end_rot = place[:3, :3]
-    offset = np.median(local @ end_rot.T, axis=0)
-    drop = np.r_[(lo + hi) / 2 - offset[:2], max(safe_z, place[2, 3])]
-    if (
-        np.linalg.norm(path[grab, :2] - pick[:2]) > 0.055
-        or np.linalg.norm(path[-1, :2] - drop[:2]) > 0.115
-        or np.linalg.norm(path[-1, :2] - path[grab, :2]) < 0.060
-        or np.dot(path[-1, :2] - path[grab, :2], drop[:2] - pick[:2]) <= 0
-    ):
-        raise ValueError(
-            "Prediction disagrees with the measured transfer. Check the scene again."
-        )
-    high = pick.copy()
-    high[2] = safe_z
-    hover = solve(high, rot, q)
-    mid = solve((high + pick) / 2, rot, q)
-    moves = [
-        ("Approach", [*hover, start.pose[5]]),
-        ("Set opening", [*hover, opening]),
-        ("Lower", [*mid, opening]),
-        ("Align", [*q, opening]),
-        ("Grip", [*q, closed]),
-        ("Lift", [*mid, closed]),
-        ("Clear rim", [*hover, closed]),
-    ]
-    carried = path[grab:]
-    arc = np.cumsum(np.r_[0.0, np.linalg.norm(np.diff(carried, axis=0), axis=1)])
-    arc /= arc[-1]
-    turn = Rotation.from_matrix(rot.T @ end_rot).as_rotvec()
-    for t in (1 / 3, 2 / 3, 1):
-        point = np.array([np.interp(t, arc, axis) for axis in carried.T])
-        xyz = point + (1 - t) * (high - carried[0]) + t * (drop - carried[-1])
-        xyz[2] = max(safe_z, xyz[2])
-        if np.linalg.norm(xyz - ((1 - t) * high + t * drop)) > 0.032:
-            raise ValueError("Irregular carry path. Check the prediction again.")
-        angles = solve(
-            xyz, rot @ Rotation.from_rotvec(turn * t).as_matrix(), moves[-1][1][:5]
-        )
-        moves.append(("Over tray" if t == 1 else "Carry", [*angles, closed]))
-    moves.append(("Release", [*angles, opening]))
-    return moves, rim
-
-
-def compile_route(
-    prediction, samples, start, workspace, encoder, grip_bounds, staged=None
-):
-    moves, rim = shape(prediction, samples, staged or start, workspace.z)
-    if staged:
-        moves.insert(0, ("To start", staged.pose))
-    limits = (*encoder.limits, grip_bounds)
-    origin = encoder.raw_pose(start.pose, grip_bounds)
-    world = Tabletop(start, False, workspace.z)
-    previous = np.asarray(start.pose)
-    goals, frames = [], []
-    opened = True
-    minimum = math.inf
-    # Inspect the same straight joint segments as the motor worker, including
-    # changes in jaw shape. Render these samples rather than the raw forecast.
-    for label, pose in moves:
-        raw = encoder.raw_pose(pose, grip_bounds)
-        check_range(raw, limits, margin=True)
-        goals.append((label, raw))
-        steps = max(1, math.ceil(max(abs(pose - previous)) / 1.5))
-        for j, q in enumerate(np.linspace(previous, pose, steps + 1)):
-            gap = clearance(q, workspace.z)
-            minimum = min(minimum, gap)
-            if gap < 0.018 or (
-                label in ("Approach", "To start") and workspace.z + gap < rim + 0.040
-            ):
-                raise ValueError("Insufficient clearance above the work surface.")
-            if not j:
-                continue
-            tcp = tool(q)
-            change = j == steps and label in ("Grip", "Release")
-            world.move(tcp, opened, not opened if change else opened)
-            if change:
-                opened = not opened
-            if label in ("Carry", "Over tray", "Release") and (
-                gap + workspace.z < rim + 0.020
-                or (
-                    not world.released
-                    and np.percentile(world.part[:, 2], 1) < rim + 0.015
-                )
-            ):
-                raise ValueError("Predicted transfer would skim the tray.")
-            if j == steps or j % 4 == 0:
-                frames.append(
-                    dict(
-                        pose=q.tolist(),
-                        xyz=tcp[:3, 3].tolist(),
-                        opened=opened,
-                        holding=world.local is not None,
-                        reachable=True,
-                        **geometry(world.cloud, False),
-                    )
-                )
-        previous = np.asarray(pose)
-    lo, hi = np.percentile(world.tray[:, :2], [3, 97], axis=0)
-    left, right = np.percentile(world.part[:, :2], [3, 97], axis=0)
-    if not (
-        world.released
-        and world.over_tray
-        and np.all(left > lo + 0.004)
-        and np.all(right < hi - 0.004)
-    ):
-        raise ValueError("Predicted object does not fit inside the tray at release.")
-    preview = dict(
-        start=start.pose,
-        origin=tool(start.pose)[:3, 3].tolist(),
-        frames=frames,
-        reason="over_tray",
-        attempts=prediction.get("attempts"),
-        clearanceMm=int(minimum * 1000),
-        **geometry(start.cloud, False),
+def save_report(events, reason):
+    path = BASE / ".runtime/last-transfer.local.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        json.dumps(dict(events=events, outcome=reason), allow_nan=False),
+        encoding="utf-8",
     )
-    return Route(origin, tuple(goals), limits), preview
 
 
 class Transfer:
@@ -276,7 +51,31 @@ class Transfer:
         self.centers = centers(start.cloud)
         self.start = start
         self.created = time.monotonic()
+        self.cancel = Event()
+        self.events = []
+        self.tries = 1
+        self.queries = 0
+        self.lift = None
+        self.grip_origin = None
+        self.samples = None
+        self.reset_check()
         self.check_start(session)
+
+    def reset_check(self):
+        self.since = self.job = self.proposed = self.reference_reading = None
+        self.frame_seen = -1
+        self.readings = []
+        self.optics = []
+        self.reason = "Waiting for a synchronized bottle view."
+
+    def finish(self, session, reason):
+        self.cancel.set()
+        for future in self.optics:
+            future.cancel()
+        if self.job:
+            self.job.cancel()
+        if self.started is not None and self.events:
+            session.pool.submit(save_report, list(self.events), reason)
 
     def check_view(self, session):
         rig = session.rig
@@ -356,8 +155,206 @@ class Transfer:
             self.staged,
         )
         self.route.validate(self.route.origin, self.route.limits)
+        self.samples = samples
+        self.reference = self.route
+        self.bottle = Bottle.fit(self.start.cloud[:1024], self.workspace.z)
+        self.closed = self.decode(
+            next(raw for name, raw in self.route.goals if name == "Grip")
+        )[5]
+        self.opening = next(
+            raw for name, raw in self.route.goals if name == "Set opening"
+        )
         preview["transferId"] = self.ticket
+        preview["graspWidthMm"] = round(self.bottle.radius * 2000)
+        preview["feedback"] = True
         return preview
+
+    def decode(self, raw):
+        return decode(raw, self.encoder, self.grip_bounds)
+
+    def record(self, session, label, reading=None):
+        rig = session.rig
+        event = dict(
+            seconds=round(session.now - self.started, 3),
+            step=label,
+            pose=list(rig.pose),
+            goal=self.decode(self.route.goals[self.index][1]),
+            gripLoad=rig.state["loads"]["gripper"],
+            attempt=self.tries,
+            queries=self.queries,
+        )
+        if reading:
+            event.update(
+                seen=reading.kind,
+                bottleMm=np.round(reading.center * 1000, 1).tolist(),
+                padsMm=np.round(pads(rig.pose, self.closed) * 1000, 1).tolist(),
+            )
+            if reading.pad_delta is not None:
+                event["cameraMinusPadMm"] = np.round(
+                    reading.pad_delta * 1000, 1
+                ).tolist()
+        self.events.append(event)
+
+    def replan(self, policy, reading):
+        # This job never owns a serial connection and cannot apply a result.
+        chunk = policy.horizon(self.samples, reading.observation, self.cancel)
+        if self.cancel.is_set():
+            raise ValueError("Physical update canceled.")
+        return revise(
+            self.route,
+            self.index,
+            self.reference,
+            self.start,
+            self.bottle,
+            reading,
+            chunk,
+            self.workspace,
+            self.encoder,
+            self.grip_bounds,
+        )
+
+    def observe(self, session, label, frame):
+        """Require three distinct, recent RGB-D frames after the stage settles."""
+        rig = session.rig
+        if self.since is None:
+            self.since = session.now
+            self.frame_seen = frame.stamp
+        elapsed = session.now - self.since
+        if elapsed > 10 or (elapsed > 3 and self.job is None and not self.proposed):
+            raise ValueError(self.reason + " Holding. Check the bottle and camera.")
+        if self.job is not None:
+            session.message = "Instant Policy · Checking live update · Release to hold"
+            if not self.job.done():
+                return
+            self.proposed = self.job.result()
+            self.job = None
+            self.readings.clear()
+            self.frame_seen = frame.stamp
+            return
+        session.message = (
+            f"{label} · Checking depth {len(self.readings)}/3 · Release to hold"
+        )
+        if frame.stamp <= self.frame_seen or not rig.history:
+            return
+        self.frame_seen = frame.stamp
+        stamp, pose, _ = min(rig.history, key=lambda row: abs(row[0] - frame.stamp))
+        if (
+            abs(stamp - frame.stamp) > 0.075
+            or not stationary(rig)
+            or not frame.lock_data
+        ):
+            self.readings.clear()
+            self.reason = "Waiting for steady joints, depth and the marker."
+            return
+        # Fitting the two printed surfaces takes longer than a servo tick.
+        # Only collect independent frames at a stationary, open-jaw waypoint.
+        check_tip = label in ("Set opening", "Align") and not self.proposed
+        if check_tip and len(self.optics) < 3:
+            self.optics.append(session.pool.submit(tip_error, frame, list(pose)))
+        try:
+            reading = inspect(
+                frame,
+                pose,
+                self.bottle,
+                self.workspace.z,
+                self.start.cloud[1024:],
+                self.grip_origin,
+            )
+        except ValueError as exc:
+            self.reason = str(exc)
+            self.readings.clear()
+            return
+        if any(
+            a.kind != reading.kind
+            or np.linalg.norm(a.center - reading.center) > 0.005
+            or frame.stamp - a.observation.stamp > 0.45
+            for a in self.readings
+        ):
+            self.readings.clear()
+        self.readings.append(reading)
+        self.readings = self.readings[-3:]
+        if len(self.readings) < 3:
+            return
+        if check_tip:
+            if not all(job.done() for job in self.optics):
+                session.message = "Checking the visible pads · Release to hold"
+                return
+            reading.pad_delta = consistent_error([job.result() for job in self.optics])
+            if reading.pad_delta is None and label == "Align":
+                self.optics.clear()
+                self.reason = "Cannot confirm the open fingers in depth."
+                return
+        reading.center = np.median([x.center for x in self.readings], axis=0)
+        if self.proposed:
+            prior = self.reference_reading
+            reading.pad_delta = prior.pad_delta
+            if (
+                reading.kind != prior.kind
+                or np.linalg.norm(reading.center - prior.center) > 0.004
+                or max(
+                    abs(np.subtract(reading.observation.pose, prior.observation.pose))
+                )
+                > 0.9
+            ):
+                raise ValueError("Scene changed during inference. Holding.")
+        return reading
+
+    def decide(self, session, label, reading):
+        """Return whether to advance. A miss never consumes a carry goal."""
+        rig = session.rig
+        next_label = (
+            self.route.goals[self.index + 1][0]
+            if self.index + 1 < len(self.route.goals)
+            else None
+        )
+        if label == "Align":
+            check_contacts(
+                replace(self.bottle, center=reading.center),
+                [*rig.pose[:5], self.closed],
+                self.workspace.z,
+                offset=reading.pad_delta,
+            )
+            self.pad_bias = reading.pad_delta
+        if label == "Lift":
+            self.lift = reading.kind
+        if reading.kind == "miss":
+            if (
+                label not in ("Lift", "Clear rim")
+                or self.lift != "miss"
+                or abs(rig.state["loads"]["gripper"]) >= 180
+            ):
+                raise ValueError("Lost or uncertain grasp. Holding before release.")
+            if self.tries >= 2:
+                raise ValueError(
+                    "Bottle stayed on the table twice. Holding for inspection."
+                )
+            if label == "Clear rim":
+                # At the checked hover, use only the opening already reviewed.
+                # Reacquire after opening before planning a second descent.
+                current = self.route.goals[self.index][1]
+                if current[:5] != self.opening[:5]:
+                    raise ValueError("Retry is outside the checked hover.")
+                self.proposed = replace(
+                    self.route,
+                    goals=self.route.goals[: self.index + 1]
+                    + (("Set opening", self.opening),),
+                )
+                self.tries += 1
+                self.grip_origin = self.lift = None
+            return True
+        if self.grip_origin is not None and (
+            reading.kind != "lifted" or self.lift != "lifted"
+        ):
+            raise ValueError("Could not confirm a continuous lift. Holding.")
+        if next_label in ("Lower", "Carry") or label == "Set opening":
+            if not self.proposed:
+                self.reference_reading = reading
+                self.queries += 1
+                self.job = session.pool.submit(self.replan, session.policy, reading)
+                return False
+            if label == "Set opening":
+                self.bottle = replace(self.bottle, center=self.reference_reading.center)
+        return True
 
     def confirm(self, session, owner, token, clear):
         now = time.monotonic()
@@ -409,7 +406,7 @@ class Transfer:
             raise ValueError("Measured arm too close to table. Check clearance.")
         label = self.route.goals[index][0]
         if (
-            label in ("To start", "Approach", "Set opening")
+            label in ("To start", "Approach")
             and frame.stable
             and frame.cloud is not None
         ):
@@ -418,25 +415,43 @@ class Transfer:
                 raise ValueError(
                     "An object moved during approach. Check the scene again."
                 )
-        session.message = (
-            f"{index + 1}/{len(self.route.goals)} · {label} · Release to hold"
-        )
+        session.message = f"Try {self.tries}/2 · {label} · Release to hold"
         if index == self.index and state["scan_settled"]:
-            if label in ("Align", "Over tray"):
-                goal = self.route.goals[index][1]
-                angles = [
-                    math.degrees((tick - zero) / slope)
-                    for tick, (zero, slope) in zip(
-                        goal[:5], self.encoder.affine, strict=True
-                    )
-                ]
-                planned = tool(self.encoder.pose(angles))[:3, 3]
+            reading = None
+            if label in LOOK:
+                planned = tool(self.decode(self.route.goals[index][1]))[:3, 3]
                 if np.linalg.norm(tool(rig.pose)[:3, 3] - planned) > 0.010:
-                    raise ValueError(
-                        "Measured tip missed its target. Jaw stroke canceled."
-                    )
-            if index + 1 == len(self.route.goals):
-                session.stop("Route finished. Check the placement. Motors are holding.")
+                    raise ValueError("Measured tip missed its target. Holding.")
+                reading = self.observe(session, label, frame)
+                if reading is None or not self.decide(session, label, reading):
+                    rig.robot.refresh_scan(self.ticket, self.index)
+                    return
+            if label == "Grip":
+                self.grip_origin = pads(rig.pose).mean(0)
+                check_contacts(
+                    self.bottle, rig.pose, self.workspace.z, offset=self.pad_bias
+                )
+            self.record(session, label, reading)
+            if label == "Release":
+                session.stop(
+                    "Lift verified. Jaws opened over tray. Check placement. Motors holding."
+                )
                 return
+            if self.proposed:
+                self.proposed.validate(
+                    self.route.origin, self.route.limits, continuation=True
+                )
+                rig.robot.refresh_scan(
+                    self.ticket, self.index + 1, continuation=self.proposed
+                )
+                self.route = self.proposed
+            elif index + 1 == len(self.route.goals):
+                raise ValueError("No approved next move. Holding.")
+            else:
+                rig.robot.refresh_scan(self.ticket, self.index + 1)
             self.index += 1
+            self.reset_check()
+            return
+        if index == self.index and self.since is not None:
+            raise ValueError("Arm moved during the camera check. Holding.")
         rig.robot.refresh_scan(self.ticket, self.index)

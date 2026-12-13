@@ -133,6 +133,9 @@ export type PreviewFrame = Geometry & {
 }
 export type Preview = Geometry & {
   transferId?: string
+  feedback?: boolean
+  graspWidthMm?: number
+  bottleFit?: boolean
   clearanceMm?: number
   check?: {
     transitions: number
@@ -166,6 +169,11 @@ type TipComparison = {
 
 export type Snapshot = {
   transferActive?: boolean
+  transferFeedback?: {
+    attempt: number
+    queries: number
+    lift: 'lifted' | 'miss' | null
+  } | null
   scan?: {
     state:
       | 'idle'

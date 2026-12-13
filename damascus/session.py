@@ -195,7 +195,9 @@ class Session:
         self.voice_job, self.voice_state, self.level = None, "", 0.0
         self.speaker.say("")
 
-    def hold(self, *, release=False):
+    def hold(self, *, release=False, reason=None):
+        if self.transfer:
+            self.transfer.finish(self, reason or self.message)
         self.transfer = None
         if self.library_run is not None:
             self.library_run.set()
@@ -225,7 +227,7 @@ class Session:
             reason = (
                 reason if error else "Recording stopped."
             ) + " Support the arm. Stop releases the gripper."
-        self.hold(release=self.checking_off)
+        self.hold(release=self.checking_off,reason=reason)
         if self.checking_off:
             self.off_requested_at = time.perf_counter()
         self.cancel_input()
@@ -1044,6 +1046,11 @@ class Session:
             transferActive=bool(
                 owner is not None and self.phase == "transfer" and self.transfer
                 and self.transfer.owner is owner
+            ),
+            transferFeedback=(
+                dict(attempt=self.transfer.tries, queries=self.transfer.queries,
+                     lift=self.transfer.lift)
+                if self.phase=="transfer" and self.transfer else None
             ),
             workspace=asdict(self.workspace),
             modelFit=bool(

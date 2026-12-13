@@ -81,6 +81,7 @@ def app_for(simulate=False):
         frame = s.rig.frame if s.rig else None
         return {
             "app": "damascus",
+            "transferControl": "bottle-feedback-v1",
             "mode": "simulation" if s.sim else "hardware",
             "phase": s.phase,
             "scanMessage": s.message if s.pad_scan or s.phase == "error" else "",

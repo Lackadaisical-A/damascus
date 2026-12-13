@@ -8,6 +8,7 @@ from scipy.spatial.transform import Rotation
 from .policy import preview, tool
 from .grasp_check import audit_demo, gap_line, nearest_mm, pad_points
 from .simulation import CUBE
+from .bottle import Bottle, check_contacts
 
 MAX_QUERIES = 30
 # The fixture always preserves the same 800 cube vertices, even during a grasp.
@@ -96,9 +97,26 @@ class Tabletop:
             self.close(tcp)
 
 
-def rollout(samples, current, query, *, simulated, floor, cancel=None, progress=None):
+def rollout(
+    samples,
+    current,
+    query,
+    *,
+    simulated,
+    floor,
+    cancel=None,
+    progress=None,
+    proposal=False,
+):
     """Project one horizon at a time, re-observe after grip transitions, and bound failures."""
     world = Tabletop(current, simulated, floor)
+    bottle = None
+    if not simulated and not proposal:
+        try:
+            bottle = Bottle.fit(world.part, floor)
+        except ValueError:
+            # General tabletop previews can contain non-cylindrical objects.
+            pass
     pose, opened = current.pose, current.opened
     tcp = tool(pose)
     origin = tcp[:3, 3].copy()
@@ -137,7 +155,16 @@ def rollout(samples, current, query, *, simulated, floor, cancel=None, progress=
                     f["reachable"] = False
                 else:
                     tcp = candidate
-                    world.move(tcp, opened, bool(grip))
+                    contact = True
+                    if bottle is not None and opened and not grip:
+                        try:
+                            check_contacts(
+                                bottle, [*f["pose"][:5], apertures[False]], floor
+                            )
+                        except ValueError:
+                            contact = False
+                    if contact:
+                        world.move(tcp, opened, bool(grip))
                     if opened and not grip and world.local is None:
                         misses += 1
                         missed_at = n
@@ -182,6 +209,7 @@ def rollout(samples, current, query, *, simulated, floor, cancel=None, progress=
         origin=origin.tolist(),
         frames=frames,
         queries=n,
+        bottleFit=bottle is not None,
         misses=misses,
         **({} if simulated else {"check": audit_demo(samples)}),
         reason=reason,
