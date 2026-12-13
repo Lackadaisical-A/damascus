@@ -593,6 +593,40 @@ def test_high_observation_stops_trimming_at_verified_tip_but_entry_stays_precise
     assert drive.settled and not any(drive.trim.values())
 
 
+def test_center_uses_same_geometry_for_trimming_and_verification():
+    from damascus.stack_plan import StackGuard
+    from damascus.transfer_plan import decode
+
+    s, _ = station()
+    try:
+        layout = StackLayout(
+            (0.23614, 0.04770, s.workspace.z),
+            (0.21676, 0.17615, s.workspace.z),
+            s.workspace.z,
+            1.1,
+        )
+        guard = StackGuard(layout, s.rig.encoder, s.rig.grip_bounds)
+        pose = dict(moves(layout, [0] * 5 + [18]))["Center"]
+        goal = guard.encoder.raw_pose(pose, guard.bounds)
+        measured = tuple(a + b for a, b in zip(goal, (3, 0, -3, 0, 0, 0), strict=True))
+        actual = decode(measured, guard.encoder, guard.bounds)
+        assert np.linalg.norm(tool(actual)[:3, 3] - tool(pose)[:3, 3]) > 0.00125
+        verify_waypoint("Center", SimpleNamespace(stack={}), actual, layout)
+        assert guard.within_goal("Center", measured, goal)
+        off_axis = (goal[0] + 13, *goal[1:])
+        with pytest.raises(ValueError, match="center"):
+            verify_waypoint(
+                "Center",
+                SimpleNamespace(stack={}),
+                decode(off_axis, guard.encoder, guard.bounds),
+                layout,
+            )
+        assert not guard.within_goal("Center", off_axis, goal)
+        assert not guard.within_goal("Straddle", measured, goal)
+    finally:
+        s.close()
+
+
 def test_tool_cache_cannot_leak_mutation_or_round_adjacent_poses():
     q = [12, 31, 8, 49, 0, 18]
     fresh = tool(q)

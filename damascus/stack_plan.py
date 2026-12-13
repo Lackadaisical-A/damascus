@@ -285,6 +285,71 @@ def predicted_ring(layout, opening):
     return layout.pickup + fraction * (layout.grasped - layout.pickup)
 
 
+def contact_center(pose, layout):
+    """Bound the possible slide along the closing direction at the table.
+
+    The loose ring stops against the actual fixed pad. A small longitudinal
+    error in the wrist changes the slide, not the wall thickness. Keep the
+    observed cross-track coordinate and support height independent of the arm.
+    This checks compatibility only. Lift still needs a fresh camera observation.
+    """
+    axis = tool(pose)[:2, 0]
+    axis /= np.linalg.norm(axis)
+    delta = center_of_grip(pose, layout)[:2] - layout.grasped[:2]
+    correction = float(delta @ axis)
+    if abs(correction) > PICKUP_LIMIT:
+        raise ValueError("Grip is outside the checked slide along the rim. Holding.")
+    where = layout.grasped.copy()
+    where[:2] += correction * axis
+    return where
+
+
+def verify_alignment(label, pose, layout, peg):
+    """Same physical pad and bore criteria for motor settling and camera confirmation."""
+    center = center_of_grip(pose, layout)
+    if label in ("Center", "Straddle", "Grip"):
+        expected_z = layout.pickup[2] + (0.021 if label == "Center" else 0)
+        if abs(center[2] - expected_z) > 0.0025:
+            raise ValueError("The measured rim height is off. Holding.")
+        if (
+            np.linalg.norm(center[:2] - layout.grasped[:2]) > 0.0035
+            or tool(pose)[2, 2] > -0.998
+        ):
+            raise ValueError("Fixed tip missed the center. Holding.")
+        if label == "Center":
+            return
+        # The full wall must fit outside the open finger on entry. After
+        # closure check fit at the new location. Depth must still prove lift.
+        where = layout.pickup
+        if label == "Grip":
+            # Even with a plausible final pinch, the open fingers must
+            # straddle the originally observed rim before a slide is possible.
+            if min(rim_distances([*pose[:5], OPEN], where)) < 1:
+                raise ValueError("Cannot confirm entry around the rim. Holding.")
+            where = contact_center(pose, layout)
+        inside, outside = rim_distances(pose, where)
+        if label == "Grip" and layout.pinch - 1 <= pose[5] < layout.pinch:
+            # The empty jaw may consume the entire preload. Test alignment
+            # at first contact. Only camera evidence at Lift can prove a grasp.
+            _, outside = rim_distances([*pose[:5], layout.pinch], where)
+        if (
+            min(inside, outside) < -1.25
+            or (label == "Straddle" and min(inside, outside) < 1)
+            or (label == "Grip" and abs(inside) > 1.5)
+            or (label == "Grip" and abs(outside) > 1.8)
+        ):
+            raise ValueError(
+                f"Cannot confirm rim alignment. Pad gaps {inside:.1f} and "
+                f"{outside:.1f} mm. Holding."
+            )
+    if label in ("Above tip", "Thread"):
+        distance = np.linalg.norm(center[:2] - peg[:2])
+        if distance > 0.003 or abs(tool(pose)[2, 2]) < 0.998:
+            raise ValueError("Bore is not centered over the peg. Holding.")
+    if label == "Thread" and abs(center[2] - layout.floor - TOP + 0.002) > 0.002:
+        raise ValueError("Check the measured height over the taper. Holding.")
+
+
 @dataclass(frozen=True)
 class StackGuard:
     layout: StackLayout
@@ -326,11 +391,11 @@ class StackGuard:
 
     def within_goal(self, label, measured, goal):
         """Stop trimming an already usable pose. Never certify a waypoint here."""
-        fine = label in ("Recenter", "Center", "Straddle", "Above tip", "Thread")
-        limit = 0.00125 if fine else 0.004
+        precise = label in ("Center", "Straddle", "Above tip", "Thread")
+        limit = 0.004
         actual = decode(measured, self.encoder, self.bounds)
         target = decode(goal, self.encoder, self.bounds)
-        angle = 0.45 if fine else 1.0
+        angle = 1.0
         # A stationary shoulder can sag a few millimetres under gravity.
         # At the high observation stop check the actual fixture clearance
         # and orientation before relying on the synchronized tip budget.
@@ -344,6 +409,21 @@ class StackGuard:
             limit, angle = HOVER_TIP_BUDGET, 2.0
         if max(abs(a - b) for a, b in zip(actual[:5], target[:5], strict=True)) > angle:
             return False
+        if precise:
+            # A quantized encoder can stop changing even though the wrist
+            # already satisfies the physical acceptance criteria. Do not
+            # integrate a second, tighter joint-space correction in that case.
+            try:
+                verify_alignment(label, actual, self.layout, self.layout.peg)
+                check_obstacles(actual, self.layout, low=True, insertion=label in INSERTION, label=label)
+            except ValueError:
+                return False
+            if label == "Straddle":
+                # Preserve the cross-track fit required once the jaw closes.
+                try:
+                    verify_alignment("Grip", [*actual[:5], self.layout.pinch], self.layout, self.layout.peg)
+                except ValueError:
+                    return False
         # Check both points so an orientation error cannot hide at the TCP.
         return bool(
             np.linalg.norm(tool(actual)[:3, 3] - tool(target)[:3, 3]) <= limit

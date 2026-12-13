@@ -226,7 +226,14 @@ class TransferDrive(ScanDrive):
             self.close_enough = self.route.guard.within_goal(
                 label, measured, self.route.goals[self.index][1]
             )
-        if self.close_enough and (not self.trimming or now - self.still_since >= 0.10):
+        if self.close_enough and (
+            not self.trimming
+            or now - self.still_since >= 0.10
+            or label in ("Center", "Straddle", "Above tip", "Thread")
+        ):
+            # For a precision pose the guard checked the task geometry.
+            # Freeze trim while the normal quiet window and fresh frames
+            # confirm it. Integrating during that window can cause overshoot.
             self.reference_error.clear()
             self.trimming = False
             return
