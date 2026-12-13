@@ -14,11 +14,23 @@ from .camera import base_projection
 from .pad_detector import project
 from .plane import wide_table
 from .policy import BASE, tool
-from .scan_fit import MIN_MATCHES, path_check, solve, solve_pickup, start_issue
+from .scan_fit import (
+    MIN_MATCHES,
+    PRIOR_PICKUP,
+    path_check,
+    solve,
+    solve_pickup,
+    start_issue,
+)
 from .scan_tip import measure_tip, surfaces
 from .workspace import Workspace
 
 IDLE_SCAN = {"state": "idle"}
+PREVIOUS_REPORT = "pad-scan-previous.local.json"
+
+
+class ViewMismatch(ValueError):
+    """A saved scan disagrees with the current camera geometry."""
 
 
 def idle_scan(rig):
@@ -104,6 +116,14 @@ def search_offset(matches):
     return np.median(inliers, axis=0), len(inliers)
 
 
+def prior_pickup_route(record):
+    if record.get("pickup") is not True:
+        return False
+    return [tuple(p["angles"]) for p in record["results"]["poses"]] == [
+        q for _, q in PRIOR_PICKUP
+    ]
+
+
 def read_matches(record, workspace, projection, encoder, *, review=False):
     """Replay synchronized measurements only in the original camera frame.
 
@@ -123,17 +143,24 @@ def read_matches(record, workspace, projection, encoder, *, review=False):
     prior = dict(record["projection"])
     dz = workspace.z - old.z
     prior["eye"] = (np.asarray(prior["eye"]) + [0, 0, dz]).tolist()
-    poses = scan_poses(record.get("pickup") is True)
+    poses = (
+        PRIOR_PICKUP
+        if prior_pickup_route(record)
+        else scan_poses(record.get("pickup") is True)
+    )
     stops = np.array([tool(q)[:3, 3] for _, q in poses])
     old_px, old_z = project(prior, stops)
     pixels, depth = project(projection, stops)
-    if (
-        np.linalg.norm(np.subtract(prior["eye"], projection["eye"])) > 0.01
-        or np.linalg.norm(pixels - old_px, axis=1).max() > 8
-        or abs(depth - old_z).max() > 0.008
-        or not np.isfinite([old_px, pixels]).all()
-    ):
-        raise ValueError("The camera or marker moved. Use a fresh scan.")
+    eye_mm = 1000 * np.linalg.norm(np.subtract(prior["eye"], projection["eye"]))
+    shift_px = np.linalg.norm(pixels - old_px, axis=1).max()
+    depth_mm = 1000 * abs(depth - old_z).max()
+    if not np.isfinite([eye_mm, shift_px, depth_mm]).all():
+        raise ValueError("Invalid camera projection. Use a fresh scan.")
+    if eye_mm > 10 or shift_px > 8 or depth_mm > 8:
+        raise ViewMismatch(
+            f"Camera view differs by {eye_mm:.1f} mm, up to {shift_px:.1f} px "
+            f"and {depth_mm:.1f} mm in depth. Check the marker and camera before rescanning."
+        )
     result = record["results"]
     checks = result["checks"]
     confirmed = [c for c in checks if c["reason"] == "Confirmed"]
@@ -167,6 +194,35 @@ def read_matches(record, workspace, projection, encoder, *, review=False):
             raise ValueError("Saved depth and pixels disagree.")
         matches.append((pose, point))
     return matches, prior
+
+
+def review_measurements(path, workspace, projection, encoder, pickup):
+    """Choose by camera compatibility only, before fitting any measurements."""
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if (record.get("pickup") is True) != pickup:
+        raise ValueError("This report uses a different route. Run a fresh pickup scan.")
+    try:
+        pairs, prior = read_matches(record, workspace, projection, encoder, review=True)
+    except ViewMismatch as mismatch:
+        previous = path.with_name(PREVIOUS_REPORT)
+        if not pickup or not previous.is_file():
+            raise
+        older = json.loads(previous.read_text(encoding="utf-8"))
+        if (
+            older.get("pickup") is not True
+            or not encoder
+            or older.get("encoderId") != encoder.key
+            or record.get("encoderId") != encoder.key
+        ):
+            raise
+        try:
+            pairs, prior = read_matches(
+                older, workspace, projection, encoder, review=True
+            )
+        except ValueError as exc:
+            raise mismatch from exc
+        return older, pairs, prior, True
+    return record, pairs, prior, False
 
 
 def previous_guide(workspace, projection, encoder=None, *, pickup=False):
@@ -251,6 +307,7 @@ class PadScan:
             raise ValueError("Stop following before calibration.")
         self.encoder = getattr(rig, "encoder", None)
         self.pickup = pickup
+        self.prior_route = False
         self.poses = scan_poses(pickup)
         self.source_projection = frame.projection
         self.projection = frame.projection
@@ -261,6 +318,7 @@ class PadScan:
                 or not self.encoder.offsets
                 or self.encoder.key != workspace.encoder_id
                 or self.encoder.offsets != workspace.model_offsets
+                or self.encoder.reach_trim != workspace.reach_trim
             ):
                 raise ValueError("Pickup scan needs the matching arm calibration.")
             self.projection, table = pickup_projection(frame, workspace)
@@ -587,15 +645,17 @@ class PadScan:
         if not path.is_file():
             raise ValueError("No saved scan yet. Check the path for a new scan.")
         try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-            if (record.get("pickup") is True) != self.pickup:
-                raise ValueError(
-                    "This report uses a different route. Run a fresh pickup scan."
-                )
-            self.matches, prior = read_matches(
-                record, self.workspace, self.projection, self.encoder, review=True
+            record, self.matches, prior, previous = review_measurements(
+                path, self.workspace, self.projection, self.encoder, self.pickup
             )
-            self.data.update(reused=True, accepted=len(self.matches))
+            self.prior_route = prior_pickup_route(record)
+            if self.prior_route:
+                self.data["poses"] = [
+                    {"name": name, "angles": q} for name, q in PRIOR_PICKUP
+                ]
+            self.data.update(
+                reused=True, previousReport=previous, accepted=len(self.matches)
+            )
             hits = iter(self.matches)
             for item in record["results"]["checks"]:
                 check = {k: item[k] for k in ("frames", "hits", "reason")}
@@ -624,7 +684,9 @@ class PadScan:
         session.set("idle", "Checking each pose against the others…", "")
         args = self.matches, self.workspace, projection, self.encoder
         if self.pickup:
-            self.job = session.pool.submit(solve_pickup, *args, self.confirmed())
+            self.job = session.pool.submit(
+                solve_pickup, *args, self.confirmed(), self.prior_route
+            )
         else:
             self.job = session.pool.submit(solve, *args)
         self.finish_fit(session)
@@ -638,11 +700,15 @@ class PadScan:
             if self.pickup:
                 # A visual correction cannot turn a previously checked
                 # segment into a route that violates the saved margins.
-                path_check(
+                _, report["routeMarginMm"] = path_check(
                     self.poses[-1][1],
                     proposal,
                     self.projection,
-                    replace(self.encoder, offsets=proposal.model_offsets),
+                    replace(
+                        self.encoder,
+                        offsets=proposal.model_offsets,
+                        reach_trim=proposal.reach_trim,
+                    ),
                     1,
                     pickup=True,
                 )
@@ -675,7 +741,8 @@ class PadScan:
         path = BASE / ".runtime" / name
         try:
             path.parent.mkdir(exist_ok=True, parents=True)
-            path.write_text(
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(
                 json.dumps(
                     {
                         "before": asdict(self.workspace),
@@ -690,6 +757,12 @@ class PadScan:
                 ),
                 encoding="utf-8",
             )
+            if self.pickup and not failure and path.is_file():
+                previous = path.with_name(PREVIOUS_REPORT)
+                backup = previous.with_suffix(".tmp")
+                backup.write_bytes(path.read_bytes())
+                backup.replace(previous)
+            tmp.replace(path)
         except OSError:
             session.notice = "Could not save the local scan report."
 

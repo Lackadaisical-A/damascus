@@ -17,6 +17,7 @@ from robot_control.transfer import Route, check_range
 
 from .bottle import Bottle, centered_pick, check_contacts, pads
 from .conditioning import cycle
+from .encoder import swept_poses
 from .grasp_check import audit_demo, pad_points
 from .policy import BODY, BOUNDS, KIN, tool
 from .recovery import completed
@@ -212,7 +213,9 @@ def check_moves(moves, rim, start, workspace, encoder, grip_bounds, attempts=Non
         check_range(raw, limits, margin=True)
         goals.append((label, raw))
         steps = max(1, math.ceil(max(abs(pose - previous)) / 1.5))
-        for j, q in enumerate(np.linspace(previous, pose, steps + 1)):
+        segment = swept_poses(previous, pose, steps, encoder)
+        steps = len(segment) - 1
+        for j, q in enumerate(segment):
             gap = clearance(q, workspace.z)
             minimum = min(minimum, gap)
             if gap < 0.018 or (

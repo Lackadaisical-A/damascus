@@ -251,6 +251,12 @@ export default function PadScan({ s, online, send, close }: Props) {
               checks the fit independently. The error must be under 5 mm.
             </p>
           )}
+          {scan?.previousReport && (
+            <div className="padNote" role="status">
+              <b>Previous scan · {scan.accepted} of {count} matches</b>
+              <span>The latest camera view differed. The previous scan matches the current view and arm calibration.</span>
+            </div>
+          )}
           {scan?.table && (
             <div className="scanGuide">
               <b>Table depth · {scan.table.tiles} patches</b>
@@ -261,7 +267,21 @@ export default function PadScan({ s, online, send, close }: Props) {
             <div className="padNote success">
               <b>Pickup low · {report.pickupBeforeMm} → {report.pickupMm} mm</b>
               <span>Independent check · {report.pickupCount} other pickup stops used</span>
+              {report.routeMarginMm != null && (
+                <span>Next scan · {report.routeMarginMm} mm modeled clearance</span>
+              )}
             </div>
+          )}
+          {report?.reachTrim && (
+            <div className="padNote">
+              <b>Correction across the sweep</b>
+              <span>At pickup · Pan {digits(report.reachTrim[0])}° · Lift {digits(report.reachTrim[1])}°</span>
+              <span>The correction tapers toward the other end of the table. Elbow and wrist offsets stay fixed.</span>
+              <small>Fixed fit rejected · {report.fixedLimit}</small>
+            </div>
+          )}
+          {!!report?.excluded?.length && (
+            <div className="padNote warning">Excluded from fit · {report.excluded.join(', ')}</div>
           )}
           {guide && !report && (
             <div className="scanGuide" role="status">
@@ -486,8 +506,9 @@ export default function PadScan({ s, online, send, close }: Props) {
           {report && (
             <p>
               Apply updates the camera alignment
-              {report.modelOffsets ? ' and measured poses' : ''}. Motor commands
-              and table height stay unchanged.
+              {report.modelOffsets || report.reachTrim ? ' and measured poses' : ''}. It leaves the motors
+              still and keeps the measured table height.
+              {report.reachTrim && ' Future physical paths use the same correction in reverse.'}
               {pickup && ' Record a fresh demo for physical runs. The open fingers are checked again at pickup height before closing.'}
             </p>
           )}
@@ -517,7 +538,9 @@ export default function PadScan({ s, online, send, close }: Props) {
               >
                 Recheck saved scan
               </button>
-              <small>Uses the last scan without moving the arm.</small>
+              <small>{pickup
+                ? 'Checks the latest scan, then the previous one if the view differs. No motion.'
+                : 'Uses the last scan without moving the arm.'}</small>
             </div>
           )}
           {reviewing && !!scan?.checks?.length && (

@@ -27,12 +27,14 @@ POSES = (
 
 # Command-frame degrees. Only use this route with a matched encoder model.
 # Keep the lowest of these five out of the fit as an independent check.
+# Leave headroom for the observed pickup-side height error while maintaining
+# the full 65 mm clearance check in both nominal and corrected coordinates.
 PICKUP_STOPS = (
-    ("Pickup inner", (10, 44, 37, -44, 23)),
-    ("Pickup center", (16, 48, 35, -47, 24)),
-    ("Pickup low", (16, 55, 28, -48, 24)),
-    ("Pickup outer", (21, 50, 31, -46, 26)),
-    ("Pickup side", (10, 49, 34, -44, 27)),
+    ("Pickup inner", (10, 42, 37, -44, 23)),
+    ("Pickup center", (16, 45, 35, -47, 24)),
+    ("Pickup low", (16, 51, 28, -48, 24)),
+    ("Pickup outer", (21, 47, 31, -46, 26)),
+    ("Pickup side", (10, 44, 34, -44, 27)),
 )
 PICKUP_POSES = POSES[:1] + PICKUP_STOPS + POSES[1:]
 HOLDOUT = next(i for i, (name, _) in enumerate(PICKUP_POSES) if name == "Pickup low")

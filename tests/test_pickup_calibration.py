@@ -10,14 +10,16 @@ import numpy as np
 import pytest
 
 from damascus import camera, pad_scan
+from damascus.encoder import EncoderModel, reach_pose, swept_poses
 from damascus.feedback import Reading, pickup_error
 from damascus.open_jaws import JawReading
 from damascus.pad_detector import project
 from damascus.plane import wide_table
 from damascus.policy import tool
-from damascus.scan_fit import adjust, path_check, solve_pickup
+from damascus.scan_fit import PRIOR_PICKUP, adjust, path_check, solve_pickup
+from damascus.transfer_plan import decode
 from robot_control.pose_scan import HOLDOUT, PICKUP_POSES, POSES
-from tests.test_encoder_model import MODEL, OFFSETS
+from tests.test_encoder_model import DIR, LIMITS, MAPPING, MODEL, OFFSETS
 from tests.test_pad_scan import P, W, fake_bus
 from tests.test_transfer import station
 
@@ -88,6 +90,72 @@ def observations():
         xyz = adjust(actual, DESK, [-3, 6, -1])
         pairs.append((pose, [*project(P, xyz)[0], *xyz]))
     return pairs
+
+
+def sweep_observations(route, trim=(2.7, 3.0)):
+    pairs = []
+    for i, (_, degrees) in enumerate(route):
+        q = ENC.pose([*degrees, 1.0])
+        corrected = reach_pose(q, trim)
+        xyz = adjust(tool(corrected)[:3, 3], DESK, [4.0, -7.0, -2.6])
+        if route[i][0] == "Right edge":
+            xyz[2] += 0.037
+        pairs.append((q, [*project(P, xyz)[0], *xyz]))
+    return pairs
+
+
+@pytest.mark.parametrize("route", [PRIOR_PICKUP, PICKUP_POSES])
+def test_limit_rejects_fixed_fit_and_checks_sweep_independently(route):
+    pairs = sweep_observations(route)
+    args = DESK, P, ENC, range(18), route is PRIOR_PICKUP
+    proposal, report = solve_pickup(pairs, *args)
+    assert "Elbow" in report["fixedLimit"]
+    assert report["excluded"] == ["Right edge"]
+    assert proposal.reach_trim == pytest.approx((2.7, 3.0), abs=0.05)
+    assert (
+        proposal.model_offsets == DESK.model_offsets and proposal.height == DESK.height
+    )
+    assert report["pickupBeforeMm"] > 15 and report["pickupMm"] < 0.5
+    # Corrupting the reserved stop must not select another fit.
+    held = pairs[HOLDOUT][1]
+    held[4] += 0.009
+    held[:2] = project(P, held[2:])[0]
+    with pytest.raises(ValueError, match="Independent Pickup low"):
+        solve_pickup(pairs, *args)
+    with pytest.raises(ValueError, match="Lift correction"):
+        solve_pickup(sweep_observations(route, (3, 6)), *args)
+
+
+@pytest.mark.parametrize("trim", [(3.0, 2.9), (-2.5, -3.0)])
+def test_corrected_pose_and_servo_targets_are_exact_inverses(trim):
+    workspace = replace(DESK, pickup_fit=True, reach_trim=list(trim))
+    model = EncoderModel.create(MAPPING, LIMITS, DIR, workspace, b"arm-a")
+    assert model.reach_trim == trim
+    other = EncoderModel.create(MAPPING, LIMITS, DIR, workspace, b"arm-b")
+    assert not other.reach_trim and not other.offsets
+    gripper = (1704, 3231)
+    for bearing in (-60, -40, -32, 0, 14, 15, 36):
+        q = [bearing, 41, 16, -14, 84, 55]
+        measured = reach_pose(q, trim)
+        assert reach_pose(measured, trim, inverse=True) == pytest.approx(q)
+        raw = model.raw_pose(measured, gripper)
+        assert raw == ENC.raw_pose(q, gripper)
+        assert decode(raw, model, gripper) == pytest.approx(measured, abs=0.06)
+    a = [-52, 25, 0, 0, 85]
+    b = [23, 45, 0, 0, 85]
+    path = swept_poses(reach_pose(a, trim), reach_pose(b, trim), 50, model)
+    assert np.max(abs(np.diff(path, axis=0))) <= 1.5 + 1e-9
+    original = np.array([reach_pose(q, trim, inverse=True) for q in path])
+    for bearing in (-40, 15):
+        assert np.isclose(original[:, 0], bearing).any()
+    assert original[:, 1] == pytest.approx(25 + (original[:, 0] + 52) * 20 / 75)
+    assert path_check(POSES[-1][1], workspace, P, model, 1, pickup=True)[1] >= 65
+
+
+@pytest.mark.parametrize("trim", [(4, 0), (0, float("nan")), (0,), ("1", 2)])
+def test_invalid_reach_trim_is_never_loaded(trim):
+    with pytest.raises(ValueError):
+        replace(DESK, pickup_fit=True, reach_trim=trim)
 
 
 def test_fit_refines_existing_offsets_and_excludes_low_pose():
@@ -197,7 +265,60 @@ def test_live_align_requires_fresh_pickup_check(monkeypatch, gap, blocked):
         s.close()
 
 
-def test_pickup_report_requires_fresh_review_and_explicit_apply(tmp_path, monkeypatch):
+def test_pickup_history_is_selected_by_view_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(pad_scan, "BASE", tmp_path)
+    latest = tmp_path / ".runtime" / "pad-scan.local.json"
+    previous = latest.with_name(pad_scan.PREVIOUS_REPORT)
+    session = SimpleNamespace(notice="")
+    scan = SimpleNamespace(
+        pickup=True,
+        workspace=DESK,
+        encoder=ENC,
+        projection=P,
+        matches=observations(),
+        data={
+            "accepted": 18,
+            "poses": [{"name": label, "angles": q} for label, q in PICKUP_POSES],
+            "checks": [{"reason": "Confirmed", "hits": 3, "frames": 3}] * 18,
+        },
+    )
+    pad_scan.PadScan.save_report(scan, session)
+    original = latest.read_bytes()
+    scan.projection = {**P, "eye": [0.271, *P["eye"][1:]]}
+    pad_scan.PadScan.save_report(scan, session)
+    current = latest.read_bytes()
+    pad_scan.PadScan.save_report(scan, session, "interrupted")
+    assert previous.read_bytes() == original and latest.read_bytes() == current
+    assert not session.notice
+    args = latest, DESK, P, ENC, True
+    record, pairs, _, used_previous = pad_scan.review_measurements(*args)
+    assert used_previous and len(pairs) == 18 and record == json.loads(original)
+    for invalid in (
+        {"encoderId": "x" * 64},
+        {"before": asdict(replace(DESK, travel=5))},
+        {"projection": scan.projection},
+        {"interruption": "halted"},
+        {"pickup": False},
+    ):
+        previous.write_text(json.dumps({**record, **invalid}))
+        with pytest.raises(pad_scan.ViewMismatch):
+            pad_scan.review_measurements(*args)
+    previous.write_bytes(original)
+    # A poor measurement from a compatible view must fail on its own merits.
+    measurement = record["measurements"][HOLDOUT][1]
+    measurement[4] += 0.014
+    measurement[:2] = project(P, measurement[2:])[0]
+    latest.write_text(json.dumps(record))
+    _, pairs, prior, used_previous = pad_scan.review_measurements(*args)
+    assert not used_previous
+    with pytest.raises(ValueError, match="Independent Pickup low"):
+        solve_pickup(pairs, DESK, prior, ENC, range(18))
+
+
+@pytest.mark.parametrize("previous", [False, True])
+def test_pickup_report_requires_fresh_review_and_explicit_apply(
+    tmp_path, monkeypatch, previous
+):
     s, _ = station()
     try:
         s.transfer = None
@@ -244,6 +365,10 @@ def test_pickup_report_requires_fresh_review_and_explicit_apply(tmp_path, monkey
         assert s.pad_scan is None and "different route" in s.notice
         report["pickup"] = True
         path.write_text(json.dumps(report))
+        if previous:
+            path.with_name(pad_scan.PREVIOUS_REPORT).write_bytes(path.read_bytes())
+            report["projection"] = {**P, "eye": [0.271, *P["eye"][1:]]}
+            path.write_text(json.dumps(report))
         s.command("scan_refit", owner="tab")
         assert s.pad_scan, s.notice
         scan = s.pad_scan
@@ -251,6 +376,7 @@ def test_pickup_report_requires_fresh_review_and_explicit_apply(tmp_path, monkey
         if scan.data["state"] == "fitting":
             scan.finish_fit(s)
         assert scan.data["state"] == "review", s.message
+        assert scan.data["previousReport"] is previous
         assert s.workspace == DESK
         s.command("scan_apply", owner="wrong")
         assert s.workspace == DESK

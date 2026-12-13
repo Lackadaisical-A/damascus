@@ -10,6 +10,7 @@ PIVOT_X = 0.0388353
 PIVOT_Z = 0.0624  # SO-101 shoulder_pan joint in base_link
 BASE_BOTTOM = -0.0024
 OFFSET_LIMITS = (12, 12, 14, 105)  # lift, elbow, bend, roll in the visual model
+REACH_LIMIT = 4.0  # maximum fitted pan and lift correction in degrees
 FILE = Path(__file__).resolve().parents[1] / ".runtime/workspace.local.json"
 
 
@@ -33,6 +34,7 @@ class Workspace:
     model_offsets: tuple | None = None
     encoder_id: str = ""
     pickup_fit: bool = False
+    reach_trim: tuple | None = None
 
     def __post_init__(self):
         if type(self.pickup_fit) is not bool or (
@@ -52,6 +54,19 @@ class Workspace:
             ):
                 raise ValueError("Invalid arm model offsets.")
             object.__setattr__(self, "model_offsets", tuple(self.model_offsets))
+        if self.reach_trim is not None:
+            if (
+                not isinstance(self.reach_trim, (tuple, list))
+                or not self.pickup_fit
+                or len(self.reach_trim) != 2
+                or any(
+                    type(v) not in (int, float) or not abs(v) < REACH_LIMIT
+                    for v in self.reach_trim
+                )
+                or abs(self.model_offsets[0] + self.reach_trim[1]) >= OFFSET_LIMITS[0]
+            ):
+                raise ValueError("Invalid pickup-area correction.")
+            object.__setattr__(self, "reach_trim", tuple(self.reach_trim))
         if any(
             type(v) not in (int, float) or not math.isfinite(v)
             for v in (

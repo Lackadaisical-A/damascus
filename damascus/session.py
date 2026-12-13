@@ -143,6 +143,7 @@ class Session:
         model_offsets=None,
         encoder_id=None,
         pickup_fit=None,
+        reach_trim=None,
     ):
         if (
             not self.rig
@@ -167,6 +168,7 @@ class Session:
             self.workspace.model_offsets if model_offsets is None else model_offsets,
             self.workspace.encoder_id if encoder_id is None else encoder_id,
             self.workspace.pickup_fit if pickup_fit is None else pickup_fit,
+            self.workspace.reach_trim if reach_trim is None else reach_trim,
         )
         other = (
             self.workspace

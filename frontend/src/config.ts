@@ -204,6 +204,7 @@ export type Snapshot = {
     index?: number
     accepted?: number
     reused?: boolean
+    previousReport?: boolean
     observations?: (number[] | null)[]
     checks?: (TipComparison & {
       frames: number
@@ -220,6 +221,10 @@ export type Snapshot = {
       heldMm?: number
       worstMm?: number
       modelOffsets?: number[]
+      reachTrim?: number[]
+      fixedLimit?: string
+      excluded?: string[]
+      routeMarginMm?: number
       pickupMm?: number
       pickupBeforeMm?: number
       pickupCount?: number
