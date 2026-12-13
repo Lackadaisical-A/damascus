@@ -1,14 +1,20 @@
 """Exercise real PAUL pose calculations with synthetic IMUs, without a robot."""
 
+import math
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from damascus import rig, session
+from robot_control.joints import BODY
+from robot_control.wearable import URDF
+from so101_sim.mapper import multiply
 from tests.test_follower import Centered
 from tests.test_session import advance
 from wearable_test.configuration import save_model
+from wearable_test.io import axis_q
+from wearable_test.retarget import Retargeter
 
 
 def wearable():
@@ -48,6 +54,60 @@ def ranges(s):
         assert s.phase == "range_ready" and s.capture_stage == pose.lower()
         s.command("confirm" if i % 2 else "click")
         capture(s, pose)
+
+
+def lift_frame(hub, degrees):
+    rotation = axis_q(1, -math.radians(degrees))
+    return {
+        key: multiply(multiply(hub.headings[key], rotation), mount)
+        for key, mount in hub.mounts.items()
+    }
+
+
+@pytest.mark.parametrize("lift", [-2, 0, 0.01, 5, 8, 12, 20, 29.9, 30, 80])
+def test_comfortable_lift_round_trip_and_control(station, lift):
+    r = station.rig
+    r.model.recenter(r.hub.frame("A"))
+    for stage in "cdef":
+        frame = lift_frame(r.hub, lift) if stage == "d" else r.hub.frame(stage.upper())
+        r.learn_range(stage, frame)
+    restored = wearable()
+    try:
+        assert restored.ranges_saved
+        model = restored.model
+        assert model.motion_ranges["shoulder_max_deg"] == pytest.approx(max(0, lift))
+        model.recenter(restored.hub.frame("A"))
+        arm = Retargeter(URDF)
+        neutral = arm.neutral["shoulder_lift"]
+        low, high = arm.limits["shoulder_lift"]
+
+        def shoulder(degrees):
+            geometry = model.geometry(lift_frame(restored.hub, degrees))
+            goals = arm.targets(geometry, dict.fromkeys(BODY, False))
+            assert all(math.isfinite(x) for x in goals.values())
+            return goals["shoulder_lift"]
+
+        assert shoulder(0) == pytest.approx(neutral)
+        assert shoulder(-90) == pytest.approx(high)
+        gain = math.degrees(neutral - shoulder(1))
+        assert 0 < gain <= 6.00001
+        if lift <= 6:
+            assert gain == pytest.approx(1)
+        if lift >= 30:
+            assert shoulder(lift) == pytest.approx(low)
+    finally:
+        restored.close()
+
+
+def test_four_stages_accept_forward_pose_for_optional_lift(station):
+    s = station
+    s.command("ranges")
+    capture(s, "A")
+    for pose in "CAEF":
+        s.command("click")
+        capture(s, pose)
+    assert s.phase == "idle" and not s.authorized
+    assert s.rig.ranges_saved and s.rig.range_angles == [125, 0, 40, 30]
 
 
 def test_standalone_one_time_calibration_and_redo(station):

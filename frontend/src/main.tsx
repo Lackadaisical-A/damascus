@@ -103,10 +103,10 @@ const actions: Record<string, [string, string]> = {
   preview: ['prepare', 'New demo'],
 }
 const views: Mode[] = ['rgb', 'depth', 'mask']
-const ranges = ['Elbow', 'Raise', 'Left', 'Right']
+const ranges = ['Elbow', 'Lift', 'Left', 'Right']
 const rangeTitles = [
   'Bend your elbow',
-  'Raise your arm',
+  'Set your shoulder range',
   'Reach left',
   'Reach right',
 ]
@@ -1361,10 +1361,11 @@ function App() {
                     <p>
                       Reach straight ahead, palm down, to recenter. For a new
                       mounting, lower your arm when prompted. Learn four ranges
-                      once by bending your elbow, raising your arm and reaching
-                      left and right. Click once in each pose and hold still.
-                      Settings → Redo ranges repeats this without moving the
-                      robot.
+                      once by bending your elbow, reaching forward again, then
+                      reaching left and right. In the second pose, lifting above
+                      your forward position is optional. Click once in each pose
+                      and hold still. Settings → Redo ranges repeats this
+                      without moving the robot.
                     </p>
                     <p>
                       During setup, return to the forward pose after the last

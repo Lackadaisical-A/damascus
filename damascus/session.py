@@ -31,7 +31,7 @@ IDLE = {"idle", "stopped", "error", "preview"}
 MAX_COVER_SECONDS = 2.0
 RANGE_PROMPTS = {
     "c": "Bend your elbow as far as comfortable.",
-    "d": "Straighten your elbow and raise your arm above shoulder height.",
+    "d": "Reach straight forward. Stay there or lift only as far as comfortable.",
     "e": "Face forward and reach comfortably to your left.",
     "f": "Keep facing forward and reach comfortably to your right.",
 }
@@ -254,12 +254,12 @@ class Session:
 
     def capture(self, stage):
         self.capture_stage = stage
-        text = RANGE_PROMPTS.get(
-            stage,
-            "Lower your straight arm toward the floor."
-            if stage == "b"
-            else "Reach straight forward at shoulder height, palm down.",
-        )
+        text = {
+            "a": "Reach straight forward at shoulder height, palm down.",
+            "b": "Lower your straight arm toward the floor.",
+            "recenter": "Reach straight forward at a comfortable height, palm down.",
+            **RANGE_PROMPTS,
+        }[stage]
         self.set("capture", text + " Hold still.")
         self.collecting = False
 

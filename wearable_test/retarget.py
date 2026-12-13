@@ -8,7 +8,22 @@ import math
 import xml.etree.ElementTree as ET
 
 from so101_sim.mapper import multiply
-from wearable_test.model import add, scale, dot, cross, unit, rotate
+from wearable_test.model import CAPTURE_TOLERANCE_DEG, add, scale, dot, cross, unit, rotate
+
+
+# The SO-101 has about 176 degrees above its neutral shoulder pose. Bound
+# amplification close to the previous maximum (176 / 30), even for tiny lifts.
+MAX_LIFT_GAIN = 6.0
+
+
+def shoulder_gain(lift, travel):
+    """Scale a learned lift without magnifying tiny differences between captures."""
+    if lift <= CAPTURE_TOLERANCE_DEG:
+        return 1.0
+    # Blend from direct tracking over one more capture tolerance. Larger
+    # ranges retain PAUL's original endpoint mapping.
+    blend = min(1., (lift-CAPTURE_TOLERANCE_DEG)/CAPTURE_TOLERANCE_DEG)
+    return min(1. + blend*(MAX_LIFT_GAIN-1.), travel/lift)
 
 
 def axis_q(axis, angle):
@@ -161,14 +176,18 @@ class Retargeter:
         learned_elbow = 'elbow_max_deg' in ranges
         shoulder = n['shoulder_lift']-upper
         if learned_shoulder:
-            # Keep pose A's forward reference. Each side of that reference
-            # independently reaches the robot's corresponding hard endpoint.
+            # Keep both directions anchored at the wearer's forward reference.
             direction = bones['upper'][0]
             elevation = math.degrees(math.atan2(direction[2],math.hypot(*direction[:2])))
             low,high = self.limits['shoulder_lift']
-            endpoint = ranges['shoulder_max_deg'] if elevation>=0 else ranges.get('shoulder_min_deg',-90.)
-            fraction = max(0.,min(1.,elevation/endpoint))
-            shoulder = n['shoulder_lift']+fraction*((low if elevation>=0 else high)-n['shoulder_lift'])
+            neutral = n['shoulder_lift']
+            if elevation >= 0:
+                lift = ranges['shoulder_max_deg']
+                gain = shoulder_gain(lift, math.degrees(neutral-low))
+                shoulder = max(low, neutral - math.radians(elevation)*gain)
+            else:
+                fraction = min(1., elevation/ranges.get('shoulder_min_deg',-90.))
+                shoulder = neutral + fraction*(high-neutral)
         shoulder = self.clamp('shoulder_lift',shoulder)
         actual_upper = n["shoulder_lift"]-shoulder
         elbow_delta = actual_upper-fore

@@ -7,6 +7,7 @@ ROLES = {"upper": "s3_imu1", "forearm": "s3_imu2", "hand": "wroom"}
 AXES = {"+X": (1, 0, 0), "-X": (-1, 0, 0), "+Y": (0, 1, 0),
         "-Y": (0, -1, 0), "+Z": (0, 0, 1), "-Z": (0, 0, -1)}
 IDENTITY = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
+CAPTURE_TOLERANCE_DEG = 6.0
 DEFAULTS = {"upper_cm": 30., "forearm_cm": 26., "hand_cm": 18.,
             "bicep_from_elbow_pct": 25., "forearm_from_wrist_pct": 100/3,
             "hand_from_wrist_pct": 50., "axes": dict.fromkeys(ROLES, "Auto")}
@@ -46,7 +47,7 @@ def stable_average(samples):
     reference = normalize(samples[0])
     aligned = [scale(normalize(q), -1 if dot(reference, q) < 0 else 1) for q in samples]
     mean = normalize(tuple(sum(q[i] for q in aligned) for i in range(4)))
-    if max(quaternion_angle(mean, q) for q in aligned) > 6:
+    if max(quaternion_angle(mean, q) for q in aligned) > CAPTURE_TOLERANCE_DEG:
         raise ValueError("Arm moved during capture; hold still and retry")
     return mean
 
@@ -142,7 +143,7 @@ class ArmModel:
                 raise ValueError("Invalid saved mounting handedness")
             mounts[role] = basis
         ranges = record.get('motion_ranges',{})
-        bounds = {'elbow_max_deg':(45,175),'shoulder_min_deg':(-90,-20),'shoulder_max_deg':(30,90),
+        bounds = {'elbow_max_deg':(45,175),'shoulder_min_deg':(-90,-20),'shoulder_max_deg':(0,90),
                   'pan_left_deg':(15,150),'pan_right_deg':(15,150)}
         if not isinstance(ranges,dict) or set(ranges)-set(bounds): raise ValueError('Invalid saved motion ranges')
         for name,value in ranges.items():
@@ -175,11 +176,14 @@ class ArmModel:
             self.motion_ranges['elbow_max_deg'] = bend
             return f'Elbow range saved: straight to {bend:.0f} degrees now spans the full robot elbow range.'
         if pose=='D':
-            elevation = geometry['shoulder_deg']
-            if elevation<30: raise ValueError('Raise your upper arm at least 30 degrees above shoulder height, then retry')
-            if geometry['elbow_deg']>20: raise ValueError('Keep your elbow straight for the raised-arm shoulder capture')
+            if geometry['elbow_deg']>20: raise ValueError('Straighten your elbow and reach forward. Lifting is optional.')
+            # This is extra lift relative to the recentered pose. Repeating
+            # that pose or reaching a little lower means no additional lift.
+            if not math.isfinite(geometry['shoulder_deg']):
+                raise ValueError('Invalid shoulder reading. Hold still and try again.')
+            elevation = max(0., geometry['shoulder_deg'])
             self.motion_ranges['shoulder_max_deg'] = elevation
-            return f'Shoulder range saved: arm down to {elevation:.0f} degrees above horizontal now spans the full robot shoulder range.'
+            return f'Shoulder lift saved at {elevation:.0f} degrees above your forward pose.'
         if pose in ('E','F'):
             side = 'left' if pose=='E' else 'right'
             heading = geometry['reach_heading_deg']
