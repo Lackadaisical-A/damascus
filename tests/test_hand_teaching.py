@@ -103,13 +103,21 @@ def test_hand_guiding_requires_explicit_release_and_stays_passive(monkeypatch):
         s.last_heartbeat = s.now
         assert not s.authorized and s.phase == "ready"
         rig.release_for_teaching.assert_not_called()
-        s.command("hand_begin", supported=True)
+        owner = object()
+        s.command("hand_begin", supported=True, owner=owner)
         rig.release_for_teaching.assert_called_once()
         assert s.phase == "relaxing"
+        s.command("hand_grip", owner=owner, target="open")
+        rig.hand_input.assert_not_called()
         start = s.now
         for _ in range(6):
             advance(s, 0.1)
         assert s.phase == "teaching" and len(s.samples) >= 4
+        for source, target in [(None, "open"), (object(), "close"), (owner, "enable")]:
+            s.command("hand_grip", owner=source, target=target)
+        rig.hand_input.assert_not_called()
+        s.command("hand_grip", owner=owner, target="close")
+        rig.hand_input.assert_called_once_with("close")
         rig.align.assert_not_called()
         rig.aligned.assert_not_called()
         s.command("method", target="paul")
@@ -119,6 +127,8 @@ def test_hand_guiding_requires_explicit_release_and_stays_passive(monkeypatch):
             advance(s, 0.2)
         s.command("stop")
         assert s.phase == "stopped" and not s.authorized
+        s.command("hand_grip", owner=owner, target="open")
+        rig.hand_input.assert_called_once_with("close")
         s.command("method", target="paul")
         assert not rig.hand and not s.hand
         s.command("hand_begin", supported=True)

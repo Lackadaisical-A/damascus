@@ -127,6 +127,7 @@ def app_for(simulate=False):
                     "grip_contact",
                     "grip_relief",
                     "grip_check",
+                    "hand_grip",
                     "grasp",
                     "tuning",
                     "controls",
@@ -200,7 +201,7 @@ def app_for(simulate=False):
 
         async def publish():
             while True:
-                await sock.send_json(s.view(include_preview=False))
+                await sock.send_json(s.view(include_preview=False, owner=owner))
                 await asyncio.sleep(0.075)
 
         sender = asyncio.create_task(publish())
@@ -235,6 +236,7 @@ def app_for(simulate=False):
                     "mode",
                     "method",
                     "hand_begin",
+                    "hand_grip",
                     "workspace",
                     "reference",
                     "voice",

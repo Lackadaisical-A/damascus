@@ -988,6 +988,36 @@ article p {
   min-height: 40px;
   margin-bottom: 19px;
 }
+.training p:has(+ .jawKeys) {
+  min-height: 0;
+  margin-bottom: 8px;
+}
+.jawKeys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  color: #eedcff;
+  font-size: 12px;
+}
+.jawKeys kbd {
+  display: inline-block;
+  font: 600 14px var(--display);
+  color: #eedcff;
+  background: #39294b;
+  border-color: #674b88;
+  padding: 1px 6px;
+}
+.jawKeys kbd + kbd {
+  margin-left: 7px;
+}
+.jawKeys small {
+  width: 100%;
+  font: 11px var(--mono);
+  color: #c7bed5;
+}
 .row {
   margin-top: auto;
   gap: 10px;

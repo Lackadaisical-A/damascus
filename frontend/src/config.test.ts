@@ -5,6 +5,7 @@ import {
   markerWorkspace,
   markerRight,
   modeShortcut,
+  gripShortcut,
   objectPixel,
   samplePreview,
   sampleScene,
@@ -177,6 +178,33 @@ it('only switches with a single unmodified M outside text fields and dialogs', (
     'ctrlKey',
   ]) {
     expect(modeShortcut({ ...key, [flag]: true }, false)).toBe(false)
+  }
+})
+
+it('only plain arrow taps operate the hand-teaching gripper', () => {
+  const key = {
+    key: 'ArrowDown',
+    repeat: false,
+    isComposing: false,
+    shiftKey: false,
+    altKey: false,
+    metaKey: false,
+    ctrlKey: false,
+  }
+  expect(gripShortcut(key, false, true)).toBe('close')
+  expect(gripShortcut({ ...key, key: 'ArrowUp' }, false, true)).toBe('open')
+  expect(gripShortcut({ ...key, key: 'ArrowLeft' }, false, true)).toBeNull()
+  expect(gripShortcut(key, true, true)).toBeNull()
+  expect(gripShortcut(key, false, false)).toBeNull()
+  for (const flag of [
+    'repeat',
+    'isComposing',
+    'shiftKey',
+    'altKey',
+    'metaKey',
+    'ctrlKey',
+  ]) {
+    expect(gripShortcut({ ...key, [flag]: true }, false, true)).toBeNull()
   }
 })
 

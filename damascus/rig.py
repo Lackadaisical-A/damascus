@@ -10,7 +10,6 @@ from pathlib import Path
 from bno085_reader.joystick_calibration import load_calibration
 from robot_control.gestures import ClickGestures
 from robot_control.haptics import HapticFeedback
-from robot_control.joints import JOINTS
 from robot_control.wearable import BODY, Arm, WearableRobot
 from wearable_test.configuration import load_model, save_model
 from wearable_test.io import WearableHub, fresh_frame
@@ -324,13 +323,26 @@ class Rig:
             return False
         if not reply["ok"]:
             raise ValueError(reply["detail"])
+        # The only allowed exception is gripper-only torque confirmed by
+        # this release's serial worker after a keyboard command.
+        grip = self.state.get("hand_grip")
+        jaw_powered = bool(
+            grip
+            and grip.get("powered") is True
+            and self.state.get("hand_grip_ticket") == self.ticket
+        )
         if (
             self.state["enabled"]
             or self.state["claw_enabled"]
-            or any(self.state["torque"].get(joint) != 0 for joint in JOINTS)
+            or any(self.state["torque"].get(joint) != 0 for joint in BODY)
+            or self.state["torque"].get("gripper") != int(jaw_powered)
         ):
             raise ValueError("Motor release is unverified. Support the arm and stop.")
         return True
+
+    def hand_input(self, action):
+        if self.hand and self.online and self.relaxed():
+            self.robot.hand_input(self.ticket, action)
 
     def aligned(self):
         answer = self.state["enable_request"]

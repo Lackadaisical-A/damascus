@@ -45,6 +45,7 @@ import { usePreview } from './usePreview'
 import {
   type Snapshot,
   type MarkerSource,
+  type HandGrip,
   markerSource,
   markerWorkspace,
   type SurveyKind,
@@ -52,6 +53,7 @@ import {
   outcome,
   START,
   modeShortcut,
+  gripShortcut,
   objectPixel,
   targetHint,
 } from './config'
@@ -110,6 +112,18 @@ const rangeTitles = [
   'Reach left',
   'Reach right',
 ]
+
+const jawLabels: Record<HandGrip['state'], string> = {
+  free: 'Jaws relaxed',
+  opening: 'Opening',
+  closing: 'Closing',
+  open: 'Open',
+  closed: 'Closed',
+  paused: 'Paused',
+  limited: 'Load limit',
+  stalled: 'Travel stopped',
+  released: 'Load high · released',
+}
 
 function RangeProgress({
   step,
@@ -235,6 +249,40 @@ function App() {
         ? ['confirm', 'Recenter & follow']
         : actions[phase]
   const isVoice = !!s?.voice
+  const keysActive = !!(
+    hand &&
+    phase === 'teaching' &&
+    s?.handKeys &&
+    s.handGrip &&
+    online &&
+    !isVoice &&
+    !dialog &&
+    !drawing
+  )
+  const handSender = useRef(send)
+  useEffect(() => {
+    handSender.current = send
+  }, [send])
+  useEffect(() => {
+    if (!keysActive) return
+    const cancel = () => handSender.current('hand_grip', { target: 'cancel' })
+    const watch = () => {
+      if (document.hidden || !document.hasFocus()) return
+      handSender.current('hand_grip', { target: 'watch' })
+    }
+    const visibility = () => {
+      if (document.hidden) cancel()
+    }
+    const beat = window.setInterval(watch, 100)
+    window.addEventListener('blur', cancel)
+    document.addEventListener('visibilitychange', visibility)
+    return () => {
+      window.clearInterval(beat)
+      window.removeEventListener('blur', cancel)
+      document.removeEventListener('visibilitychange', visibility)
+      cancel()
+    }
+  }, [keysActive])
   const scanOpen = dialog === 'scan'
   const canRetryArm =
     !simulation && phase === 'preparing' && !s?.arm && !isVoice
@@ -300,7 +348,28 @@ function App() {
         !!drawing ||
         !!dialog ||
         (e.target instanceof HTMLElement &&
-          !!e.target.closest('input,textarea,select,[contenteditable]'))
+          !!e.target.closest(
+            'input,textarea,select,[contenteditable],[role="slider"]',
+          ))
+      const grip = gripShortcut(
+        e,
+        editing || e.defaultPrevented,
+        keysActive && !document.hidden,
+      )
+      if (grip) {
+        e.preventDefault()
+        send('hand_grip', { target: grip })
+        return
+      }
+      if (
+        keysActive &&
+        !editing &&
+        e.repeat &&
+        ['ArrowUp', 'ArrowDown'].includes(e.key)
+      ) {
+        e.preventDefault()
+        return
+      }
       if (modeShortcut(e, editing || !!pick)) {
         e.preventDefault()
         changeMode(simulation ? 'hardware' : 'simulation')
@@ -379,7 +448,7 @@ function App() {
       info: simulation
         ? 'Simulated wearable'
         : (s?.ports.slice(1).join(' + ') ?? '') +
-          (controls
+          (controls && !hand
             ? (controls.gripper_auto_hold ? ' · Auto grip' : ' · Direct grip') +
               (controls.load_stops_enabled
                 ? ` · Load stops at ${controls.max_load} arm / ${controls.gripper_max_load} gripper`
@@ -930,7 +999,7 @@ function App() {
                     : !s.registered
                       ? 'Choose Paper or Phone below the camera. Click the selected button to edit the marker size.'
                       : hand
-                        ? 'Setup reads the joints and gripper. You’ll confirm motor release separately.'
+                        ? 'Guide the arm by hand. During recording, ↑ opens and ↓ closes the gripper.'
                         : !s.wearable
                           ? 'Connect the PAUL boards on ' +
                             s.ports.slice(1).join(' and ') +
@@ -972,7 +1041,7 @@ function App() {
                           ' observations · ' +
                           clock(s.elapsed) +
                           (hand
-                            ? ' · Motors relaxed. Keep supporting the arm.'
+                            ? ` · Jaws ${Math.round(s.pose[5])}% open. Support the arm.`
                             : s.clawInput === 'center'
                               ? ' · Center the joystick to unlock grip control.'
                               : s.clawInput === 'waiting'
@@ -982,6 +1051,34 @@ function App() {
                                   : '')
                         : s.message}
             </p>
+            {hand && phase === 'teaching' && s?.handGrip && (
+              <div className="jawKeys">
+                {s.handKeys ? (
+                  <span>
+                    <kbd>↑</kbd> Open <kbd>↓</kbd> Close
+                  </span>
+                ) : (
+                  <span>Use the recording tab</span>
+                )}
+                <span role="status">{jawLabels[s.handGrip.state]}</span>
+                <small>
+                  {s.handGrip.powered
+                    ? 'Gripper powered'
+                    : 'Keys power jaws · Keep clear'}
+                  {' · Load '}
+                  {s.handGrip.load}/{s.handGrip.limit}
+                  {s.handGrip.peak >= s.handGrip.limit &&
+                    ` · Peak ${s.handGrip.peak}`}
+                </small>
+              </div>
+            )}
+            {hand &&
+              s?.jawPowered &&
+              !['teaching', 'relaxing'].includes(phase) && (
+                <small className="bridgeInfo">
+                  Gripper powered · Stop releases the jaws.
+                </small>
+              )}
             {s?.savedSkill && (
               <div className="savedNote">
                 {s.savedSkill.state === 'saving' ? (
@@ -1374,9 +1471,11 @@ function App() {
                   <p>
                     By hand uses the measured SO-101 joints and gripper. Rest
                     and support the arm before releasing torque. Guide it only
-                    after the page confirms all motors are relaxed. Finish
-                    teaching ends recording. Keep supporting the arm until it is
-                    resting. Stop does not turn torque back on.
+                    after recording starts. Tap ↑ to open or ↓ to close. The
+                    first press powers only the jaws. Keep fingers clear.
+                    Closing stops at 500 raw load counts or the end of travel.
+                    Sustained overload releases the jaws. Finish and Hold stop
+                    motion. Use Stop to release torque.
                   </p>
                 ) : (
                   <>
@@ -1397,9 +1496,9 @@ function App() {
                       The gripper holds its starting position during alignment.
                       When Teaching appears, center the stick, then move it
                       along Y to take control. After that, center means half
-                      open. Keep the stick at the opening you want while carrying
-                      the object. Click once to finish and preview on the digital
-                      twin.
+                      open. Keep the stick at the opening you want while
+                      carrying the object. Click once to finish and preview on
+                      the digital twin.
                     </p>
                   </>
                 )}

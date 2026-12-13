@@ -143,8 +143,10 @@ In **Real**, select **PAUL** or **By hand** next to **Session** before starting 
 
 1. Select **By hand → Start setup**. Setup reads the arm without starting alignment. No wearable is required.
 2. [Rest and support the arm](https://github.com/huggingface/lerobot/blob/main/src/lerobot/robots/so_follower/so_follower.py#L104-L109) and gripper before confirming. **The arm can fall when torque is released.** Check **The arm is resting and supported** and select **Release motors & teach**. This is the only action that starts recording by hand.
-3. Wait for **Recording by hand**. PAUL checks that all six motors report torque off. Keep supporting the arm and guide the joints and gripper through the transfer. PAUL uses the measured joint positions and gripper opening alongside the camera observations.
-4. Reveal the block, rest the arm securely and choose **Finish teaching** for a digital preview. **Finish** and **Stop** both leave the motors relaxed. Keep the arm supported. To resume powered following, select **PAUL** and go through setup and calibration again.
+3. Wait for **Recording by hand**. PAUL checks that all six motors report torque off. Support the arm as you guide it. You can move the jaws manually until you use an arrow key.
+4. **Keep fingers clear of the jaws.** Tap **↑** to open or **↓** to close. The first stroke powers only the gripper. The five arm motors stay relaxed. Each tap requests one stroke. The opposite arrow reverses direction. Only the tab that started this recording accepts the keys. Leaving the tab cancels movement.
+5. Watch the measured opening and load. At 500 raw counts, half the wearable setting, the controller cancels further travel and blocks another stroke in that direction until reversal. If the load persists for 120 ms, the gripper releases torque and can drop the object. This software cutoff uses sampled servo effort. Actual peaks can exceed 500 and the reading does not measure grip force.
+6. Release the object, rest the arm securely and select **Finish teaching** for the digital preview. **Finish**, **Hold** and **Esc** stop motion and leave a powered gripper energized. **Stop · Torque off** releases all six motors. Keep supporting the arm. The demo records measured joint positions and jaw travel alongside the camera observations. The [Instant Policy interface](https://github.com/vv19/instant_policy/blob/72281736672a555e9c9834eb15c225e2f1baaf93/README.md) uses binary gripper states and specifies no load target.
 
 ### PAUL wearable
 

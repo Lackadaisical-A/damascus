@@ -73,6 +73,7 @@ class Session:
         self.last_sample = 0
         self.live_query = False
         self.hand = False
+        self.hand_owner = None
         self.pad_scan = None
 
     def reset_take(self):
@@ -198,6 +199,7 @@ class Session:
         self.cancel_rollout.set()
         self.preview_id = None
         self.authorized = False
+        self.hand_owner = None
         self.covered.clear()
         self.ranges_only = False
         if self.rig:
@@ -219,7 +221,7 @@ class Session:
         elif self.hand and self.phase in {"relaxing", "teaching"}:
             reason = (
                 reason if error else "Recording stopped."
-            ) + " Support the arm. Motor torque is not restored."
+            ) + " Support the arm. Stop releases the gripper."
         self.hold(release=self.checking_off)
         if self.checking_off:
             self.off_requested_at = time.perf_counter()
@@ -515,6 +517,24 @@ class Session:
             self.speaker.say(self.notice)
 
     def command(self, action, **args):
+        if action == "hand_grip":
+            target = args.get("target")
+            if (
+                self.hand
+                and self.rig
+                and self.authorized
+                and self.phase == "teaching"
+                and self.hand_owner is not None
+                and args.get("owner") is self.hand_owner
+                and not self.voice_state
+                and self.now - self.last_heartbeat <= 1.5
+                and target in ("open", "close", "watch", "cancel")
+            ):
+                try:
+                    self.rig.hand_input(target)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    self.stop(str(exc), True)
+            return
         self.notice = ""
         try:
             if action == "stop":
@@ -748,6 +768,7 @@ class Session:
                     self.notice = "Support the arm at rest and check setup before releasing the motors."
                     return
                 self.rig.release_for_teaching()
+                self.hand_owner = args.get("owner")
                 self.authorized = True
                 self.set(
                     "relaxing",
@@ -870,7 +891,7 @@ class Session:
                 if self.hand:
                     self.set(
                         "ready",
-                        "Rest and support the arm and gripper. Releasing all six motors lets the arm fall if unsupported.",
+                        "Support the arm before releasing all six motors. During recording, the arrow keys power only the gripper.",
                         "",
                     )
                     return
@@ -913,7 +934,7 @@ class Session:
                     raise ValueError("Check the objects before hand teaching.")
                 self.set(
                     "teaching",
-                    "Motors relaxed. Support the arm and guide the joints and gripper by hand.",
+                    "Support the arm. Keep fingers clear of the jaws when using the arrow keys.",
                     "",
                 )
                 self.last_sample = now - 0.11
@@ -971,7 +992,7 @@ class Session:
     def countdown(self):
         self.set("countdown", "Hold still. Following starts in three seconds.")
 
-    def view(self, *, include_preview=True):
+    def view(self, *, include_preview=True, owner=None):
         rig = self.rig
         f = rig.frame if rig else None
         height = self.workspace.height
@@ -1014,6 +1035,27 @@ class Session:
             and not self.voice_state
             and not self.releasing,
             method="hand" if self.hand else "paul",
+            handKeys=bool(
+                self.hand
+                and self.phase == "teaching"
+                and self.authorized
+                and owner is not None
+                and owner is self.hand_owner
+            ),
+            handGrip=(
+                rig.state.get("hand_grip")
+                if self.hand
+                and rig
+                and rig.online
+                and isinstance(getattr(rig, "state", None), dict)
+                else None
+            ),
+            jawPowered=bool(
+                rig
+                and rig.online
+                and isinstance(getattr(rig, "state", None), dict)
+                and rig.state.get("torque", {}).get("gripper") == 1
+            ),
             points=table_points(cloud, self.sim),
             phase=self.phase,
             revision=self.revision,

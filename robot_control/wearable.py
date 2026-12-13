@@ -18,6 +18,7 @@ from pathlib import Path
 from robot_control.alignment import Alignment
 from robot_control.arm import BODY, JOINTS, Arm
 from robot_control.gestures import ClickGestures
+from robot_control.hand_grip import HandGrip
 from robot_control.joystick import JoystickClaw
 from robot_control.pose_scan import (
     SCAN_GRIP_CONTACT,
@@ -245,6 +246,8 @@ class WearableRobot:
         self.source_hub = None
         self.reference_state = None
         self.generation = 0
+        self.hand_grip = self.hand_command = None
+        self.hand_watch = -math.inf
         self.scan = self.scan_permit = None
         self.scan_failure = None
         self.pause_pending = None
@@ -306,6 +309,7 @@ class WearableRobot:
             self.commands = queue.Queue()
             self.pause_pending = None
             self.scan = self.scan_permit = None
+            self.hand_grip = self.hand_command = None
             self.enabled = self.aligning = False
             self.wrist_check = None
             self.alignment = None
@@ -429,6 +433,98 @@ class WearableRobot:
             )
             self.commands.put(("scan", self.generation, now, ticket))
 
+    def hand_input(self, ticket, action):
+        """The owning console may replace one pending stroke, never queue motion."""
+        if action not in ("open", "close", "cancel", "watch"):
+            return
+        with self.lock:
+            grip = self.hand_grip
+            if (
+                not ticket
+                or not grip
+                or grip.ticket != ticket
+                or grip.generation != self.generation
+                or self.closed.is_set()
+                or self.pause_pending
+            ):
+                return
+            self.hand_watch = self.timer()
+            if action != "watch":
+                self.hand_command = (action, self.hand_watch)
+
+    def hand_cycle(self, arm, positions, loads, torque, dt, started):
+        """Only the serial worker can energize the gripper, after verified release."""
+        grip = self.hand_grip
+        if self.enabled or self.claw.enabled or self.scan:
+            raise ValueError("Another controller is active during hand teaching.")
+        grip.verify(torque)
+        with self.lock:
+            command, self.hand_command = self.hand_command, None
+            watch = self.hand_watch
+        now = self.timer()
+        if grip.generation != self.generation or self.closed.is_set():
+            return None
+        if now - started >= 0.15 and (grip.powered or command):
+            raise ValueError("Stale hand gripper measurements.")
+        action = command[0] if command else None
+        if now - watch > grip.WATCH_SECONDS or (command and now - command[1] > 0.2):
+            action = "cancel"
+        current = positions["gripper"]
+        goal = grip.step(action, current, loads["gripper"], dt, now)
+        if grip.sustained_overload(now):
+            arm.release_hand_gripper()
+            grip.powered = False
+            grip.stop("released", current)
+            torque["gripper"] = 0
+            self.note("Hand teaching. Gripper released after sustained high load.")
+            return None
+        if goal is None:
+            return None
+        if not grip.powered:
+            # A tap only seeds the measured position. Verify all six torque
+            # bits before taking the first step in the next control cycle.
+            current = arm.validate_gripper()
+            grip.verify(
+                arm.bus.sync_read(
+                    "Torque_Enable", list(JOINTS), normalize=False, num_retry=0
+                )
+            )
+        with self.lock:
+            interrupted = (
+                grip.generation != self.generation
+                or self.closed.is_set()
+                or self.pause_pending
+            )
+            superseded = self.hand_command is not None
+        if interrupted:
+            grip.stop("paused", current)
+            return None
+        if superseded:
+            # Preserve a pending cancellation even if another key arrived
+            # while reading the gripper. Never enable on a stale tap.
+            if not grip.powered:
+                grip.stop("paused", current)
+                return None
+            goal = grip.stop("paused", current)
+        if self.timer() - started >= 0.15:
+            raise ValueError("Hand gripper read timed out.")
+        if not grip.powered:
+            if action not in ("open", "close") or not grip.low <= current <= grip.high:
+                raise ValueError("Invalid initial hand gripper position.")
+            arm.latch_gripper_and_enable(current)
+            grip.powered = True
+            grip.target = grip.best = current
+            torque.update(
+                arm.bus.sync_read(
+                    "Torque_Enable", list(JOINTS), normalize=False, num_retry=0
+                )
+            )
+            grip.verify(torque)
+            self.note("Hand teaching. Five arm motors relaxed. Gripper powered.")
+            return current
+        arm.move_gripper(goal)
+        return goal
+
     def refresh_scan(self, ticket, index):
         with self.lock:
             # A hold can cancel the permit between two published snapshots.
@@ -456,6 +552,7 @@ class WearableRobot:
             )
             self.pause_pending = (reason, release, self.clock())
             self.scan_permit = None
+            self.hand_command = None
 
     def snapshot(self):
         with self.lock:
@@ -598,11 +695,15 @@ class WearableRobot:
             self.haptics.stop(reason)
         scanning = self.scan
         with self.lock:
+            grip = self.hand_grip
+            self.hand_grip = self.hand_command = None
             if scanning:
                 self.scan_failure = (self.scan.ticket, reason)
             self.scan = None
             self.scan_permit = None
-        had_control = self.enabled or self.claw.enabled
+        had_control = self.enabled or self.claw.enabled or (grip and grip.powered)
+        if grip:
+            self.enable_reply(grip.ticket, False, reason)
         if self.wrist_check is not None:
             self.wrist_event = {**self.wrist_event, "state": "paused"}
             self.wrist_check = None
@@ -704,6 +805,10 @@ class WearableRobot:
             try:
                 if self.scan is not None:
                     raise ValueError("Stop the pose scan first.")
+                if self.hand_grip and command != "release_for_teaching":
+                    raise ValueError(
+                        "Finish hand teaching before enabling another controller."
+                    )
                 if command == "scan":
                     if self.enabled or self.claw.enabled or self.aligning:
                         raise ValueError("Stop following before calibration.")
@@ -743,7 +848,7 @@ class WearableRobot:
                 if command == "release_for_teaching":
                     if self.enabled or self.claw.enabled or self.aligning:
                         raise ValueError("Stop following before hand teaching.")
-                    # No wearable reference or commanded positions in hand mode.
+                    # Keyboard input is only accepted after all six releases.
                     arm.validate_motion()
                     arm.validate_gripper()
                     with self.lock:
@@ -753,6 +858,12 @@ class WearableRobot:
                     if cancelled or self.clock() - requested_at > 0.5:
                         raise ValueError("Motor release cancelled.")
                     torque = arm.release_for_teaching()
+                    with self.lock:
+                        self.hand_grip = HandGrip(
+                            request_id, generation, arm.limits("gripper")
+                        )
+                        self.hand_command = None
+                        self.hand_watch = -math.inf
                     self.note("Hand teaching. All six motors are relaxed.")
                     self.enable_reply(request_id, True, "Motor release verified.")
                     continue
@@ -853,6 +964,12 @@ class WearableRobot:
         limited = []
         flags = {}
         try:
+            if self.hand_grip is not None:
+                jaw = self.hand_cycle(
+                    arm, positions, loads, torque, dt, telemetry_started
+                )
+                if jaw is not None:
+                    targets["gripper"] = jaw
             # Inspect the same telemetry before issuing any following target.
             # The gripper stays latched until the first deliberate Y input.
             claw_target = None
@@ -981,6 +1098,10 @@ class WearableRobot:
                 self.pending_reply = None
             self.status.update(
                 sample_time=telemetry_started,
+                hand_grip_ticket=self.hand_grip.ticket if self.hand_grip else None,
+                hand_grip=self.hand_grip.status(loads["gripper"])
+                if self.hand_grip
+                else None,
                 scan_index=self.scan.index if self.scan is not None else None,
                 scan_settled=bool(self.scan and self.scan.settled),
                 scan_closing=bool(
@@ -1197,6 +1318,7 @@ class WearableRobot:
                 self.haptics.stop("robot controller stopped")
             scanning = self.scan
             self.scan = self.scan_permit = None
+            self.hand_grip = self.hand_command = None
             self.enabled = False
             self.aligning = False
             self.claw.pause("controller stopped")
@@ -1218,6 +1340,8 @@ class WearableRobot:
             with self.lock:
                 self.status.update(
                     connected=False,
+                    hand_grip=None,
+                    hand_grip_ticket=None,
                     enabled=False,
                     claw_enabled=False,
                     claw_input="off",

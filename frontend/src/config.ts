@@ -69,19 +69,17 @@ export function markerRight({
 }: Pick<Workspace, 'right' | 'travel'>) {
   return right - (travel ?? 0)
 }
-export function modeShortcut(
-  e: Pick<
-    KeyboardEvent,
-    | 'key'
-    | 'repeat'
-    | 'ctrlKey'
-    | 'altKey'
-    | 'metaKey'
-    | 'shiftKey'
-    | 'isComposing'
-  >,
-  editing: boolean,
-) {
+type Shortcut = Pick<
+  KeyboardEvent,
+  | 'key'
+  | 'repeat'
+  | 'ctrlKey'
+  | 'altKey'
+  | 'metaKey'
+  | 'shiftKey'
+  | 'isComposing'
+>
+function plainKey(e: Shortcut, editing: boolean) {
   return (
     !editing &&
     !e.repeat &&
@@ -89,9 +87,31 @@ export function modeShortcut(
     !e.altKey &&
     !e.metaKey &&
     !e.shiftKey &&
-    !e.isComposing &&
-    e.key.toLowerCase() === 'm'
+    !e.isComposing
   )
+}
+export function modeShortcut(e: Shortcut, editing: boolean) {
+  return plainKey(e, editing) && e.key.toLowerCase() === 'm'
+}
+export function gripShortcut(e: Shortcut, editing: boolean, active: boolean) {
+  if (!active || !plainKey(e, editing)) return null
+  return e.key === 'ArrowUp' ? 'open' : e.key === 'ArrowDown' ? 'close' : null
+}
+export type HandGrip = {
+  state:
+    | 'free'
+    | 'opening'
+    | 'closing'
+    | 'open'
+    | 'closed'
+    | 'paused'
+    | 'limited'
+    | 'stalled'
+    | 'released'
+  powered: boolean
+  load: number
+  peak: number
+  limit: number
 }
 type Geometry = {
   points?: number[][] | null
@@ -241,6 +261,9 @@ export type Snapshot = {
   wearable: boolean
   arm: boolean
   armStatus: string
+  handKeys?: boolean
+  handGrip?: HandGrip | null
+  jawPowered?: boolean
   clawInput?: 'off' | 'aligning' | 'center' | 'waiting' | 'active'
   ports: string[]
   policy: boolean

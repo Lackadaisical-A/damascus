@@ -103,6 +103,13 @@ class Arm:
         self.commanded = self.gripper_commanded = False
         return torque
 
+    def release_hand_gripper(self):
+        """Remove persistent jaw pressure without writing any arm register."""
+        self.bus.write("Torque_Enable", "gripper", 0, normalize=False, num_retry=0)
+        if self.bus.read("Torque_Enable", "gripper", normalize=False, num_retry=0) != 0:
+            raise ValueError("Could not verify hand gripper torque off.")
+        self.gripper_commanded = False
+
     def move_gripper(self, value):
         if not math.isfinite(value):
             raise ValueError("Non-finite gripper target")
