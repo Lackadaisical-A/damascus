@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from damascus.camera import Camera, Frame, base_projection
 from damascus.pad_detector import project
@@ -23,14 +24,15 @@ T[:3, :3] = np.column_stack((right, np.cross(forward, right), forward))
 PROJECTION = base_projection(T, K, 1280, 720)
 
 
-def scene(offset=(0, 0, 0), *, rim=True, body=True, lid=False):
+def scene(offset=(0, 0, 0), *, rim=True, body=True, lid=False, tilt=0):
     image = np.full((720, 1280, 3), 190, np.uint8)
     depth = np.zeros((720, 1280), np.float32)
 
     def paint(x, y, z, color):
-        uv, d = project(
-            PROJECTION, np.stack((x, y, z), axis=-1).reshape(-1, 3) + BASE + offset
-        )
+        xyz = np.stack((x, y, z), axis=-1).reshape(-1, 3)
+        hinge = np.array([-0.031, 0, 0.215])
+        moved = Rotation.from_euler("x", tilt, degrees=True).apply(xyz - hinge) + hinge
+        uv, d = project(PROJECTION, moved + BASE + offset)
         order = d.argsort()[::-1]
         u, v = np.rint(uv[order]).astype(int).T
         depth[v, u] = d[order]
@@ -115,6 +117,25 @@ def test_red_fingers_do_not_replace_lip_and_body_can_still_move():
     tcp[:3, 3] += shift
     assert observe(a, scene(shift), (tcp, True)) is not None
     assert a.tracking == "visible" and a.bottle.contact[2] > BASE[2] + 0.238
+
+
+def test_bottle_can_swing_on_the_rim_independently_of_the_wrist():
+    data = scene()
+    a = select(data[0])
+    observe(a, data)
+    tcp = np.eye(4)
+    contact = a.bottle.contact.copy()
+    tcp[:3, 3] = contact
+    observe(a, data, (tcp.copy(), True))
+    for i, angle in enumerate([0, 2, 10, 18, 24, 22, 18, 10, 10, 2, 0]):
+        offset = np.array([0, 0.015 * i, 0.042 + 0.001 * i])
+        tcp[:3, 3] = contact + offset
+        data = scene(offset, tilt=angle, rim=i % 6 != 2)
+        assert observe(a, data, (tcp.copy(), True)) is not None
+        assert a.tracking in ("partial", "visible")
+        assert a.bottle.pose[1, 2] == pytest.approx(
+            -np.sin(np.deg2rad(angle)), abs=0.025
+        )
 
 
 def test_pad_spacing_requires_one_inside_and_one_outside_close_to_the_lip():

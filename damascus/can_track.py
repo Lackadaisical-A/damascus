@@ -8,6 +8,7 @@ evidence that the gripper closed around the object.
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from scipy.optimize import least_squares
+from scipy.spatial.transform import Rotation
 
 from .bottle_track import CylinderTrack, Match, patch
 from .tracking import bins
@@ -51,6 +52,65 @@ def fit_wall(xy, radius, *, max_radius=0.039):
     ):
         raise ValueError("No clear curved wall. Click the middle of the can's side.")
     return fit.x[:2], r
+
+
+def carried_axis(pose, points, radius, height):
+    """Measure swing relative to the wrist from the visible cylindrical wall.
+
+    The original radius stays fixed. Fit lateral position and two slopes in
+    bottle coordinates, where a straight carry has zero slope. The resulting
+    pose is a search seed only, subject to the normal live wall tests.
+    """
+    local = (points - pose[:3, 3]) @ pose[:3, :3]
+    local[:, 2] -= height / 2
+    near = (np.abs(local[:, 2]) < 0.47 * height) & (
+        np.hypot(*local[:, :2].T) < radius + 0.070
+    )
+    sample = local[near]
+    if len(sample) < 200:
+        return None
+    sample = sample[:: max(1, len(sample) // 600)]
+    if np.ptp(sample[:, 2]) < height * 0.52:
+        return None
+
+    def residual(q):
+        dx = sample[:, 0] - q[0]
+        dy = sample[:, 1] - q[1]
+        z = sample[:, 2]
+        # Distance from each point to the line with direction (a,b,1).
+        a, b = q[2:]
+        return (
+            np.sqrt(
+                ((dy - z * b) ** 2 + (dx - z * a) ** 2 + (dx * b - dy * a) ** 2)
+                / (1 + a * a + b * b)
+            )
+            - radius
+        )
+
+    limit = np.array([0.052, 0.052, 0.46, 0.46])
+    fit = least_squares(
+        residual,
+        np.zeros(4),
+        bounds=(-limit, limit),
+        loss="soft_l1",
+        f_scale=0.003,
+        max_nfev=16,
+    )
+    good = np.abs(fit.fun) < 0.005
+    if (
+        not fit.success
+        or good.mean() < 0.55
+        or np.ptp(sample[good, 2]) < height * 0.52
+        or np.linalg.norm(fit.x[:2]) > 0.052
+    ):
+        return None
+    a, b = fit.x[2:]
+    slope = np.hypot(a, b)
+    tilt = np.array([-b, a, 0]) * (np.arctan(slope) / max(1e-8, slope))
+    out = pose.copy()
+    out[:3, :3] = pose[:3, :3] @ Rotation.from_rotvec(tilt).as_matrix()
+    out[:3, 3] += pose[:3, :2] @ fit.x[:2] + (pose[:3, 2] - out[:3, 2]) * height / 2
+    return out
 
 
 class CanTrack(CylinderTrack):
@@ -141,6 +201,20 @@ class CanTrack(CylinderTrack):
 
     def follow(self, pose, image, rows, cols, points, eye, floor, *, wider=False):
         data = image, rows, cols, points, eye, floor
+        if self.grip is not None and not wider:
+            seed = carried_axis(pose, points, self.radius, self.height)
+            if seed is not None:
+                try:
+                    fitted = self.fit(seed, *data)
+                except ValueError:
+                    fitted = None
+                if (
+                    fitted is not None
+                    and fitted.complete
+                    and np.linalg.norm(self.grip_point(fitted.pose) - self.grip[:3, 3])
+                    < 0.085
+                ):
+                    return fitted
         if pose[2, 2] > 0.998:
             return self.fit(pose, *data, wider=wider)
 

@@ -1,9 +1,11 @@
 """One state machine for the browser and wearable. No AI output can authorize alignment."""
 
+import json
 import logging
 import threading
 import time
 import uuid
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
@@ -13,7 +15,7 @@ from . import simulation as sim
 from . import voice
 from .grasp_check import hand_preview, hand_states, live_opening
 from .pad_scan import PadScan, idle_scan, pickup_projection, sensor_check
-from .policy import MAX_SAMPLES, validate_samples
+from .policy import BASE, MAX_SAMPLES, validate_samples
 from .rollout import MAX_QUERIES, geometry, table_points
 from .workspace import Workspace
 
@@ -30,12 +32,23 @@ MOTION = {
 }
 IDLE = {"idle", "stopped", "error", "preview"}
 MAX_COVER_SECONDS = 2.0
+TRACKING_REPORT = BASE / ".runtime" / "last-tracking-failure.local.json"
 RANGE_PROMPTS = {
     "c": "Bend your elbow as far as comfortable.",
     "d": "Your elbow can stay bent. Hold your upper arm at a comfortable height.",
     "e": "Face forward and reach comfortably to your left.",
     "f": "Keep facing forward and reach comfortably to your right.",
 }
+
+
+def save_tracking_report(rows):
+    """One bounded local trace. Keep images, audio and point clouds out of logs."""
+    try:
+        temp = TRACKING_REPORT.with_suffix(".tmp")
+        temp.write_text(json.dumps(rows, allow_nan=False), encoding="utf-8")
+        temp.replace(TRACKING_REPORT)
+    except (OSError, TypeError, ValueError):
+        logging.getLogger(__name__).exception("Could not save tracking diagnostics")
 
 
 def observation_gap(frame):
@@ -76,6 +89,7 @@ class Session:
         self.samples = []
         self.covered = []
         self.bridged = 0
+        self.tracking_history = deque(maxlen=100)
         self.prediction = self.job = self.voice_job = None
         self.preview_id = None
         self.cancel_rollout = threading.Event()
@@ -205,6 +219,8 @@ class Session:
         )
 
     def set(self, phase, message, prompt=None):
+        if phase == "teaching":
+            self.tracking_history.clear()
         self.phase, self.message = phase, message
         self.entered = self.now
         self.remaining, self.notice = 0, ""
@@ -238,6 +254,7 @@ class Session:
     def stop(
         self, reason="Stopped. The arm is on hold.", error=False, *, release=False
     ):
+        interrupted_take = error and self.phase == "teaching"
         interrupted = self.pad_scan if self.phase == "pad_scan" else None
         self.pad_scan = None
         self.checking_off = bool(release and self.rig and self.rig.online)
@@ -250,6 +267,8 @@ class Session:
                 reason if error else "Recording stopped."
             ) + " Support the arm. Stop releases the gripper."
         self.hold(release=self.checking_off,reason=reason)
+        if interrupted_take and self.tracking_history:
+            self.pool.submit(save_tracking_report, list(self.tracking_history))
         if self.checking_off:
             self.off_requested_at = time.perf_counter()
         self.cancel_input()
@@ -457,6 +476,25 @@ class Session:
             self.samples = hand_states(self.samples)
         self.save_take()
         self.start_prediction()
+
+    def trace_tracking(self, obs):
+        frame = self.rig.frame
+        quality = getattr(frame, "quality", None)
+        if not quality or (
+            self.tracking_history and self.tracking_history[-1]["stamp"] == frame.stamp
+        ):
+            return
+        self.tracking_history.append({
+            **quality,
+            "stamp": frame.stamp,
+            "elapsed": self.elapsed,
+            "state": frame.tracking,
+            "issues": frame.issues,
+            "method": "hand" if self.hand else "paul",
+            "object": "can" if frame.can else "bottle" if frame.bottle else "part",
+            "sample": "missing" if obs is None else "estimated" if obs.estimated else "measured",
+            "jawPctOpen": round(self.rig.pose[5], 1),
+        })
 
     def record(self, obs, now):
         """Keep covered observations provisional until the block reappears."""
@@ -1040,6 +1078,8 @@ class Session:
                     if self.sim
                     else self.rig.observe(allow_covered=True)
                 )
+                if self.rig:
+                    self.trace_tracking(obs)
                 self.record(obs, now)
                 if now - self.last_good > 0.5:
                     raise ValueError(observation_gap(self.rig.frame if self.rig else None))
@@ -1112,6 +1152,7 @@ class Session:
             reach=f.reach if f else None,
             targetIssues=(f.issues or {}) if f else {},
             tracking=f.tracking if f else "",
+            trackingQuality=getattr(f, "quality", None),
             bottle=getattr(f, "bottle", None),
             can=getattr(f, "can", None),
             covered=len(self.covered),

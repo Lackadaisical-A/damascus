@@ -6,7 +6,20 @@ import cv2
 import numpy as np
 
 from damascus.camera import Camera, Frame
-from damascus.live import FrameImages, stream_frames
+from damascus.live import FrameImages, LatestPair, stream_frames
+
+
+def test_slow_segmentation_only_sees_latest_pair_and_its_original_arm_reading():
+    queue = LatestPair()
+    for i in range(10):
+        queue.put(("rgb", "depth", i), ("jaw", i))
+    before_processing = time.perf_counter()
+    stamp, frames, jaw = queue.get()
+    assert frames == ("rgb", "depth", 9) and jaw == ("jaw", 9)
+    assert stamp <= before_processing and queue.skipped == 9
+    assert queue.get(0) is None
+    queue.put("next", None)
+    assert queue.get()[1:] == ("next", None)
 
 
 def test_sensor_jpeg_is_reused_and_views_are_lazy(monkeypatch):

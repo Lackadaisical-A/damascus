@@ -3,10 +3,34 @@
 import asyncio
 import time
 from contextlib import contextmanager
-from threading import Lock
+from threading import Condition, Lock
 
 import cv2
 import numpy as np
+
+
+class LatestPair:
+    """Single-slot handoff from the SDK. Timestamp before segmentation can stall."""
+
+    def __init__(self):
+        self.ready = Condition()
+        self.latest = None
+        self.skipped = 0
+
+    def put(self, frames, gripper):
+        stamp = time.perf_counter()
+        with self.ready:
+            if self.latest is not None:
+                self.skipped += 1
+            self.latest = stamp, frames, gripper
+            self.ready.notify()
+
+    def get(self, timeout=0.3):
+        with self.ready:
+            if not self.ready.wait_for(lambda: self.latest is not None, timeout):
+                return None
+            pair, self.latest = self.latest, None
+            return pair
 
 
 class FrameImages:

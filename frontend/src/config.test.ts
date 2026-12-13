@@ -87,6 +87,13 @@ it('distinguishes a bottle wall from just the cap', () => {
   expect(targetHint({ ...s, tracking: 'missing', targetIssues: { Block: 'Check cap' } })).toBe('Check cap')
 })
 
+it('distinguishes a shifted tray from a tray or part covered by fingers', () => {
+  const s = { registered: true, tracking: 'missing', covered: 3 } as Snapshot
+  expect(targetHint(s)).toContain('reappear')
+  expect(targetHint({ ...s, trackingQuality: { trayCovered: true } })).toContain('Tray covered')
+  expect(targetHint({ ...s, trackingQuality: { trayShifted: true, trayPct: 28 } })).toContain('28% depth match')
+})
+
 it('keeps the open rim guide separate from the bottle body and the tray', () => {
   const s = {
     registered: true,

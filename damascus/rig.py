@@ -369,6 +369,8 @@ class Rig:
         cloud = f.cloud
         if cloud is None and allow_covered and f.tracking == "covered":
             cloud = f.estimate
+        if cloud is None and allow_covered and getattr(self, "hand", False):
+            cloud = getattr(f, "provisional", None)
         if cloud is None:
             return None
         stamp, pose, opened = min(self.history, key=lambda x: abs(x[0] - f.stamp))

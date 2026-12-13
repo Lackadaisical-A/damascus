@@ -34,6 +34,8 @@ class BlockMemory:
         self.points = None
         self.grip = None
         self.appearance = None
+        self.near_grasp = False
+        self.jaw_fraction = self.foreground_fraction = 0.0
         self.covered = False
         self.matched = None
         self.intact = False
@@ -67,6 +69,8 @@ class BlockMemory:
         self.intact = False
         self.covered = False
         self.obstructed = False
+        self.near_grasp = False
+        self.jaw_fraction = self.foreground_fraction = 0.0
         if self.points is None or transform is None:
             return None
         # A closed jaw alone does not establish a grasp. Require a nearby
@@ -103,31 +107,73 @@ class BlockMemory:
         valid = (z > 0.09) & (z < 1.7)
         nearer = valid & (delta > 0.020)
         if occlusion_depth is not None:
-            # A suppressed jaw is evidence of cover only when it really is
-            # closer. Its pixels must never certify the selected surface.
+            # The rendered finger mask only removes depth that agrees with
+            # a measured jaw. At contact, that depth can be level with the
+            # selected face. Count it as cover, never as a surface match.
             raw = occlusion_depth[v, u]
             nearer |= (raw > 0.09) & (raw < camera[inside, 2] - 0.020)
+            if gripper is not None and occlusion_depth is not depth:
+                finger = (z == 0) & (raw > 0.09) & (raw <= camera[inside, 2] + 0.003)
+                self.jaw_fraction = float(finger.mean())
+                nearer |= finger
+        pixels = image[v, u]
+        reference = self.appearance[inside]
         same = (
             valid
             & (np.abs(delta) < 0.014)
-            & (np.max(np.abs(image[v, u] - self.appearance[inside]), axis=1) < 55)
+            & (np.max(np.abs(pixels - reference), axis=1) < 55)
         )
+        if model is not None and same.any():
+            same[same] = model.mask(pixels[same][None, :])[0]
+        if model is not None and self.jaw_fraction >= 0.10:
+            # A grey puck under the fingers can leave the learned brightness
+            # range. Accept a darker version of the same pixel only on the
+            # measured surface, never on removed jaws, holes or the bare desk.
+            brightness = (pixels.sum(axis=1) + 3.0) / (reference.sum(axis=1) + 3.0)
+            shade = np.max(abs(pixels - reference * brightness[:, None]), axis=1)
+            same |= (
+                valid
+                & (abs(delta) < 0.005)
+                & (brightness > 0.42)
+                & (brightness < 0.94)
+                & (shade < 9)
+            )
         if tray is not None:
             # The same surface cannot confirm both the part and its tray.
             ref = tray[v, u]
             same &= (ref == 0) | (z < ref - TRAY_TOLERANCE)
-        if model is not None and same.any():
-            same[same] = model.mask(image[v[same], u[same]][None, :])[0]
         # Require real foreground support. Missing depth or a bare table is
         # never evidence that something is covering the block.
-        self.covered = nearer.mean() >= 0.55
-        self.obstructed = nearer.mean() >= 0.06
+        self.foreground_fraction = float(nearer.mean())
+        self.covered = self.foreground_fraction >= 0.55 or (
+            self.jaw_fraction >= 0.22 and self.foreground_fraction >= 0.35
+        )
+        self.obstructed = self.foreground_fraction >= 0.06
+        if gripper is not None and (self.obstructed or self.jaw_fraction >= 0.04):
+            # A tall bottle can remain visible below the fingers even when
+            # the cylinder fit is lost. The wrist must be near the selected
+            # surface and part of the view must be blocked, not merely empty.
+            pad = gripper[0][:3, 3]
+            nearby = np.sum((self.points - pad) ** 2, axis=1) < 0.060**2
+            self.near_grasp = bool(
+                nearby.sum() >= 8 and (self.jaw_fraction >= 0.04 or same.sum() >= 12)
+            )
         support = minimum_pixels(len(self.points))
-        if same.sum() >= max(support, len(same) * 0.16):
+        # At closure most of a small object can lie behind the projected
+        # fingers. A surviving patch must span both dimensions, match the
+        # last observed surface and have independent, valid depth pixels.
+        contact = self.near_grasp and self.jaw_fraction >= 0.22 and model is not None
+        required = (
+            max(16, len(same) * 0.06) if contact else max(support, len(same) * 0.16)
+        )
+        if same.sum() >= required:
             pixels = np.unique(v[same] * w + u[same])
             rows, cols = np.divmod(pixels, w)
             pts, good = measured(rows, cols, depth, k, transform, surface)
-            if good.sum() >= max(min(50, support), len(same) * 0.15):
+            minimum = required if contact else max(min(50, support), len(same) * 0.15)
+            if good.sum() >= minimum and (
+                not contact or min(np.ptp(rows[good]), np.ptp(cols[good])) >= 3
+            ):
                 self.matched = (rows[good], cols[good], pts[good])
                 # Count unique measured pixels against the entire reference,
                 # including invalid and out-of-frame samples in the denominator.

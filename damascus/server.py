@@ -99,6 +99,7 @@ def app_for(simulate=False):
             "targetIssues": frame.issues if frame else {},
             "stableTargets": bool(frame and frame.stable),
             "tracking": frame.tracking if frame else "",
+            "trackingQuality": getattr(frame, "quality", None),
             "bottle": getattr(frame, "bottle", None),
             "can": getattr(frame, "can", None),
             "covered": len(s.covered),

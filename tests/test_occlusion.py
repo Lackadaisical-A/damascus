@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -73,6 +74,82 @@ def sample(t, estimated=False, x=0):
     cloud = np.zeros((2048, 3), "f")
     cloud[:1024, 0] = x
     return Observation([0] * 6, cloud, True, t, estimated)
+
+
+def test_level_jaw_mask_keeps_small_dark_patch_then_verifies_cover():
+    image, depth = scene()
+    t = Targets((select(68), select(213)))
+    assert t.segment(image, depth, K, POSE, TABLE.z)[1] is not None
+    raw = depth.copy()
+    # Both tips at the surface, with only 8% of the object peeking through.
+    depth[112:144, 55:87] = 0
+    depth[118:138, 68:72] = 0.445
+    grip = gripper(55, True)
+    _, cloud, _ = t.segment(image, depth, K, POSE, TABLE.z, gripper=grip, raw_depth=raw)
+    assert t.tracking == "partial" and t.estimate is None
+    assert t.quality["jawPct"] > 90 and t.quality["partPixels"] == 80
+    np.testing.assert_allclose(cloud[:1024, 2], 0.055, atol=1e-6)
+    depth[118:138, 68:72] = 0
+    assert (
+        t.segment(image, depth, K, POSE, TABLE.z, gripper=grip, raw_depth=raw)[1]
+        is None
+    )
+    assert t.tracking == "covered" and t.estimate is not None
+    # Identical invalid pixels without real jaw-depth evidence cannot certify cover.
+    t.segment(image, depth, K, POSE, TABLE.z, gripper=grip, raw_depth=depth)
+    assert t.tracking == "missing" and t.estimate is t.provisional is None
+    assert covered_frame(t)[1] is not None and t.tracking == "visible"
+
+
+def test_hand_only_pending_tray_requires_closer_obstruction_and_real_part():
+    t = Targets((select(68), select(213)))
+    covered_frame(t)
+    image, depth = scene()
+    region = np.s_[90:170, 174:290]
+    for z in [0.36, 0, 0.5]:
+        depth[region] = z
+        _, cloud, labels = t.segment(
+            image, depth, K, POSE, TABLE.z, gripper=gripper(55, True)
+        )
+        assert labels == ["Block"] and cloud is None and t.estimate is None
+        assert t.quality["trayCovered"] == (z == 0.36)
+        assert t.quality["trayShifted"] == (z == 0.50)
+        assert (t.provisional is not None) == (z == 0.36)
+        if z == 0.36:
+            np.testing.assert_allclose(t.provisional[1024:, 2], 0.020, atol=1e-6)
+    assert covered_frame(t)[1] is not None
+    assert t.provisional is None
+
+
+def test_provisional_never_counts_as_a_fresh_view_or_servo_observation():
+    frame = SimpleNamespace(
+        stamp=5,
+        cloud=None,
+        calibrated=True,
+        tracking="missing",
+        provisional=sample(5).cloud,
+    )
+    rig = SimpleNamespace(hand=False, frame=frame, history=[(5.01, [0] * 6, True)])
+    assert Rig.observe(rig, allow_covered=True) is None
+    rig.hand = True
+    assert Rig.observe(rig) is None
+    assert Rig.observe(rig, allow_covered=True).estimated
+    frame.stamp += 0.2
+    assert Rig.observe(rig, allow_covered=True) is None
+
+
+def test_tracking_report_is_bounded_and_local(monkeypatch, tmp_path):
+    path = tmp_path / "tracking.json"
+    monkeypatch.setattr("damascus.session.TRACKING_REPORT", path)
+    s = Session(None, Mock(ready=True), Mock(enabled=False))
+    s.set("teaching", "running")
+    for i in range(140):
+        s.tracking_history.append({"stamp": i, "jawPct": 5})
+    s.stop("Object tracking interrupted", error=True)
+    s.pool.shutdown(wait=True)
+    rows = json.loads(path.read_text())
+    assert len(rows) == 100 and rows[0]["stamp"] == 40 and rows[-1]["stamp"] == 139
+    s.close()
 
 
 def test_covered_frame_is_never_a_live_query():

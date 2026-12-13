@@ -1153,7 +1153,7 @@ function App() {
             )}
             {!!s?.covered && (
               <small className="bridgeInfo">
-                {partName(s)} hidden · waiting to verify its position
+                {s.trackingQuality?.trayCovered ? 'Tray' : partName(s)} hidden · waiting to verify its position
               </small>
             )}
             {phase === 'preview' && !simulation && active?.check?.problem && (

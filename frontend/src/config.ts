@@ -245,6 +245,12 @@ export type Snapshot = {
 
   method: 'paul' | 'hand'
   tracking: 'visible' | 'partial' | 'covered' | 'missing' | ''
+  trackingQuality?: {
+    trayCovered?: boolean
+    trayShifted?: boolean
+    trayPct?: number
+    jawPct?: number
+  } | null
   can?: {
     wallPixels: number
     diameterMm: number | null
@@ -344,6 +350,12 @@ export function partName(s?: Snapshot | null) {
 
 export function targetHint(s: Snapshot) {
   if (!s.registered) return 'Waiting for table alignment.'
+  if (s.trackingQuality?.trayShifted)
+    return 'Tray outline no longer fits · ' + s.trackingQuality.trayPct + '% depth match. Outline the tray again.'
+  if (s.trackingQuality?.trayCovered)
+    return 'Tray covered · reveal the tray to verify its position.'
+  if (s.covered && (s.tracking === 'missing' || s.tracking === 'covered'))
+    return 'Waiting for the part to reappear · reveal it within 2 seconds.'
   const cylinder = s.can ?? s.bottle
   if (cylinder) {
     const name = partName(s)

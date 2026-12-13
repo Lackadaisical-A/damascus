@@ -8,9 +8,9 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .fixed_camera import FixedCamera
 from .feedback import without_jaws
-from .live import FrameImages, FrameSignal
+from .fixed_camera import FixedCamera
+from .live import FrameImages, FrameSignal, LatestPair
 from .plane import Tracker, desk_width_hint, refine_plane, wide_table
 from .targets import Pick, Targets
 from .workspace import PIVOT_X, PIVOT_Z, Workspace
@@ -270,6 +270,8 @@ class Frame:
     reference: FixedCamera | None = None
     bottle: dict | None = None
     can: dict | None = None
+    quality: dict | None = None
+    provisional: np.ndarray | None = None
 
 
 class Camera:
@@ -378,7 +380,10 @@ class Camera:
             )
         align = ob.AlignFilter(align_to_stream=ob.OBStreamType.COLOR_STREAM)
         pipe.enable_frame_sync()
-        pipe.start(cfg)
+        # At 30 Hz a slow fit must not leave multiple old images queued.
+        # Snapshot the measured wrist at arrival, before alignment/decoding.
+        pairs = LatestPair()
+        pipe.start(cfg, lambda frames: pairs.put(frames, self.gripper))
         generation = -1
         tracker = Tracker()
         targets = None
@@ -391,10 +396,10 @@ class Camera:
             while not self.close_event.is_set():
                 if time.perf_counter() - last > 3:
                     raise ValueError("No synchronized RGB-D frames")
-                frames = pipe.wait_for_frames(300)
-                received = time.perf_counter()
-                if not frames:
+                pair = pairs.get()
+                if pair is None:
                     continue
+                received, frames, sample = pair
                 aligned = align.process(frames)
                 if not aligned:
                     continue
@@ -453,7 +458,6 @@ class Camera:
                     targets = Targets(picks, previous=targets)
                     last_reach = -10.0
                     visible_since = None
-                sample = self.gripper
                 grip = sample[1:3] if sample and abs(last - sample[0]) <= 0.075 else None
                 object_depth = depth
                 if grip and len(sample) == 4 and transform is not None and workspace.model_offsets:
@@ -527,6 +531,14 @@ class Camera:
                     fixed,
                     targets.bottle.report() if targets.bottle and transform is not None else None,
                     targets.can.report() if targets.can else None,
+                    {
+                        **targets.quality,
+                        "skipped": pairs.skipped,
+                        "processingMs": round((time.perf_counter() - last) * 1000),
+                        "armLagMs": round((last - sample[0]) * 1000) if sample else None,
+                        "rgbDepthMs": round((c.get_timestamp_us() - d.get_timestamp_us()) / 1000, 1),
+                    },
+                    targets.provisional,
                 )
                 self.error = ""
                 self.updates.notify()

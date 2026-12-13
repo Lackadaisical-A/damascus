@@ -8,8 +8,8 @@ import numpy as np
 
 from .bottle_track import BottleTrack, Cap
 from .can_track import CanTrack
-from .rim_track import RimTrack
 from .occlusion import TRAY_TOLERANCE, BlockMemory, measured, minimum_pixels
+from .rim_track import RimTrack
 from .tracking import Appearance, SurfaceTrack
 
 NAMES = ("Block", "Tray")
@@ -128,6 +128,9 @@ class Targets:
         same_tray = previous and picks[1] and previous.picks[1] is picks[1]
         self.tray_depth = previous.tray_depth if same_tray else None
         self.tray_pixels = previous.tray_pixels if same_tray else None
+        self.tray_reference = previous.tray_reference if same_tray else None
+        self.tray_covered = False
+        self.quality = {}
         self.track = None
         part = picks[0]
         # Recheck live pixels, but keep the other target's association when
@@ -170,7 +173,7 @@ class Targets:
         self.track = SurfaceTrack(region, depth, self.track.model)
         return region
 
-    def stationary_tray(self, image, depth, k, transform, surface, overlay):
+    def stationary_tray(self, image, depth, k, transform, surface, overlay, raw_depth):
         """Recheck the selected support at its original pixels, never the whole room."""
         pick = self.picks[1]
         rows, cols = self.tray_pixels
@@ -190,7 +193,23 @@ class Targets:
             hsv = cv2.split(cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV))
             gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
             good &= appearance(hsv, gray, pick, 0)[0] != 0
-        if good.sum() < max(60, len(rows) // 6):
+        count = int(good.sum())
+        self.quality["trayPct"] = round(count * 100 / len(rows))
+        raw = (depth if raw_depth is None else raw_depth)[rows, cols]
+        ref = self.tray_depth[rows, cols]
+        farther = np.mean((raw > ref + TRAY_TOLERANCE) & (raw < 1.7))
+        self.quality["trayShifted"] = bool(count < 0.5 * len(rows) and farther >= 0.22)
+        if count < max(60, len(rows) // 6):
+            # A moved tray exposes the *farther* desk. Only a measured
+            # foreground obstruction can temporarily cover a stationary tray.
+            closer = (raw > 0.09) & (raw < ref - 0.024)
+            self.tray_covered = bool(
+                self.tray_reference is not None
+                and closer.mean() > 0.55
+                and farther < 0.10
+            )
+            if self.tray_covered:
+                return None, "Tray covered. Reveal it briefly to verify its position."
             return None, "Tray moved or hidden."
         rows, cols = rows[good], cols[good]
         if transform is None:
@@ -344,10 +363,14 @@ class Targets:
         hsv = gray = valid = None
         overlay = cv2.convertScaleAbs(image, alpha=0.30)
         self.issues = {}
+        self.quality = {}
+        self.tray_covered = False
+        self.provisional = None
         self.estimate = None
         self.tracking = "missing"
         if transform is None:
             self.memory = BlockMemory()
+            self.tray_reference = None
             self.lost_since = None
             self.return_matches = 0
         rim = isinstance(self.bottle, RimTrack)
@@ -429,7 +452,7 @@ class Targets:
                 region, why = None, "Block obscured. Uncover it to resume tracking."
             elif i == 1 and self.tray_pixels is not None:
                 region, why = self.stationary_tray(
-                    image, depth, k, transform, surface, overlay
+                    image, depth, k, transform, surface, overlay, raw_depth
                 )
             else:
                 if valid is None:
@@ -472,9 +495,7 @@ class Targets:
                         )
                     self.tracking = "visible"
                 elif (
-                    not cylinder
-                    and region is None
-                    and self.memory.matched is not None
+                    not cylinder and region is None and self.memory.matched is not None
                 ):
                     region = self.memory.matched
                     self.tracking = "partial"
@@ -490,6 +511,17 @@ class Targets:
                     )
             else:
                 found[i] = region
+                if i == 1 and region[2] is not None and self.tray_reference is None:
+                    self.tray_reference = region[2][
+                        :: max(1, len(region[2]) // 2048)
+                    ].copy()
+        self.quality.update(
+            partPixels=len(found[0][0]) if 0 in found else 0,
+            trayPixels=len(found[1][0]) if 1 in found else 0,
+            trayCovered=self.tray_covered,
+            jawPct=round(100 * self.memory.jaw_fraction),
+            closerPct=round(100 * self.memory.foreground_fraction),
+        )
         labels, clouds = [], []
         for i, name in enumerate(NAMES):
             if i not in found:
@@ -530,6 +562,15 @@ class Targets:
             and found[1][2] is not None
         ):
             self.estimate = paired_cloud([self.memory.points, found[1][2]])
+        elif gripper is not None and transform is not None:
+            # Hand teaching only. A provisional frame is never a detection,
+            # a live policy query, or permission to continue a physical run.
+            # Require live support for one object plus occlusion evidence for
+            # the other. A missing tray or bare table cannot initiate a bridge.
+            if self.tray_covered and 0 in found:
+                self.provisional = paired_cloud([found[0][2], self.tray_reference])
+            elif self.tracking == "missing" and 1 in found and self.memory.near_grasp:
+                self.provisional = paired_cloud([self.memory.points, found[1][2]])
         cloud = None
         if len(clouds) == 2:
             cloud = paired_cloud(clouds)
