@@ -1,0 +1,309 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowLeft,
+  Box,
+  Crosshair,
+  LoaderCircle,
+  Scan,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react'
+import type { Preview, Snapshot } from './config'
+import Scene from './Scene'
+import LiveFeed from './LiveFeed'
+import Timeline from './Timeline'
+import TransferRun from './TransferRun'
+import { usePlayer } from './usePreview'
+import './stack.css'
+
+type Route = Preview & { revision: number; example: boolean }
+type Props = {
+  s: Snapshot
+  online: boolean
+  send: (action: string, extra?: object) => void
+}
+
+export default function StackPanel({ s, online, send }: Props) {
+  const view = s.stack!
+  const [height, setHeight] = useState(String(view.riseMm))
+  const [zoom, setZoom] = useState(true)
+  const [closeup, setCloseup] = useState(true)
+  const [mask, setMask] = useState(true)
+  const [preview, show] = useState<Route>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+  const running = s.phase === 'transfer'
+  const player = usePlayer(
+    preview,
+    preview?.transferId ?? 'example-' + preview?.revision,
+    running,
+  )
+  const locked = !online || !s.changeable || busy || running
+  const stale = preview && !running && preview.revision !== s.revision
+  const changeHeight = Number(height) !== view.riseMm
+  useEffect(() => () => request.current?.abort(), [])
+  async function check(example: boolean) {
+    if (locked) return
+    const c = new AbortController()
+    request.current = c
+    setBusy(true)
+    show(undefined)
+    setError('')
+    try {
+      const r = await fetch('/api/stack/check?example=' + example, {
+        method: 'POST',
+        signal: c.signal,
+      })
+      const body = await r.json()
+      if (!r.ok)
+        throw Error(body.detail || 'Check the camera and reconnect the arm.')
+      show(body)
+    } catch (e) {
+      if (!c.signal.aborted)
+        setError(e instanceof Error ? e.message : 'Could not check route.')
+    } finally {
+      if (!c.signal.aborted) setBusy(false)
+    }
+  }
+  const notice =
+    s.arm && s.notice?.startsWith('Connecting to the SO-101') ? '' : s.notice
+  const issue = view.issues.join(' ')
+  const ready = s.stableTargets && s.registered && !issue && !changeHeight
+  return (
+    <main className="stackPage">
+      <div className="topline">
+        <div>
+          <div className="kicker">
+            <span /> PAUL STACK · CAD ROUTE
+          </div>
+          <h1>Ring on peg</h1>
+        </div>
+        <button
+          className="again"
+          disabled={locked}
+          onClick={() => send('pick', { target: 'standard' })}
+        >
+          <ArrowLeft /> Teaching
+        </button>
+      </div>
+      <div className="stackGrid">
+        <section className="panel stackCamera">
+          <div className="bar">
+            <h2>
+              <Scan /> Workspace
+            </h2>
+            <div className="flex items-center gap-2">
+              <div className="tabs">
+                <button aria-pressed={!mask} onClick={() => setMask(false)}>
+                  RGB
+                </button>
+                <button aria-pressed={mask} onClick={() => setMask(true)}>
+                  Guides
+                </button>
+              </div>
+              <button
+                className="icon"
+                aria-label={zoom ? 'Show full camera' : 'Zoom camera'}
+                onClick={() => setZoom(!zoom)}
+              >
+                {zoom ? <ZoomOut /> : <ZoomIn />}
+              </button>
+            </div>
+          </div>
+          <div className={'picture stackFeed' + (zoom ? ' cropped' : '')}>
+            <LiveFeed
+              mode={mask ? 'mask' : 'rgb'}
+              alt="Ring and peg on the worktable"
+            />
+          </div>
+          <div className="stackFits">
+            {(['ring', 'peg'] as const).map((part, i) => (
+              <div key={part}>
+                <b>{i ? 'Peg' : 'Ring'}</b>
+                <span>
+                  {view[part]
+                    ? view[(part + 'Fit') as 'ringFit' | 'pegFit'] +
+                      (i && view.pegEdges ? '% base edge · ' : '% outline · ') +
+                      view[(part + 'RangeMm') as 'ringRangeMm' | 'pegRangeMm'] +
+                      ' mm from pivot'
+                    : 'Searching'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+        <section className="panel stackTwin">
+          <div className="bar">
+            <h2>
+              <Box />{' '}
+              {running
+                ? 'Measured arm'
+                : preview?.example
+                  ? 'Example route'
+                  : preview
+                    ? 'Checked path'
+                    : 'Live layout'}
+            </h2>
+            <div className="tabs">
+              <button aria-pressed={!closeup} onClick={() => setCloseup(false)}>
+                Arm
+              </button>
+              <button aria-pressed={closeup} onClick={() => setCloseup(true)}>
+                Grip
+              </button>
+            </div>
+          </div>
+          <div className="armScene">
+            <Scene
+              twin
+              reset={0}
+              closeup={closeup}
+              floor={s.floor}
+              workspace={s.workspace}
+              pose={running ? s.pose : (player.scene?.pose ?? s.pose)}
+              ring={running ? view.ring : (player.scene?.ring ?? view.ring)}
+              support={preview?.ring ?? view.ring}
+              peg={running ? view.peg : (preview?.peg ?? view.peg)}
+              prediction={running ? null : preview}
+              cursor={player.scene?.index}
+            />
+            {preview && !running && (
+              <div className="hud topLeft">
+                {player.scene?.frame?.label ?? 'Start'}
+              </div>
+            )}
+          </div>
+          {preview && !running ? (
+            <Timeline player={player} taught />
+          ) : (
+            <div className="stackLegend">
+              Ø28 mm opening · Ø16 mm shaft · 6 mm radial clearance
+            </div>
+          )}
+        </section>
+      </div>
+      <section className="panel stackRun">
+        <div>
+          <h2>
+            <Crosshair /> Vertical rim pinch
+          </h2>
+          <p>
+            Fixed pad inside · moving pad outside. Lower onto the tapered tip,
+            open and withdraw.
+          </p>
+          <div className="stackHeight">
+            <label>
+              Ring support{' '}
+              <input
+                type="number"
+                min="0"
+                max="40"
+                step="0.1"
+                value={height}
+                disabled={locked}
+                onChange={(e) => setHeight(e.target.value)}
+              />{' '}
+              mm
+            </label>
+            {changeHeight && (
+              <button
+                disabled={
+                  locked ||
+                  !height ||
+                  !Number.isFinite(Number(height)) ||
+                  Number(height) < 0 ||
+                  Number(height) > 40
+                }
+                onClick={() => {
+                  show(undefined)
+                  setError('')
+                  send('pick', { target: 'stack', height: Number(height) })
+                }}
+              >
+                Apply
+              </button>
+            )}
+            <small>0 for the table, 20–40 for a deeper pinch</small>
+          </div>
+          <p className={ready ? 'stackGood' : 'stackWarn'} role="status">
+            {running
+              ? s.message
+              : !online
+                ? 'Console disconnected.'
+                : changeHeight
+                  ? 'Apply the support height before checking.'
+                  : issue ||
+                    (ready
+                      ? 'Both outlines stable. Check the path with the arm resting high and clear.'
+                      : 'Checking the two outlines…')}
+          </p>
+        </div>
+        <div className="stackActions">
+          {s.arm ? (
+            <div className="flex gap-3">
+              <button
+                className="again"
+                disabled={locked}
+                onClick={() => check(true)}
+              >
+                Preview example
+              </button>
+              <button
+                className="primary"
+                disabled={locked || !ready}
+                onClick={() => check(false)}
+              >
+                {busy ? <LoaderCircle /> : <Scan />} Check real path
+              </button>
+            </div>
+          ) : (
+            <button
+              className="again"
+              disabled={locked}
+              onClick={() => send('scan_connect')}
+            >
+              Connect SO-101
+            </button>
+          )}
+          {preview?.example && (
+            <p>
+              Example only · Uses the dashed positions and a raised start. It
+              cannot move the arm.
+            </p>
+          )}
+          {preview?.transferId && !changeHeight && (
+            <div className="realPath">
+              <TransferRun
+                key={preview.transferId}
+                station={s}
+                online={online}
+                revision={preview.revision}
+                send={send}
+                token={preview.transferId}
+                feedback={false}
+                gap={preview.clearanceMm}
+              />
+            </div>
+          )}
+          {!running &&
+            (error ||
+              notice ||
+              stale ||
+              ['stopped', 'error'].includes(s.phase)) && (
+              <p className="stackWarn" role="status">
+                {error || notice || s.message}
+              </p>
+            )}
+          {!running && !preview?.transferId && (
+            <p>
+              Use one dark ring and stand on a light surface. Center them on the
+              gold and mint guides. Start with empty jaws at least 100 mm above
+              the table.
+            </p>
+          )}
+        </div>
+      </section>
+    </main>
+  )
+}

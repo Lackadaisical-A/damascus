@@ -25,6 +25,7 @@ from .rig import Rig
 from .rollout import teaching
 from .session import MOTION, Session
 from .skills import Skills
+from .stack_run import stack_api
 from .voice import Speaker
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,7 @@ def app_for(simulate=False):
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     app.include_router(library)
+    app.include_router(stack_api)
 
     @app.middleware("http")
     async def local_only(request, call_next):
@@ -100,6 +102,7 @@ def app_for(simulate=False):
             "stableTargets": bool(frame and frame.stable),
             "tracking": frame.tracking if frame else "",
             "trackingQuality": getattr(frame, "quality", None),
+            "stack": getattr(frame, "stack", None),
             "bottle": getattr(frame, "bottle", None),
             "can": getattr(frame, "can", None),
             "covered": len(s.covered),

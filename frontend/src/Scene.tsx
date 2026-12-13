@@ -12,6 +12,10 @@ import {
 } from './config'
 
 type Props = {
+  ring?: number[]
+  peg?: number[]
+  support?: number[]
+  closeup?: boolean
   twin?: boolean
   reviewing?: boolean
   floor?: number
@@ -67,6 +71,7 @@ export default function Scene(props: Props) {
     current.current = props
   }, [props])
   const twin = !!props.twin
+  const closeup = !!props.closeup
   const tableZ = props.floor ?? 0
   const railHomeY = (props.workspace?.travel ?? 0) / 1000
   const markerX = 0.0388353 + (props.workspace?.forward ?? 0) / 1000
@@ -145,6 +150,11 @@ export default function Scene(props: Props) {
                 : new V(-0.035, -0.59, 0.55)
           ).multiplyScalar(scale),
         )
+      if (closeup) {
+        // Look across the closing axis so the two pads stay distinguishable.
+        controls.target.set(0.23, 0.038, tableZ + 0.071)
+        camera.position.copy(controls.target).add(new V(0.163, -0.325, 0.234))
+      }
       controls.update()
       dirty = true
     }
@@ -444,6 +454,29 @@ export default function Scene(props: Props) {
     gap.frustumCulled = false
     gap.renderOrder = 5
     scene.add(gap)
+    // Lathed cross sections of PAUL_Stack.3mf in millimetres.
+    function turned(profile: number[][], color: number) {
+      const shape = new T.LatheGeometry(
+        profile.map(([r, z]) => new T.Vector2(r / 1000, z / 1000)), 96,
+      )
+      const node = new T.Mesh(shape, new T.MeshStandardMaterial({
+        color, roughness: 0.34, metalness: 0.23, emissive: color,
+        emissiveIntensity: 0.26, side: T.DoubleSide,
+      }))
+      node.rotation.x = Math.PI / 2
+      node.visible = false
+      scene.add(node)
+      return node
+    }
+    const roll = turned([
+      [16,0],[19.5,0],[20,0.5],[20,1.4],[18,3.4],[18,6.1],[17.7,6.5],
+      [18,6.9],[18,8.6],[17.7,9],[18,9.4],[18,11.1],[17.7,11.5],[18,11.9],
+      [18,14.8],[18.8,15.6],[18.8,16.6],[17.6,18],[14.6,18],[14,17.4],[14,2],[16,0],
+    ], 0xffa83e)
+    const post = turned([
+      [0,0],[44.4,0],[45,0.6],[45,4],[43,6],[12.5,6],[8,12],[8,62],[3.1,74.5],[1,76],[0,76],
+    ], 0x53dbc0)
+    const pedestal = turned([[0,0],[39,0],[39,1],[0,1]], 0x977bb3)
     const clearTrace = () => {
       while (trace.children.length) {
         const node = trace.children[0] as T.Line
@@ -467,6 +500,9 @@ export default function Scene(props: Props) {
         p.goal,
         p.block,
         p.blockYaw,
+        p.ring,
+        p.peg,
+        p.support,
         p.tray,
         p.mode,
         p.points,
@@ -475,6 +511,15 @@ export default function Scene(props: Props) {
       if (key === stamp && !dirty && traceSource === p.prediction) return
       stamp = key
       dirty = false
+      roll.visible = !!p.ring
+      post.visible = !!p.peg
+      pedestal.visible = !!p.support && p.support[2] > tableZ + 0.001
+      if (p.support) {
+        pedestal.position.set(p.support[0], p.support[1], tableZ)
+        pedestal.scale.y = Math.max(0, (p.support[2] - tableZ) * 1000)
+      }
+      if (p.ring) roll.position.fromArray(p.ring)
+      if (p.peg) post.position.fromArray(p.peg)
       if (robot) setRobotPose(robot, p.goal || p.pose || START)
       clouds.forEach((dots, i) => {
         const coords = p.points?.[i]
@@ -500,7 +545,7 @@ export default function Scene(props: Props) {
         traceSource = p.prediction
         if (traceSource) {
           const { frames, origin } = traceSource
-          const taught = frames[0]?.time !== undefined
+          const taught = !traceSource.ring && frames[0]?.time !== undefined
           const color = taught ? 0xd6a6ff : 0x84ffe5
           const vertices = frames.map((f) => new V().fromArray(f.xyz))
           const path = new T.Line(
@@ -533,7 +578,7 @@ export default function Scene(props: Props) {
             geometry,
             new T.PointsMaterial({
               vertexColors: true,
-              size: taught ? 0.006 : 0.009,
+              size: traceSource.ring ? 0.0025 : taught ? 0.006 : 0.009,
               transparent: true,
               depthTest: false,
               fog: false,
@@ -600,7 +645,7 @@ export default function Scene(props: Props) {
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [twin, tableZ, markerX, markerY, railHomeY, side, rise, markerYaw])
+  }, [twin, closeup, tableZ, markerX, markerY, railHomeY, side, rise, markerYaw])
   return (
     <div className="scene" ref={container}>
       {issue && <p className="sceneError">{issue}</p>}

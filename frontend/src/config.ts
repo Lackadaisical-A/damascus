@@ -113,11 +113,26 @@ export type HandGrip = {
   peak: number
   limit: number
 }
+export type StackView = {
+  ring?: number[]
+  peg?: number[]
+  riseMm: number
+  ringFit?: number
+  pegFit?: number
+  pegEdges?: boolean
+  ringRangeMm?: number
+  pegRangeMm?: number
+  supportPct?: number
+  issues: string[]
+}
 type Geometry = {
+  ring?: number[]
+  peg?: number[]
   points?: number[][] | null
   cube?: number[]
 }
 export type PreviewFrame = Geometry & {
+  label?: string
   pose: number[]
   xyz: number[]
   reachable?: boolean
@@ -168,6 +183,7 @@ type TipComparison = {
 }
 
 export type Snapshot = {
+  stack?: StackView | null
   transferActive?: boolean
   transferFeedback?: {
     attempt: number
@@ -486,7 +502,9 @@ export function sampleScene(p: Preview, fraction: number) {
   if ((p.queries || cube) && from && current.points) {
     points = [lerp(from[0], current.points[0]), from[1]]
   }
+  const priorRing = previous?.ring ?? p.ring
   return {
+    ring: priorRing && current.ring ? lerp(priorRing, current.ring) : undefined,
     pose: lerp(before, current.pose),
     points,
     cube,

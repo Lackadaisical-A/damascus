@@ -1,0 +1,302 @@
+"""PAUL Stack: register the dark roll and tapered stand on the calibrated table.
+
+The CAD outlines provide centers, never point clouds for Instant Policy.
+Lengths are metres in base_link unless identified as mm or pixels.
+"""
+
+import cv2
+import numpy as np
+
+from .workspace import PIVOT_X
+
+# PAUL_Stack.3mf, in the as-printed orientation. The bore has a chamfer.
+RING_RADIUS = 0.020
+BORE = 0.014
+RING_HEIGHT = 0.018
+SHAFT = 0.008
+TOP = 0.076
+BASE_RADIUS = 0.045
+BASE_HEIGHT = 0.006
+GUIDE_RING = (0.240, -0.038)
+GUIDE_PEG = (0.223, 0.114)
+ANGLE = np.linspace(0, 2 * np.pi, 64, endpoint=False)
+UNIT = np.column_stack([np.cos(ANGLE), np.sin(ANGLE)])
+GOLD = (38, 167, 255)
+MINT = (189, 243, 86)
+
+
+def plane(pixel, k, transform, height):
+    ray = transform[:3, :3] @ np.linalg.solve(k, [*pixel, 1.0])
+    if ray[2] > -0.10:
+        raise ValueError("Table plane is out of view.")
+    return transform[:3, 3] + ray * ((height - transform[2, 3]) / ray[2])
+
+
+def project(points, k, transform):
+    camera = (points - transform[:3, 3]) @ transform[:3, :3]
+    uvw = camera @ k.T
+    return uvw[..., :2] / np.maximum(uvw[..., 2:], 0.01)
+
+
+def circle(center, radius, k, transform):
+    xyz = np.column_stack([UNIT * radius, np.zeros(len(UNIT))]) + center
+    return project(xyz, k, transform).astype(np.float32)
+
+
+def shape(center, k, transform, ring):
+    profile = (
+        [(0.020, 0.001), (0.018, 0.014), (0.0188, 0.0166)]
+        if ring
+        else [(0.045, 0.001), (0.045, 0.004)]
+    )
+    contours = [circle(center + [0, 0, z], r, k, transform) for r, z in profile]
+    return cv2.convexHull(np.vstack(contours))
+
+
+def overlap(contour, predicted):
+    a = cv2.convexHull(contour.astype(np.float32))
+    intersection = cv2.intersectConvexConvex(a, predicted)[0]
+    return intersection / max(
+        cv2.contourArea(a) + cv2.contourArea(predicted) - intersection, 1
+    )
+
+
+def tall_pixels(depth, k, transform, floor, center, radius, minimum):
+    """Support near the vertical post, excluding its disk, table and shadows."""
+    p = project(np.array([center, center + [0, 0, TOP]]), k, transform)
+    x, y = np.maximum(np.floor(p.min(0)).astype(int) - 18, 0)
+    x1, y1 = np.ceil(p.max(0)).astype(int) + 19
+    z = depth[y:y1, x:x1]
+    v, u = np.nonzero((z > 0.09) & (z < 1.7))
+    camera = np.column_stack((x + u, y + v, np.ones(len(u)))) @ np.linalg.inv(k).T
+    xyz = (camera * z[v, u, None]) @ transform[:3, :3].T + transform[:3, 3]
+    ok = (np.linalg.norm(xyz[:, :2] - center[:2], axis=1) < radius) & (
+        (xyz[:, 2] > floor + minimum) & (xyz[:, 2] < floor + TOP + 0.005)
+    )
+    return xyz[ok]
+
+
+def stand_axis(image, depth, k, transform, floor, seed):
+    """Locate the base even when a held ring joins the post in the image.
+
+    Use the prior only to place radial searches. Each accepted ray needs
+    dark plastic inside, a measured edge and light table beyond it. Require
+    broad coverage, a circular fit in table coordinates and a real post.
+    """
+    radii = np.arange(31, 59.1, 0.5)
+    center = np.array(seed, dtype=float)
+    center[2] = floor + BASE_HEIGHT / 2
+    probes = np.zeros((len(UNIT), len(radii), 3))
+    probes[:, :, :2] = UNIT[:, None] * radii[None, :, None] / 1000
+    uv = project(center + probes, k, transform).astype(np.float32)
+    strip = cv2.cvtColor(
+        cv2.remap(image, uv, None, cv2.INTER_LINEAR), cv2.COLOR_BGR2GRAY
+    )
+    light = strip > 112
+    good = (light[:, :9].sum(1) <= 1) & (light[:, -9:].sum(1) >= 8)
+    # Cross the same intensity threshold as the initial silhouette, with
+    # subpixel interpolation so raster rounding need not shift the axis.
+    idx = np.clip(light.argmax(1), 1, len(radii) - 1)
+    row = np.arange(len(UNIT))
+    a = strip[row, idx - 1].astype(float)
+    b = strip[row, idx].astype(float)
+    edge = radii[idx - 1] + 0.5 * np.clip((112 - a) / np.maximum(b - a, 1), 0, 1)
+    points = UNIT * edge[:, None]
+    for threshold in (3.0, 1.8, 1.5):
+        if good.sum() < 38 or len(np.unique(row[good] // 8)) < 7:
+            return None
+        # Solve in mm. Refit the visible disk after removing rays that
+        # struck the post, gripper or carried ring instead of the base.
+        design = np.column_stack([2 * points[good], np.ones(good.sum())])
+        fit = np.linalg.lstsq(design, edge[good] ** 2, rcond=None)[0]
+        offset = fit[:2]
+        radius = np.linalg.norm(points - offset, axis=1)
+        mid = np.median(radius[good])
+        good &= abs(radius - mid) < threshold
+    if good.sum() < 38 or not 43 < mid < 49 or np.linalg.norm(offset) > 9:
+        return None
+    center[:2] += offset / 1000
+    center[2] = floor
+    post = tall_pixels(depth, k, transform, floor, center, 0.014, 0.026)
+    if len(post) < 27 or (post[:, 2] > floor + 0.045).sum() < 6:
+        return None
+    if np.count_nonzero(post[:, 2] < floor + 0.052) < 20:
+        return None
+    pixels = project(
+        np.array(seed)
+        + np.column_stack((points[good] / 1000, np.full(good.sum(), BASE_HEIGHT / 2))),
+        k,
+        transform,
+    )
+    return center, len(post), np.rint(pixels).astype(np.int32)
+
+
+def check_support(depth, k, transform, center):
+    """Check the measured light surface immediately around a ring."""
+    uv = np.rint(
+        np.vstack([circle(center, r, k, transform) for r in (0.024, 0.027, 0.030)])
+    ).astype(int)
+    u, v = uv.T
+    keep = (u >= 0) & (u < depth.shape[1]) & (v >= 0) & (v < depth.shape[0])
+    u, v = u[keep], v[keep]
+    rays = np.column_stack([u, v, np.ones(len(u))]) @ np.linalg.inv(k).T
+    heights = (rays @ transform[2, :3]) * depth[v, u] + transform[2, 3]
+    return float(np.count_nonzero(abs(heights - center[2]) < 0.0045) / len(uv))
+
+
+def find_pair(image, depth, k, transform, floor, rise):
+    """Fit outer silhouettes using the CAD heights and the camera projection.
+
+    The Orbbec sometimes returns the table through the small black ring.
+    Require a real centered opening as well as support at the stated height.
+    Reject multiple candidates instead of guessing which roll is intended.
+    """
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    binary = cv2.inRange(gray, 0, 112)
+    contours, hierarchy = cv2.findContours(
+        binary, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE
+    )
+    candidates = [[], []]
+    for i, outline in enumerate(contours):
+        if hierarchy[0, i, 3] >= 0 or len(outline) < 8:
+            continue
+        x, y, w, h = cv2.boundingRect(outline)
+        if min(w, h) < 15 or max(w, h) > 185 or min(x, y) < 1:
+            continue
+        area = cv2.contourArea(outline)
+        if area < 280 or area < 0.49 * w * h:
+            continue
+        ellipse, axes, _ = cv2.fitEllipse(outline)
+        for kind, (radius, base, mid) in enumerate(
+            ((RING_RADIUS, floor + rise, 0.009), (BASE_RADIUS, floor, 0.003))
+        ):
+            try:
+                center = plane(ellipse, k, transform, base + mid)
+            except ValueError:
+                continue
+            center[2] = base
+            if center[0] < 0.10 or np.linalg.norm(center[:2]) > 0.48:
+                continue
+            projected = circle(center, radius, k, transform)
+            if not 0.81 < max(axes) / max(np.ptp(projected, axis=0)) < 1.24:
+                continue
+            expected = shape(center, k, transform, kind == 0)
+            # Perspective shifts an ellipse's image center toward the camera.
+            # Register the projected CAD silhouette, including the stepped rim,
+            # before treating the central ray as the bore or post axis.
+            for _ in range(2):
+                shift = np.array(ellipse) - cv2.fitEllipse(expected)[0]
+                ray = project(center + [0, 0, mid], k, transform) + shift
+                center = plane(ray, k, transform, base + mid)
+                center[2] = base
+                expected = shape(center, k, transform, kind == 0)
+            score = overlap(outline, expected)
+            if score < (0.79 if kind == 0 else 0.87):
+                continue
+            if kind == 0:
+                hole = hierarchy[0, i, 2]
+                valid = False
+                while hole >= 0:
+                    c = contours[hole]
+                    m = cv2.moments(c)
+                    if 0.045 * area < m["m00"] < 0.46 * area:
+                        offset = np.array([m["m10"], m["m01"]]) / m["m00"] - ellipse
+                        if np.linalg.norm(offset) < max(axes) * 0.13:
+                            valid = True
+                            break
+                    hole = hierarchy[0, hole, 0]
+                if not valid:
+                    continue
+                evidence = check_support(depth, k, transform, center)
+            else:
+                fit = stand_axis(image, depth, k, transform, floor, center)
+                if fit is None:
+                    continue
+                center, evidence, _ = fit
+            candidates[kind].append((center, score, evidence, outline))
+    return candidates
+
+
+def guide(overlay, k, transform, xyz, radius, label, color):
+    curve = circle(np.asarray(xyz), radius, k, transform)
+    coords = np.rint(curve).astype(np.int32)
+    for i in range(0, len(coords), 4):
+        cv2.polylines(overlay, [coords[i : i + 3]], False, color, 2, cv2.LINE_AA)
+    x, y = np.rint(curve.mean(0)).astype(int)
+    cv2.drawMarker(overlay, (x, y), color, cv2.MARKER_CROSS, 10, 1)
+    cv2.putText(
+        overlay,
+        label,
+        (x + 12, y - 3),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.54,
+        color,
+        2,
+        cv2.LINE_AA,
+    )
+
+
+def measure_stack(image, depth, k, transform, floor, rise, overlay, prior_peg=None):
+    report = {"riseMm": round(rise * 1000, 1), "issues": []}
+    if transform is None:
+        report["issues"].append("Show the paper marker to register the table.")
+        return report
+    ring, peg = find_pair(image, depth, k, transform, floor, rise)
+    if not peg and prior_peg is not None:
+        fit = stand_axis(image, depth, k, transform, floor, prior_peg)
+        if fit is not None:
+            axis, evidence, pixels = fit
+            report["pegEdges"] = True
+            peg = [(axis, len(pixels) / len(UNIT), evidence, pixels)]
+    for name, found, color in (("ring", ring, GOLD), ("peg", peg, MINT)):
+        if len(found) != 1:
+            if name == "peg" and len(found) > 1:
+                report["ambiguousPeg"] = True
+            report["issues"].append(
+                f"Show one {name} on a light background."
+                if not found
+                else f"Several possible {name}s. Leave just one in view."
+            )
+            continue
+        center, score, evidence, outline = found[0]
+        report[name] = center.tolist()
+        report[name + "Fit"] = round(score * 100)
+        if name == "peg" and report.get("pegEdges"):
+            for point in outline:
+                cv2.circle(overlay, point, 2, color, -1, cv2.LINE_AA)
+        else:
+            cv2.drawContours(overlay, [outline], -1, color, 2, cv2.LINE_AA)
+        if name == "ring":
+            report["supportPct"] = round(evidence * 100)
+            if evidence < 0.64:
+                report["issues"].append(
+                    "Check the support height and show its flat top around the ring."
+                )
+        else:
+            report["postPixels"] = evidence
+            top = np.rint(project(center + [0, 0, TOP], k, transform)).astype(int)
+            cv2.drawMarker(overlay, tuple(top), color, cv2.MARKER_CROSS, 14, 2)
+        distance = np.linalg.norm(center[:2] - [PIVOT_X, 0])
+        report[name + "RangeMm"] = round(distance * 1000)
+        if not 0.165 <= distance <= 0.240 or center[0] < 0.195:
+            report["issues"].append(f"Move the {name} to the dashed guide.")
+    if "ring" in report and "peg" in report:
+        gap = np.linalg.norm(np.subtract(report["ring"][:2], report["peg"][:2]))
+        if gap < 0.118:
+            report["issues"].append(
+                "Separate the ring and peg centers by at least 118 mm."
+            )
+    if 0 < rise < 0.020:
+        report["issues"].append("Use the bare table or a 20–40 mm support.")
+    if report["issues"]:
+        guide(
+            overlay,
+            k,
+            transform,
+            [*GUIDE_RING, floor + rise],
+            RING_RADIUS,
+            "Ring",
+            GOLD,
+        )
+        guide(overlay, k, transform, [*GUIDE_PEG, floor], BASE_RADIUS, "Peg", MINT)
+    return report

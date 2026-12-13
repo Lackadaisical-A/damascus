@@ -272,6 +272,7 @@ class Frame:
     can: dict | None = None
     quality: dict | None = None
     provisional: np.ndarray | None = None
+    stack: dict | None = None
 
 
 class Camera:
@@ -316,12 +317,22 @@ class Camera:
             else None
         )
 
-    def pick(self, target, x=None, y=None, outline=None):
+    def pick(self, target, x=None, y=None, outline=None, *, height=0):
         f = self.current()
-        if f is None or target not in ("block", "tray", "bottle", "can", "rim"):
+        if target == "standard":
+            self.picks = (None, None)
+            self.frame = None
+            return
+        if f is None or target not in ("block", "tray", "bottle", "can", "rim", "stack"):
             raise ValueError("Select the object or tray on the live RGB image.")
         picks = list(self.picks)
-        if target == "bottle":
+        if picks[0] and picks[0].stack_mm is not None:
+            picks = [None, None]
+        if target == "stack":
+            if type(height) not in (int, float) or not 0 <= height <= 40:
+                raise ValueError("Enter the support height in millimetres, from 0 to 40.")
+            picks = [Pick(0, 0, None, 0, stack_mm=height), None]
+        elif target == "bottle":
             picks[0] = Pick.bottle(f.color, x, y)
         elif target == "rim":
             picks[0] = Pick.rim(f.color, x, y)
@@ -475,7 +486,13 @@ class Camera:
                 )
                 if contact is not None and grip and len(sample) == 4 and workspace.model_offsets:
                     targets.bottle.check_pads(grip[0], sample[3])
-                if cloud is None or targets.tracking != "visible":
+                if targets.stack is not None:
+                    reach = None
+                    if targets.stack["issues"]:
+                        visible_since = None
+                    elif visible_since is None:
+                        visible_since = last
+                elif cloud is None or targets.tracking != "visible":
                     reach = None
                     visible_since = None
                 elif visible_since is None:
@@ -491,7 +508,7 @@ class Camera:
                         mask,
                         k,
                         transform,
-                        grip[0] if grip is not None else None,
+                        grip[0] if grip is not None and targets.stack is None else None,
                         cloud[:1024]
                         if cloud is not None and targets.tracking == "visible"
                         else None,
@@ -539,6 +556,7 @@ class Camera:
                         "rgbDepthMs": round((c.get_timestamp_us() - d.get_timestamp_us()) / 1000, 1),
                     },
                     targets.provisional,
+                    targets.stack,
                 )
                 self.error = ""
                 self.updates.notify()

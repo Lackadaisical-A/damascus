@@ -280,6 +280,8 @@ class Session:
     def prepare(self, redo=False):
         if self.phase not in IDLE | {"ready", "preparing"}:
             raise ValueError("Stop the current demonstration first.")
+        if self.stack_pending():
+            raise ValueError("Exit Ring on peg before starting a teaching session.")
         if self.hand and redo:
             raise ValueError("Choose PAUL to recalibrate the wearable.")
         self.hold()
@@ -786,12 +788,18 @@ class Session:
                 and self.rig
                 and self.phase in IDLE | {"preparing", "ready"}
             ):
+                if args.get("target") in ("stack", "standard") and (
+                    self.phase not in IDLE or self.samples or self.library_run or self.voice_state
+                ):
+                    self.notice = "Finish the current session before changing tasks."
+                    return
                 try:
                     self.rig.camera.pick(
                         args["target"],
                         args.get("x"),
                         args.get("y"),
                         args.get("outline"),
+                        **({"height": args.get("height", 0)} if args["target"] == "stack" else {}),
                     )
                 except ValueError as exc:
                     self.notice = str(exc)
@@ -1109,6 +1117,14 @@ class Session:
     def countdown(self):
         self.set("countdown", "Hold still. Following starts in three seconds.")
 
+    def stack_pending(self):
+        camera = getattr(self.rig, "camera", None)
+        picks = getattr(camera, "picks", None)
+        pick = picks[0] if isinstance(picks, tuple) and picks else None
+        if getattr(pick, "stack_mm", None) is not None:
+            return {"riseMm": pick.stack_mm, "issues": ["Waiting for fresh camera measurements."]}
+        return None
+
     def view(self, *, include_preview=True, owner=None):
         rig = self.rig
         f = rig.frame if rig else None
@@ -1153,6 +1169,7 @@ class Session:
             targetIssues=(f.issues or {}) if f else {},
             tracking=f.tracking if f else "",
             trackingQuality=getattr(f, "quality", None),
+            stack=getattr(f, "stack", None) or self.stack_pending(),
             bottle=getattr(f, "bottle", None),
             can=getattr(f, "can", None),
             covered=len(self.covered),

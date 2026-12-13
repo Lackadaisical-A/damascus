@@ -62,6 +62,7 @@ import Calibration, { MarkerSwitch } from './Calibration'
 import Survey from './Survey'
 import PadScan from './PadScan'
 import LiveFeed from './LiveFeed'
+import StackPanel from './StackPanel'
 import './styles.css'
 import './skills.css'
 
@@ -573,6 +574,9 @@ function App() {
           )}
         </div>
       </header>
+      {s?.stack && !simulation ? (
+        <StackPanel s={s} online={online} send={send} />
+      ) : (
       <main inert={!!drawing || scanOpen}>
         <div className="topline">
           <div>
@@ -705,6 +709,17 @@ function App() {
             {s && !simulation && (
               <div className="objectStrip">
                 <div className="objectButtons">
+                  <button
+                    className="stackEntry"
+                    disabled={!s.camera || !canChange || !!s.samples || !['idle', 'stopped', 'error'].includes(s.phase)}
+                    onClick={() => {
+                      choose('')
+                      zoom('')
+                      send('pick', { target: 'stack', height: 0 })
+                    }}
+                  >
+                    <Orbit /> Ring on peg
+                  </button>
                   {(['rim', 'bottle', 'can'] as const).map((key) => {
                     const active = key === 'can' ? !!s.can : !!s.bottle && (key === 'rim') === (s.bottle.rimVisible !== undefined)
                     const found = active && s.registered && s.tracking === 'visible'
@@ -1305,6 +1320,7 @@ function App() {
           </form>
         </section>
       </main>
+      )}
       {drawing && canDraw && s && (
         <Survey
           key={drawing + JSON.stringify(s.workspace)}

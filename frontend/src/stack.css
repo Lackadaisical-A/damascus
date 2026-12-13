@@ -1,0 +1,153 @@
+.objectButtons .stackEntry {
+  background: #30233d;
+  border-color: #644e80;
+  color: #ebdaff;
+}
+.stackGrid,
+.stackRun {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(340px, 1fr);
+  gap: var(--gap);
+}
+.stackCamera,
+.stackTwin {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.stackTwin {
+  background: radial-gradient(
+    ellipse at 55% 70%,
+    #392950,
+    #1c1726 64%,
+    #12111a
+  );
+}
+.stackFeed.picture {
+  aspect-ratio: 16 / 9;
+  flex: none;
+  min-height: 0;
+  height: auto;
+}
+.stackFeed.cropped > img {
+  transform: scale(1.85);
+  transform-origin: 16% 66%;
+}
+.stackFits,
+.stackLegend,
+.stackHeight {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+.stackFits {
+  padding: 15px 20px;
+  justify-content: space-between;
+}
+.stackFits b {
+  color: #ffbd76;
+  margin-right: 9px;
+}
+.stackFits div + div b,
+.stackGood {
+  color: #81efcc;
+}
+.stackFits span,
+.stackLegend {
+  font-family: var(--mono);
+}
+.stackLegend {
+  padding: 14px 18px;
+  justify-content: center;
+}
+.stackTwin .armScene {
+  min-height: 240px;
+}
+.stackRun {
+  padding: 22px 24px;
+  gap: 24px;
+}
+.stackRun > div {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.stackRun p {
+  font-size: 13px;
+  line-height: 1.55;
+}
+.stackRun p:not(.stackGood, .stackWarn) {
+  color: #bdb8c9;
+}
+.stackWarn {
+  color: #ffcc8d;
+}
+.stackHeight input {
+  width: 65px;
+  margin-left: 6px;
+  background: #101017;
+  color: white;
+  padding: 5px 7px;
+  font: 13px var(--mono);
+  border-radius: 7px;
+  border: 1px solid #494354;
+}
+.stackHeight button {
+  color: var(--plum);
+}
+.stackHeight small {
+  font-size: 12px;
+}
+.stackRun .primary {
+  min-width: 150px;
+  padding: 0 12px;
+}
+.stackRun .primary:disabled {
+  opacity: 0.5;
+}
+.stackActions > div {
+  flex-wrap: wrap;
+}
+.stackActions .realPath {
+  margin: 0;
+}
+.stackPage .again {
+  padding: 0 16px;
+}
+@media (max-width: 1060px) {
+  .stackGrid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .stackRun {
+    grid-template-columns: 1fr 1fr;
+    padding: 18px;
+  }
+  .stackHeight {
+    gap: 8px;
+  }
+  .stackTwin .armScene {
+    min-height: 185px;
+  }
+}
+@media (max-width: 775px) {
+  .stackGrid,
+  .stackRun {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stackTwin .armScene {
+    min-height: 265px;
+  }
+  .stackPage .bar {
+    height: 50px;
+  }
+  .stackPage h2 {
+    font-size: 14px;
+  }
+  .stackPage .tabs button {
+    padding: 0 8px;
+  }
+}

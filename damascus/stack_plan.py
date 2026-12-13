@@ -1,0 +1,279 @@
+"""Measured PAUL Stack geometry to an encoder-checked SO-101 route.
+
+Only this module produces waypoints. Coordinates from the client are never
+accepted. The preview uses the quantized goals and the same joint interpolation
+as TransferDrive, including the fitted shoulder correction.
+"""
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from robot_control.transfer import Route, check_range
+
+from .encoder import swept_poses
+from .policy import BOUNDS, tool
+from .scan_tip import geometry
+from .simulation import vertical_pose
+from .stack_vision import (
+    BASE_HEIGHT,
+    BORE,
+    GUIDE_PEG,
+    GUIDE_RING,
+    RING_HEIGHT,
+    SHAFT,
+    TOP,
+)
+from .transfer_plan import clearance, decode, hull
+from .workspace import PIVOT_X
+
+OPEN = 12.0
+CLOSED = 1.65  # approximately 5 mm at the tapered pad tips
+CRUISE = 0.128
+THREAD = 0.074  # Only the rounded 2 mm of the taper enters before release.
+SETTLED = BASE_HEIGHT
+
+
+@dataclass(frozen=True)
+class StackLayout:
+    ring: tuple
+    peg: tuple
+    floor: float
+
+    @property
+    def raised(self):
+        return self.ring[2] - self.floor > 0.019
+
+    @property
+    def grip_z(self):
+        # The pad origin is above the last 6 mm of the fixed finger.
+        return 0.013 if self.raised else 0.0203
+
+    @property
+    def inside(self):
+        return 0.01315 if self.raised else 0.01375
+
+    @classmethod
+    def example(cls, floor, rise=0):
+        return cls((*GUIDE_RING, floor + rise), (*GUIDE_PEG, floor), floor)
+
+    def check(self):
+        if not np.isfinite([*self.ring, *self.peg, self.floor]).all():
+            raise ValueError("Invalid camera measurement.")
+        rise = self.ring[2] - self.floor
+        if (rise != 0 and not 0.01999 <= rise <= 0.04001) or abs(
+            self.peg[2] - self.floor
+        ) > 0.001:
+            raise ValueError("Check the ring support and stand heights.")
+        if np.linalg.norm(np.subtract(self.ring[:2], self.peg[:2])) < 0.118:
+            raise ValueError("Separate the stand and support.")
+        for point in (self.ring, self.peg):
+            radius = np.linalg.norm(np.subtract(point[:2], [PIVOT_X, 0]))
+            if not 0.165 <= radius <= 0.240 or point[0] < 0.195:
+                raise ValueError("Place the ring and stand near their guides.")
+
+
+def center_of_grip(pose, layout):
+    """Bottom center of the bore relative to the fixed pad inside it."""
+    t = tool(pose)
+    return t[:3, 3] + t[:3, 0] * layout.inside + t[:3, 2] * layout.grip_z
+
+
+def rim_distances(pose, center):
+    """Signed clearance at each finger against the printed, chamfered lip.
+
+    The moving finger must approach the *outside*. The fixed finger must
+    enter the bore, staying on the inside of that same short arc.
+    """
+    t = tool(pose)
+    mesh, n = geometry(pose[5])
+    delta = mesh[:n] @ t[:3, :3].T + (t[:3, 3] - center)
+    z = delta[:, 2] * 1000
+    r = np.hypot(*delta[:, :2].T) * 1000
+    inner = np.interp(z, [0, 2, 17.4, 18], [16, 14, 14, 14.6])
+    outer = np.interp(
+        z, [0, 1.4, 3.4, 14.8, 15.6, 16.6, 18], [19.5, 20, 18, 18, 18.8, 18.8, 17.6]
+    )
+    axial = np.maximum(z - 18, -z)
+    return np.array(
+        [
+            np.maximum(axial, inner - r)[:15000].min(),
+            np.maximum(axial, r - outer)[15000:].min(),
+        ]
+    )
+
+
+def aligned(layout, point, height, opening, back=0):
+    """Solve downward IK for the selected side of the bore."""
+    xy = np.subtract(point[:2], [PIVOT_X, 0])
+    radial = xy / np.linalg.norm(xy)
+    target = xy - back * radial
+    tip = target + layout.inside * radial
+    for _ in range(3):
+        pose = vertical_pose(
+            -math.degrees(math.atan2(tip[1], tip[0])),
+            np.linalg.norm(tip),
+            height + layout.grip_z,
+            opening,
+        )
+        if pose is None:
+            raise ValueError("A vertical pose is outside joint travel. Use the guides.")
+        error = target + [PIVOT_X, 0] - center_of_grip(pose, layout)[:2]
+        if np.linalg.norm(error) < 0.00025:
+            return list(map(float, pose))
+        tip += error
+    raise ValueError("Could not center the ring between the pads.")
+
+
+def moves(layout, initial):
+    layout.check()
+    ring, peg, floor = layout.ring, layout.peg, layout.floor
+    high = floor + CRUISE
+    mid = (high + ring[2]) / 2
+    # Insert the fixed pad in the hole before moving radially out to the
+    # inner lip. Do not translate while the outer finger closes.
+    hover = aligned(layout, ring, high, initial[5], 0.006)
+    grip = aligned(layout, ring, ring[2], OPEN)
+    thread = aligned(layout, peg, floor + THREAD, CLOSED)
+    return [
+        ("Approach", hover),
+        ("Set opening", [*hover[:5], OPEN]),
+        ("Lower", aligned(layout, ring, mid, OPEN, 0.006)),
+        ("Straddle", aligned(layout, ring, ring[2], OPEN, 0.006)),
+        ("Align", grip),
+        ("Grip", [*grip[:5], CLOSED]),
+        ("Lift", aligned(layout, ring, mid, CLOSED)),
+        ("Clear post", aligned(layout, ring, high, CLOSED)),
+        ("Over peg", aligned(layout, peg, high, CLOSED)),
+        ("Above tip", aligned(layout, peg, floor + 0.090, CLOSED)),
+        ("Thread", thread),
+        ("Release", [*thread[:5], OPEN]),
+        ("Withdraw", aligned(layout, peg, high, OPEN)),
+    ]
+
+
+def check_obstacles(pose, layout, *, low=False):
+    """Minimum clearance under the complete jaw mesh and above the post."""
+    gap = clearance(pose, layout.floor)
+    tcp = tool(pose)
+    jaw = hull(round(pose[-1])) @ tcp[:3, :3].T + tcp[:3, 3]
+    ring, peg = (np.asarray(c) for c in (layout.ring, layout.peg))
+    # Away from the pickup keep the standard 18 mm transit clearance.
+    # Only a vertical, unraised lip pinch can enter the 12–18 mm band.
+    # The measured 10 mm floor interlock stays active throughout.
+    at_lip = (
+        low
+        and not layout.raised
+        and np.linalg.norm(center_of_grip(pose, layout)[:2] - ring[:2]) < 0.012
+    )
+    if gap < (0.012 if at_lip else 0.018):
+        raise ValueError("Raise the empty arm above the fixtures before checking.")
+    # The pickup platform is limited to a 100 mm diameter footprint.
+    at_pick = np.linalg.norm(jaw[:, :2] - ring[:2], axis=1) < 0.055
+    if np.any(at_pick & (jaw[:, 2] < ring[2] + 0.003)):
+        raise ValueError("The jaws would skim the ring support.")
+    if not low and gap < TOP + 0.020:
+        raise ValueError("Start with the empty jaws at least 100 mm above the table.")
+    above = jaw[:, 2] - layout.floor
+    peg_radius = np.interp(
+        above,
+        [0, 0.006, 0.012, 0.062, 0.0745, TOP],
+        [0.045, 0.045, SHAFT, SHAFT, 0.0031, 0.001],
+    )
+    at_peg = np.linalg.norm(jaw[:, :2] - peg[:2], axis=1) < peg_radius + 0.004
+    if np.any(at_peg & (above < TOP + 0.003)):
+        raise ValueError("A jaw would touch the peg.")
+    return gap
+
+
+def plan_stack(layout, start, encoder, bounds):
+    """Return a checked route and preview, with no access to the serial bus."""
+    limits = (*encoder.limits, bounds)
+    origin = encoder.raw_pose(start, bounds)
+    check_range(origin, limits)
+    check_obstacles(start, layout)
+    previous = np.array(start, dtype=float)
+    frames, goals = [], []
+    ring = np.asarray(layout.ring)
+    holding = False
+    minimum = math.inf
+    time = 0.0
+    for label, target in moves(layout, start):
+        raw = encoder.raw_pose(target, bounds)
+        check_range(raw, limits, margin=True)
+        goals.append((label, raw))
+        q = np.asarray(decode(raw, encoder, bounds))
+        span = max(abs(q - previous))
+        segment = swept_poses(previous, q, max(2, math.ceil(span)), encoder)
+        for i, pose in enumerate(segment[1:], 1):
+            if np.any(
+                (np.deg2rad(pose[:5]) < BOUNDS[0]) | (np.deg2rad(pose[:5]) > BOUNDS[1])
+            ):
+                raise ValueError("Pose outside the SO-101 joint range.")
+            gap = check_obstacles(
+                pose, layout, low=label not in ("Approach", "Set opening")
+            )
+            minimum = min(minimum, gap)
+            final = i == len(segment) - 1
+            if (
+                label in ("Lower", "Straddle", "Align")
+                and gap < layout.ring[2] - layout.floor + RING_HEIGHT + 0.003
+            ) and min(rim_distances(pose, ring)) < -0.50:
+                raise ValueError(
+                    "The entry would catch the ring. Move it toward its guide."
+                )
+            if label == "Grip" and final:
+                contacts = rim_distances(pose, ring)
+                if max(abs(contacts)) > 0.75:
+                    raise ValueError(
+                        "The pads must pinch the inner and outer rim together."
+                    )
+                holding = True
+            if holding:
+                ring = center_of_grip(pose, layout)
+                error = np.linalg.norm(ring[:2] - layout.peg[:2])
+                if label == "Over peg" and ring[2] < layout.floor + TOP + 0.020:
+                    raise ValueError("The carry would clip the post.")
+                if (
+                    ring[2] < layout.floor + TOP + 0.003
+                    and BORE - SHAFT - 0.003 < error < 0.034
+                ):
+                    raise ValueError("The ring cannot clear the shaft.")
+                if label == "Release" and final:
+                    if error > 0.002 or abs(ring[2] - layout.floor - THREAD) > 0.002:
+                        raise ValueError("The taper is outside the bore at release.")
+                    holding = False
+            time += (0.32 + span / 24) / (len(segment) - 1)
+            if final or i % 3 == 0:
+                frames.append(
+                    {
+                        "pose": pose.tolist(),
+                        "xyz": tool(pose)[:3, 3].tolist(),
+                        "label": label,
+                        "ring": ring.tolist(),
+                        "time": time,
+                        "holding": holding,
+                        "reachable": True,
+                    }
+                )
+        if label == "Release":
+            # Free fall along the guide is illustrative. Do not count this
+            # as evidence of physical success.
+            ring = np.array([*layout.peg[:2], layout.floor + SETTLED])
+            time += 0.28
+            frames.append(
+                {**frames[-1], "time": time, "ring": ring.tolist(), "label": "Settle"}
+            )
+        previous = q
+    route = Route(origin, tuple(goals), limits)
+    route.validate(origin, limits)
+    return route, {
+        "start": list(start),
+        "origin": tool(start)[:3, 3].tolist(),
+        "frames": frames,
+        "ring": list(layout.ring),
+        "peg": list(layout.peg),
+        "reason": "stack",
+        "clearanceMm": int(minimum * 1000),
+    }

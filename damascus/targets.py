@@ -10,6 +10,7 @@ from .bottle_track import BottleTrack, Cap
 from .can_track import CanTrack
 from .occlusion import TRAY_TOLERANCE, BlockMemory, measured, minimum_pixels
 from .rim_track import RimTrack
+from .stack_vision import measure_stack
 from .tracking import Appearance, SurfaceTrack
 
 NAMES = ("Block", "Tray")
@@ -36,6 +37,7 @@ class Pick:
     model: Appearance | Cap | None = None
     is_can: bool = False
     is_rim: bool = False
+    stack_mm: float | None = None
 
     @classmethod
     def rim(cls, image, x, y):
@@ -131,6 +133,7 @@ class Targets:
         self.tray_reference = previous.tray_reference if same_tray else None
         self.tray_covered = False
         self.quality = {}
+        self.stack = None
         self.track = None
         part = picks[0]
         # Recheck live pixels, but keep the other target's association when
@@ -373,6 +376,19 @@ class Targets:
             self.tray_reference = None
             self.lost_since = None
             self.return_matches = 0
+        if self.picks[0] and self.picks[0].stack_mm is not None:
+            overlay = cv2.convertScaleAbs(image, alpha=0.68)
+            self.stack = measure_stack(
+                image, depth, k, transform, surface, self.picks[0].stack_mm / 1000, overlay,
+                prior_peg=(self.stack or {}).get("peg"),
+            )
+            labels = [name.title() for name in ("ring", "peg") if name in self.stack]
+            if len(labels) == 2:
+                self.tracking = "visible"
+            self.issues = {"Stack": " ".join(self.stack["issues"])} if self.stack["issues"] else {}
+            # CAD registration has its own controller. It must never feed
+            # fabricated geometry into a recording or a policy query.
+            return overlay, None, labels
         rim = isinstance(self.bottle, RimTrack)
         prediction = self.memory.inspect(
             image,

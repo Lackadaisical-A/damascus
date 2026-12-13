@@ -38,6 +38,19 @@ it('scrubs the taught surface and gripper at irregular measurement times', () =>
   expect(sampleScene(display, 1).points).toEqual([[5], [6]])
 })
 
+it('keeps the ring on its path while the jaws open and the ring drops', () => {
+  const route = {
+    start: [0], ring: [0.2, 0.1, 0.075],
+    frames: [
+      {time: 1, pose: [12], xyz: [0, 0, 0], ring: [0.2, 0.1, 0.075]},
+      {time: 2, pose: [12], xyz: [0, 0, 0], ring: [0.2, 0.1, 0.005]},
+    ],
+  }
+  expect(sampleScene(route, 0.25).ring).toEqual(route.ring)
+  expect(sampleScene(route, 0.75).ring?.[2]).toBeCloseTo(0.04)
+  expect(sampleScene(route, 1).ring?.[2]).toBeCloseTo(0.005)
+})
+
 it('moves the predicted cube and its cloud in sync and distinguishes a stall', () => {
   const p = {
     start: [0],

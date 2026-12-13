@@ -86,7 +86,7 @@ class Transfer:
         self.picks = frame.picks
         self.generation = frame.generation
         self.projection = frame.projection
-        self.centers = centers(start.cloud)
+        self.centers = centers(start.cloud) if start.cloud is not None else None
         self.start = start
         self.created = time.monotonic()
         self.cancel = Event()
@@ -121,9 +121,11 @@ class Transfer:
         if self.started is not None and self.events:
             session.pool.submit(save_report, list(self.events), reason)
 
+    needs_policy = True
+
     def check_view(self, session):
         rig = session.rig
-        if not rig or not rig.online or not session.policy.ready:
+        if not rig or not rig.online or (self.needs_policy and not session.policy.ready):
             raise ValueError("Lost connection to the arm or policy.")
         frame = sensor_check(rig)
         if (
@@ -157,6 +159,10 @@ class Transfer:
             raise ValueError(
                 "Arm or objects moved. Let them settle and recheck the path."
             )
+        self.check_rest(rig)
+        return current
+
+    def check_rest(self, rig):
         state = rig.state
         if (
             state["enabled"]
@@ -171,7 +177,6 @@ class Transfer:
         check_range(measured, limits)
         if self.route:
             self.route.validate(measured, limits)
-        return current
 
     def set_start(self, views):
         self.start = measured_start(views)
@@ -529,7 +534,8 @@ class Transfer:
         self.owner = owner
         self.watch = self.entered = now
 
-    def tick(self, session):
+    def drive(self, session):
+        """Shared hold watchdog, countdown, serial acknowledgement and floor check."""
         now, rig = session.now, session.rig
         if not 0 <= now - self.watch < 0.24 or now - self.entered > 75:
             raise ValueError("Physical run timed out or lost the held button.")
@@ -556,7 +562,14 @@ class Transfer:
             raise ValueError(state["message"])
         if clearance(rig.pose, self.workspace.z) < 0.010:
             raise ValueError("Measured arm too close to table. Check clearance.")
-        label = self.route.goals[index][0]
+        return frame, state, index, self.route.goals[index][0]
+
+    def tick(self, session):
+        result = self.drive(session)
+        if result is None:
+            return
+        rig = session.rig
+        frame, state, index, label = result
         if (
             label in ("To start", "Approach")
             and frame.stable

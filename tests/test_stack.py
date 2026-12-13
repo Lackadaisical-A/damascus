@@ -1,0 +1,240 @@
+"""Offline tests for PAUL Stack. No serial, camera or policy access."""
+
+import time
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+from damascus.camera import Camera, Frame
+from damascus.stack_plan import (
+    StackLayout,
+    aligned,
+    center_of_grip,
+    moves,
+    plan_stack,
+    rim_distances,
+)
+from damascus.stack_run import StackTransfer, carried, verify_waypoint
+from damascus.stack_vision import TOP, circle, measure_stack, project, shape
+from damascus.targets import Targets
+from robot_control.joints import JOINTS
+from tests.test_rim_track import PROJECTION, K, T
+from tests.test_transfer import station
+
+
+def picture(layout, *, post=True, hole=True):
+    image = np.full((720, 1280, 3), 230, np.uint8)
+    y, x = np.mgrid[:720, :1280]
+    rays = np.stack([x, y, np.ones_like(x)], axis=-1) @ np.linalg.inv(K).T @ T[:3, :3].T
+    depth = ((layout.floor - T[2, 3]) / rays[:, :, 2]).astype("f")
+    for ring, xy in ((True, layout.ring), (False, layout.peg)):
+        contour = shape(np.array(xy), K, T, ring)
+        cv2.fillConvexPoly(image, np.rint(contour).astype("i"), (28, 28, 28))
+    if hole:
+        center = project(np.array(layout.ring) + [0, 0, 0.009], K, T)
+        cv2.ellipse(
+            image,
+            tuple(np.rint(center).astype(int)),
+            (10, 6),
+            0,
+            0,
+            360,
+            (220, 220, 220),
+            -1,
+        )
+    if post:
+        for z in np.linspace(0.025, TOP - 0.003, 120):
+            p = np.array(layout.peg) + [0, 0, z]
+            uv = circle(p, 0.008, K, T)
+            v = ((p - T[:3, 3]) @ T[:3, :3])[2]
+            cv2.fillConvexPoly(depth, np.rint(uv).astype("i"), float(v))
+    return image, depth
+
+
+def test_dark_ring_uses_hole_and_light_support_and_real_post_height():
+    layout = StackLayout.example(-0.181)
+    for hole, post in ((True, True), (True, False), (False, True)):
+        rgb, d = picture(layout, post=post, hole=hole)
+        result = measure_stack(rgb, d, K, T, layout.floor, 0, rgb.copy())
+        assert ("ring" in result) == hole
+        assert ("peg" in result) == post
+        if hole and post:
+            assert not result["issues"]
+            np.testing.assert_allclose(result["ring"], layout.ring, atol=0.002)
+            np.testing.assert_allclose(result["peg"], layout.peg, atol=0.002)
+            assert measure_stack(rgb, d, K, T, layout.floor, 0.03, rgb.copy())["issues"]
+
+
+def test_stack_never_generates_an_instant_policy_measurement():
+    camera = Camera()
+    layout = StackLayout.example(-0.181)
+    image, d = picture(layout)
+    camera.frame = Frame(time.perf_counter(), None, [], {}, image, True)
+    camera.pick("stack")
+    a = Targets(camera.picks)
+    _, cloud, labels = a.segment(image, d, K, T, layout.floor)
+    assert cloud is None and labels == ["Ring", "Peg"]
+    assert a.tracking == "visible" and not a.stack["issues"]
+    camera.frame = Frame(
+        time.perf_counter(), None, [], {}, image, True, picks=camera.picks
+    )
+    with pytest.raises(ValueError):
+        camera.pick("stack", height=float("nan"))
+    camera.pick("standard")
+    assert camera.picks == (None, None)
+
+
+@pytest.mark.parametrize("rise", [0, 0.030])
+def test_quantized_route_pinches_one_wall_and_threads_before_release(rise):
+    s, _ = station()
+    try:
+        layout = StackLayout.example(s.workspace.z, rise)
+        high = aligned(layout, layout.ring, layout.floor + 0.158, 38)
+        route, preview = plan_stack(layout, high, s.rig.encoder, s.rig.grip_bounds)
+        assert preview["clearanceMm"] >= (30 if rise else 12)
+        route.validate(route.origin, route.limits)
+        frames = {f["label"]: f for f in preview["frames"]}
+        grip = frames["Grip"]["pose"]
+        assert min(rim_distances(frames["Straddle"]["pose"], layout.ring)) > 1
+        assert max(abs(rim_distances(grip, layout.ring))) < 0.75
+        assert frames["Align"]["pose"][:5] == grip[:5]
+        np.testing.assert_allclose(
+            center_of_grip(grip, layout), layout.ring, atol=0.0006
+        )
+        assert frames["Thread"]["holding"] and not frames["Release"]["holding"]
+        assert frames["Thread"]["ring"][2] < layout.floor + TOP
+        np.testing.assert_allclose(
+            frames["Thread"]["ring"][:2], layout.peg[:2], atol=0.0006
+        )
+        assert frames["Withdraw"]["ring"][2] == pytest.approx(layout.floor + 0.006)
+        with pytest.raises(ValueError, match="Raise|Start"):
+            plan_stack(layout, grip, s.rig.encoder, s.rig.grip_bounds)
+    finally:
+        s.close()
+
+
+def test_lift_verification_requires_measured_surfaces():
+    layout = StackLayout.example(-0.181)
+    pose = dict(moves(layout, [0] * 6))["Lift"]
+    rgb, d = picture(layout)
+    frame = SimpleNamespace(
+        stack={"ring": layout.ring, "peg": layout.peg},
+        color=rgb,
+        images=SimpleNamespace(depth=d),
+        projection=PROJECTION,
+    )
+    with pytest.raises(ValueError, match="still at pickup"):
+        verify_waypoint("Lift", frame, pose, layout)
+    del frame.stack["ring"]
+    assert not carried(frame, pose, layout)
+    with pytest.raises(ValueError, match="verify the ring"):
+        verify_waypoint("Lift", frame, pose, layout)
+    center = center_of_grip(pose, layout)
+    for z in np.linspace(0.001, 0.017, 24):
+        angle = np.linspace(0, np.pi * 2, 280)
+        pts = center + np.column_stack(
+            (0.018 * np.cos(angle), 0.018 * np.sin(angle), np.full(len(angle), z))
+        )
+        px = project(pts, K, T)
+        u, v = np.rint(px).astype(int).T
+        d[v, u] = ((pts - T[:3, 3]) @ T[:3, :3])[:, 2]
+        rgb[v, u] = 22
+    assert carried(frame, pose, layout)
+    verify_waypoint("Lift", frame, pose, layout)
+
+
+def test_cannot_start_on_a_stale_or_moved_peg():
+    s, _ = station()
+    rig = s.rig
+    layout = StackLayout.example(s.workspace.z)
+    pose = aligned(layout, layout.ring, layout.floor + 0.158, 38)
+    rig.pose = pose
+    rig.frame.stack = {"ring": layout.ring, "peg": layout.peg, "issues": []}
+    rig.frame.cloud = None
+    raw = rig.encoder.raw_pose(pose, rig.grip_bounds)
+    rig.state["positions"] = dict(zip(JOINTS, raw, strict=True))
+
+    def refresh():
+        now = rig.frame.stamp = time.perf_counter()
+        rig.history = [(now - i / 50, pose, True) for i in range(10)]
+
+    try:
+        refresh()
+        t = s.transfer = StackTransfer(s)
+        t.route, _ = plan_stack(layout, pose, rig.encoder, rig.grip_bounds)
+        refresh()
+        with pytest.raises(ValueError):
+            t.confirm(s, object(), "invalid", True)
+        rig.frame.stack["peg"] = np.add(layout.peg, [0.004, 0, 0])
+        with pytest.raises(ValueError, match="moved"):
+            t.confirm(s, object(), t.ticket, True)
+        rig.frame.stack["peg"] = layout.peg
+        owner = object()
+        s.command("transfer_begin", owner=owner, token=t.ticket, clear=True)
+        assert s.phase == "transfer"
+        s.command("transfer_end", owner=owner, token=t.ticket)
+        assert s.phase == "stopped"
+        rig.robot.begin_transfer.assert_not_called()
+    finally:
+        s.close()
+
+
+def test_merged_ring_and_peg_still_need_the_disk_and_real_post():
+    scene = StackLayout.example(-0.181)
+    seed = scene.peg
+
+    def overlap_at(shift, *, post=True):
+        peg = np.array(seed) + [shift, 0, 0]
+        layout = StackLayout(scene.ring, tuple(peg), scene.floor)
+        image, depth = picture(layout, post=post)
+        # A raised ring and a finger cross the disk's far edge in projection.
+        u, v = np.rint(project(peg, K, T)).astype(int)
+        cv2.rectangle(image, (u - 14, v - 86), (u + 14, v - 7), (28, 28, 28), -1)
+        return image, depth
+
+    def inspect(pair):
+        image, depth = pair
+        return measure_stack(
+            image, depth, K, T, scene.floor, 0, image.copy(), prior_peg=seed
+        )
+
+    view = inspect(overlap_at(0))
+    assert view["pegEdges"]
+    np.testing.assert_allclose(view["peg"], seed, atol=0.0015)
+    moved = inspect(overlap_at(0.006))
+    assert "peg" not in moved or np.linalg.norm(np.subtract(moved["peg"], seed)) > 0.003
+    assert "peg" not in inspect(overlap_at(0, post=False))
+    rgb, d = overlap_at(0)
+    assert "peg" not in inspect((rgb * 0, d))
+
+
+def test_vertical_stack_worker_completes_all_stops_on_fake_encoders():
+    from tests.test_pad_scan import fake_bus
+
+    s, _ = station()
+    try:
+        rig = s.rig
+        layout = StackLayout.example(s.workspace.z)
+        start = aligned(layout, layout.ring, layout.floor + 0.158, 38)
+        route, _ = plan_stack(layout, start, rig.encoder, rig.grip_bounds)
+        robot, arm, bus, timer = fake_bus()
+        bus.position.update(dict(zip(JOINTS, route.origin, strict=True)))
+        robot.cycle(arm, 0.01)
+        robot.begin_transfer("stack", route)
+        index = 0
+        for _ in range(7000):
+            timer.now += 0.01
+            robot.cycle(arm, 0.01)
+            state = robot.snapshot()
+            assert state["scan_index"] == index, state["message"]
+            if state["scan_settled"]:
+                assert tuple(bus.position[n] for n in JOINTS) == route.goals[index][1]
+                index += 1
+                if index == len(route.goals):
+                    break
+            robot.refresh_scan("stack", index)
+        assert index == 13
+    finally:
+        s.close()
