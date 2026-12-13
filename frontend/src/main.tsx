@@ -579,7 +579,7 @@ function App() {
             <div className="kicker">
               <span /> DEMONSTRATION
             </div>
-            <h1>{s?.can ? 'Soda can' : partName(s)} to tray</h1>
+            <h1>{s?.bottle?.rimVisible !== undefined ? 'Bottle by rim' : s?.can ? 'Soda can' : partName(s)} to tray</h1>
           </div>
           <div className="stepper">
             {stages.map((name, i) => (
@@ -705,8 +705,9 @@ function App() {
             {s && !simulation && (
               <div className="objectStrip">
                 <div className="objectButtons">
-                  {(['bottle', 'can'] as const).map((key) => {
-                    const found = s[key] && s.registered && s.tracking === 'visible'
+                  {(['rim', 'bottle', 'can'] as const).map((key) => {
+                    const active = key === 'can' ? !!s.can : !!s.bottle && (key === 'rim') === (s.bottle.rimVisible !== undefined)
+                    const found = active && s.registered && s.tracking === 'visible'
                     return (
                       <button
                         key={key}
@@ -714,14 +715,16 @@ function App() {
                         className="pick-block"
                         disabled={!s.camera || !canChange}
                         aria-pressed={pick === key}
-                        title={key === 'can'
-                          ? 'Click the side of an upright soda can in RGB'
-                          : 'Click the colored cap of an upright white bottle in RGB'}
+                        title={key === 'rim'
+                          ? 'Open bottle · click halfway down the white side in RGB'
+                          : key === 'can'
+                            ? 'Click the side of an upright soda can in RGB'
+                            : 'Click the colored cap of an upright white bottle in RGB'}
                         onClick={() => selectTarget(key)}
                       >
                         <i className={'dot ' + (found ? 'green' : 'pendingDot')} />
-                        {pick === key ? 'Cancel' : s[key] ? 'Reselect' : 'Select'} {key}
-                        {found && <Check aria-label={key === 'can' ? 'Can wall detected' : 'Cap and wall detected'} />}
+                        {pick === key ? 'Cancel' : active ? 'Reselect' : 'Select'} {key}
+                        {found && <Check aria-label={key === 'can' ? 'Can wall detected' : key === 'rim' ? 'Open rim and body detected' : 'Cap and wall detected'} />}
                       </button>
                     )
                   })}
@@ -763,7 +766,9 @@ function App() {
                     ? (miss ? 'Click inside the picture. ' : '') +
                       (pick === 'tray'
                         ? 'Click a solid part of the tray rim.'
-                        : pick === 'bottle'
+                        : pick === 'rim'
+                          ? 'Click halfway down the white side of the open bottle. Keep the mouth visible and jaws clear.'
+                          : pick === 'bottle'
                           ? 'Click the center of the colored cap. Show the white body and keep the jaws clear.'
                           : pick === 'can'
                             ? 'Click the middle of the upright can’s side, below the shiny rim.'
@@ -1412,7 +1417,7 @@ function App() {
                       Calibrate workspace
                       <ChevronRight />
                     </button>
-                    {['bottle', 'can', 'block', 'tray'].map((target) => (
+                    {['rim', 'bottle', 'can', 'block', 'tray'].map((target) => (
                       <button
                         key={target}
                         disabled={!canChange || !s?.camera}

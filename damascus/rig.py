@@ -213,7 +213,11 @@ class Rig:
                 if getattr(self.frame, "can", None):
                     gaps.append("upright can wall")
                 elif getattr(self.frame, "bottle", None):
-                    gaps.append("bottle cap and wall")
+                    gaps.append(
+                        "open rim and white bottle body"
+                        if "rimVisible" in self.frame.bottle
+                        else "bottle cap and wall"
+                    )
                 else:
                     gaps.append("block selection")
             if "Tray" not in self.frame.labels:

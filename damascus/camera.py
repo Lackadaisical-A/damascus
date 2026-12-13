@@ -168,7 +168,7 @@ def base_projection(transform, k, width, height):
     }
 
 
-def draw_reference(image, k, transform, tcp=None, part=None):
+def draw_reference(image, k, transform, tcp=None, part=None, contact=None):
     """Reproject the shoulder pivot and the zero-pan forward direction on Mask."""
     if tcp is not None:
         point = k @ ((tcp[:3, 3] - transform[:3, 3]) @ transform[:3, :3])
@@ -181,7 +181,9 @@ def draw_reference(image, k, transform, tcp=None, part=None):
                 cv2.circle(image, center, 10, amber, 2, cv2.LINE_AA)
                 cv2.drawMarker(image, center, amber, cv2.MARKER_CROSS, 14, 1)
                 label = "Fixed pad"
-                if part is not None:
+                if contact is not None:
+                    label += f"  |  Rim ~{round(1000 * np.linalg.norm(contact - tcp[:3, 3]))} mm"
+                elif part is not None:
                     from .grasp_check import nearest_mm
 
                     label += f"  |  Part {nearest_mm(part, tcp)} mm"
@@ -314,11 +316,13 @@ class Camera:
 
     def pick(self, target, x=None, y=None, outline=None):
         f = self.current()
-        if f is None or target not in ("block", "tray", "bottle", "can"):
+        if f is None or target not in ("block", "tray", "bottle", "can", "rim"):
             raise ValueError("Select the object or tray on the live RGB image.")
         picks = list(self.picks)
         if target == "bottle":
             picks[0] = Pick.bottle(f.color, x, y)
+        elif target == "rim":
+            picks[0] = Pick.rim(f.color, x, y)
         elif target == "can":
             picks[0] = Pick.can(f.color, x, y)
         else:
@@ -460,6 +464,13 @@ class Camera:
                     bgr, object_depth, k, transform, workspace.z, gripper=grip,
                     raw_depth=depth,
                 )
+                contact = (
+                    getattr(targets.bottle, "contact", None)
+                    if transform is not None
+                    else None
+                )
+                if contact is not None and grip and len(sample) == 4 and workspace.model_offsets:
+                    targets.bottle.check_pads(grip[0], sample[3])
                 if cloud is None or targets.tracking != "visible":
                     reach = None
                     visible_since = None
@@ -469,7 +480,7 @@ class Camera:
                 elif last - last_reach > 0.8:
                     from .simulation import reachability
 
-                    reach = reachability(cloud)
+                    reach = reachability(cloud, contact)
                     last_reach = last
                 if transform is not None:
                     draw_reference(
@@ -480,6 +491,7 @@ class Camera:
                         cloud[:1024]
                         if cloud is not None and targets.tracking == "visible"
                         else None,
+                        contact,
                     )
                 self.frame = Frame(
                     last,

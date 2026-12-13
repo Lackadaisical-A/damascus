@@ -253,6 +253,10 @@ export type Snapshot = {
   bottle?: {
     wallPixels: number
     capVisible: boolean
+    rimVisible?: boolean
+    rimPixels?: number
+    rimDiameterMm?: number | null
+    padsAcrossRim?: boolean | null
     diameterMm: number | null
     heightMm: number | null
   } | null
@@ -343,6 +347,24 @@ export function targetHint(s: Snapshot) {
   const cylinder = s.can ?? s.bottle
   if (cylinder) {
     const name = partName(s)
+    if (s.bottle?.rimVisible !== undefined) {
+      if (s.tracking === 'covered') return 'Bottle covered · reveal the white body within 2 seconds.'
+      if (s.tracking === 'missing' || !s.bottle.wallPixels)
+        return s.targetIssues?.Block || 'Show the open rim and the full white side.'
+      if (!s.bottle.rimVisible) return 'Tracking bottle body · rim hidden. Reveal the lip to restore the guide.'
+      if (!s.labels.includes('Tray')) return 'Rim detected · select the tray.'
+      if (s.tracking === 'partial') return 'Rim detected · bottle body partly visible.'
+      const span = s.bottle.padsAcrossRim
+      const guide = span === true
+        ? 'Fingers appear to span the rim · check the grip'
+        : span === false
+          ? 'Check spacing · aim one finger inside and one outside'
+          : 'Mint dots · one finger inside, one outside'
+      if (!s.stableTargets) return 'Rim detected · checking stability…'
+      if (s.reach?.includes(false))
+        return guide + ' · ' + ['Rim', 'Tray'].filter((_, i) => !s.reach?.[i]).join(' & ') + ' beyond vertical reach.'
+      return guide + ' · Rim ≈ ' + s.bottle.rimDiameterMm + ' mm across'
+    }
     if (s.tracking === 'covered')
       return s.can
         ? 'Can covered. Reveal its side within 2 seconds during teaching.'

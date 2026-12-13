@@ -45,11 +45,13 @@ def vertical_pose(pan, radius, z, grip):
     return pose
 
 
-def reachability(cloud):
+def reachability(cloud, contact=None):
     """Geometric screen for a vertical approach, with no connection to the motors."""
     states = []
-    for part in np.split(cloud, 2):
-        x, y, z = np.median(part, axis=0)
+    for index, part in enumerate(np.split(cloud, 2)):
+        x, y, z = (
+            contact if index == 0 and contact is not None else np.median(part, axis=0)
+        )
         x -= PIVOT_X
         states.append(
             vertical_pose(-np.rad2deg(np.arctan2(y, x)), np.hypot(x, y), z, 50)

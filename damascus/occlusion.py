@@ -61,6 +61,7 @@ class BlockMemory:
         tray=None,
         *,
         occlusion_depth=None,
+        anchor=None,
     ):
         self.matched = None
         self.intact = False
@@ -82,8 +83,10 @@ class BlockMemory:
                     return None
                 self.points = moved
                 self.grip = tcp
-            elif np.linalg.norm(np.median(self.points, axis=0) - tcp[:3, 3]) < 0.07:
-                self.grip = tcp
+            else:
+                reference = np.median(self.points, axis=0) if anchor is None else anchor
+                if np.linalg.norm(reference - tcp[:3, 3]) < 0.07:
+                    self.grip = tcp
         camera = (self.points - transform[:3, 3]) @ transform[:3, :3]
         if np.any(camera[:, 2] < 0.09) or np.any(self.points[:, 2] < surface - 0.005):
             return None

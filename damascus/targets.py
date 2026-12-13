@@ -8,6 +8,7 @@ import numpy as np
 
 from .bottle_track import BottleTrack, Cap
 from .can_track import CanTrack
+from .rim_track import RimTrack
 from .occlusion import TRAY_TOLERANCE, BlockMemory, measured, minimum_pixels
 from .tracking import Appearance, SurfaceTrack
 
@@ -34,6 +35,12 @@ class Pick:
     polygon: tuple[tuple[int, int], ...] = ()
     model: Appearance | Cap | None = None
     is_can: bool = False
+    is_rim: bool = False
+
+    @classmethod
+    def rim(cls, image, x, y):
+        u, v = pixel(image, x, y)
+        return cls(u, v, None, 0, is_rim=True)
 
     @classmethod
     def can(cls, image, x, y):
@@ -129,6 +136,8 @@ class Targets:
         self.bottle = self.can = None
         if part and part.is_can:
             self.can = previous.can if same_part else CanTrack(part)
+        elif part and part.is_rim:
+            self.bottle = previous.bottle if same_part else RimTrack(part)
         elif part and isinstance(part.model, Cap):
             self.bottle = previous.bottle if same_part else BottleTrack(part)
         self.memory = BlockMemory()
@@ -341,6 +350,7 @@ class Targets:
             self.memory = BlockMemory()
             self.lost_since = None
             self.return_matches = 0
+        rim = isinstance(self.bottle, RimTrack)
         prediction = self.memory.inspect(
             image,
             depth,
@@ -351,6 +361,9 @@ class Targets:
             self.track.model if self.track else None,
             self.tray_depth,
             occlusion_depth=raw_depth,
+            anchor=self.bottle.grip_point(self.bottle.pose)
+            if rim and self.bottle.radius is not None
+            else None,
         )
         found = {}
         cylinder = self.can or self.bottle
@@ -379,8 +392,8 @@ class Targets:
                             self.tracking = "partial"
                     except ValueError as exc:
                         why = str(exc)
-                        if self.can:
-                            region = self.can.confirm_strip(image, self.memory.matched)
+                        if self.can or rim:
+                            region = cylinder.confirm_strip(image, self.memory.matched)
                             if region is not None:
                                 self.tracking = "partial"
             elif tracked:
@@ -485,6 +498,9 @@ class Targets:
             x, y = int(cols.min()), int(rows.min())
             color = COLORS[i]
             overlay[rows, cols] = color
+            if i == 0 and rim:
+                self.bottle.draw(overlay, k, transform)
+                points = self.bottle.policy_points(points)
             if not self.picks[i] or not self.picks[i].polygon:
                 cv2.rectangle(
                     overlay, (x, y), (int(cols.max()), int(rows.max())), color, 2

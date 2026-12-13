@@ -303,6 +303,7 @@ function SkillView({
   const [fingerCheck, setFingerCheck] = useState<FingerSnapshot | string>('')
   const [routeRevision, setRouteRevision] = useState(-1)
   const moving = !!s?.transferActive
+  const rimGrasp = s?.bottle?.rimVisible !== undefined
   const [pending, setPending] = useState(false)
   const [error, report] = useState('')
   const [version, refresh] = useState(0)
@@ -641,7 +642,7 @@ function SkillView({
               </strong>
               <button
                 className="again"
-                disabled={!enabled || pending || !!s.can || !s.arm || !s.registered || !s.modelFit || s.locked || !s.manualTargets}
+                disabled={!enabled || pending || rimGrasp || !!s.can || !s.arm || !s.registered || !s.modelFit || s.locked || !s.manualTargets}
                 onClick={() => void checkFingers()}
                 title="Measure the current open grasp without moving the arm"
               >
@@ -653,6 +654,7 @@ function SkillView({
                   !enabled ||
                   pending ||
                   !!s.can ||
+                  rimGrasp ||
                   !s.arm ||
                   !s.registered ||
                   !s.manualTargets ||
@@ -682,7 +684,9 @@ function SkillView({
               />
             ) : !fingerCheck && (
               <span>
-                {s.can
+                {rimGrasp
+                  ? 'Use hand teaching and 3D preview for a rim grasp. The physical planner grips a small bottle by its sides.'
+                  : s.can
                   ? 'The can supports hand teaching and 3D preview. Physical runs require a bottle.'
                   : !s.arm
                   ? 'Connect the arm in Calibration first.'

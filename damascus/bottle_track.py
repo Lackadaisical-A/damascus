@@ -140,6 +140,9 @@ class CylinderTrack:
         self.wall_count = 0
         self.cap_seen = False
 
+    def grip_point(self, pose):
+        return pose[:3, 3] + pose[:3, 2] * self.height / 2
+
     def predict(self, gripper, covered):
         """Use nearby measured motion only as a search origin."""
         pose = self.pose.copy()
@@ -152,7 +155,7 @@ class CylinderTrack:
             and gripper
             and gripper[1]
         ):
-            center = pose[:3, 3] + pose[:3, 2] * self.height / 2
+            center = self.grip_point(pose)
             if np.linalg.norm(gripper[0][:3, 3] - center) < 0.070:
                 self.grip = gripper[0].copy()
             return pose
@@ -189,9 +192,7 @@ class CylinderTrack:
             at_table = abs(ref[2, 3] - floor) < 0.009 and ref[2, 2] > 0.98
             clear = (
                 not gripper
-                or np.linalg.norm(
-                    gripper[0][:3, 3] - (ref[:3, 3] + ref[:3, 2] * self.height / 2)
-                )
+                or np.linalg.norm(gripper[0][:3, 3] - self.grip_point(ref))
                 > 0.085
             )
             displaced = np.linalg.norm(pose[:3, 3] - ref[:3, 3]) > 0.004
@@ -227,6 +228,9 @@ class CylinderTrack:
 
         if match is None:
             raise ValueError(self.lost_message)
+        return self.accept(match)
+
+    def accept(self, match):
         if match.complete:
             self.observed = match.pose.copy()
             self.pose = match.pose

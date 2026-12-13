@@ -22,7 +22,7 @@ def wall_palette(pixels):
     return density > 0.012 * density.max()
 
 
-def fit_wall(xy, radius):
+def fit_wall(xy, radius, *, max_radius=0.039):
     """Fit a local arc. Only acquisition can change the diameter."""
     if len(xy) < 100:
         raise ValueError("Show more of the can's side in depth.")
@@ -36,7 +36,7 @@ def fit_wall(xy, radius):
         [0, 0] if radius else [0, 0, 0.030],
         bounds=(-0.046, 0.046)
         if radius
-        else ([-0.035, -0.035, 0.022], [0.035, 0.035, 0.039]),
+        else ([-0.035, -0.035, 0.022], [0.035, 0.035, max_radius]),
         loss="soft_l1",
         f_scale=0.0025,
         max_nfev=25,
@@ -128,20 +128,26 @@ class CanTrack(CylinderTrack):
         if not len(rows):
             raise ValueError(self.lost_message)
         selected = self.palette[bins(image[rows, cols][None])[0]]
-        data = (
+        return self.follow(
+            pose,
             image,
             rows[selected],
             cols[selected],
             points[selected],
             transform[:3, 3],
             floor,
+            wider=wider,
         )
+
+    def follow(self, pose, image, rows, cols, points, eye, floor, *, wider=False):
+        data = image, rows, cols, points, eye, floor
         if pose[2, 2] > 0.998:
             return self.fit(pose, *data, wider=wider)
 
         # A closing wrist can rotate past an upright can without picking
         # it up. Compare both axes on the same *measured* patch. A stale
         # tilt must not permanently crop the lower wall after release.
+        center = pose[:3, 3] + pose[:3, 2] * self.height / 2
         upright = np.eye(4)
         upright[:3, 3] = center - [0, 0, self.height / 2]
         candidates = [pose, upright]

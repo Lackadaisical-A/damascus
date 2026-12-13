@@ -51,6 +51,8 @@ def observation_gap(frame):
         return "Tray tracking interrupted. " + issues["Tray"]
     if frame.can is not None:
         return "Can tracking interrupted. " + issues.get("Block", "Check the visible wall in Mask.")
+    if "rimVisible" in (getattr(frame, "bottle", None) or {}):
+        return "Bottle tracking interrupted. " + issues.get("Block", "Check the rim and body in Mask.")
     return "Object tracking interrupted. " + issues.get("Block", "Check the mask and try again.")
 
 

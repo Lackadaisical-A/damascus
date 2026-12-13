@@ -72,6 +72,8 @@ class Transfer:
         frame = sensor_check(rig)
         if getattr(frame, "can", None) is not None:
             raise ValueError("Use hand teaching and 3D preview for cans. Real transfer requires a bottle.")
+        if "rimVisible" in (getattr(frame, "bottle", None) or {}):
+            raise ValueError("A rim grasp supports teaching and 3D preview only.")
         if not rig.encoder or not rig.encoder.offsets:
             raise ValueError("Apply a fitted arm model before checking a real path.")
         self.ticket = uuid.uuid4().hex

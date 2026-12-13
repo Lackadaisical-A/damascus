@@ -87,6 +87,23 @@ it('distinguishes a bottle wall from just the cap', () => {
   expect(targetHint({ ...s, tracking: 'missing', targetIssues: { Block: 'Check cap' } })).toBe('Check cap')
 })
 
+it('keeps the open rim guide separate from the bottle body and the tray', () => {
+  const s = {
+    registered: true,
+    stableTargets: true,
+    tracking: 'visible',
+    labels: ['Block', 'Tray'],
+    bottle: { diameterMm: 76, heightMm: 216, wallPixels: 12000, capVisible: false,
+      rimVisible: true, rimDiameterMm: 61, rimPixels: 640 },
+  } as Snapshot
+  expect(targetHint(s)).toContain('one finger inside, one outside')
+  expect(targetHint({ ...s, bottle: { ...s.bottle!, padsAcrossRim: true } })).toContain('appear to span')
+  expect(targetHint({ ...s, bottle: { ...s.bottle!, padsAcrossRim: false } })).toContain('Check spacing')
+  expect(targetHint({ ...s, reach: [false, true] })).toContain('Rim beyond vertical reach')
+  expect(targetHint({ ...s, tracking: 'partial', bottle: { ...s.bottle!, rimVisible: false } })).toContain('rim hidden')
+  expect(targetHint({ ...s, labels: ['Block'] })).toContain('select the tray')
+})
+
 it('shows the measured can and tray without asking for a colored cap', () => {
   const s = {
     registered: true,
