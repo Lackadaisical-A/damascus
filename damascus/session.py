@@ -38,6 +38,22 @@ RANGE_PROMPTS = {
 }
 
 
+def observation_gap(frame):
+    """Describe what was missing when a take timed out, before the view changes."""
+    if frame is None:
+        return "No fresh camera frame. Check the Gemini 2 feed."
+    if not frame.calibrated:
+        return "Table alignment lost. Check the marker and camera."
+    if frame.cloud is not None:
+        return "Objects visible, but no synchronized arm and camera reading for 0.5 s."
+    issues = frame.issues or {}
+    if "Tray" in issues:
+        return "Tray tracking interrupted. " + issues["Tray"]
+    if frame.can is not None:
+        return "Can tracking interrupted. " + issues.get("Block", "Check the visible wall in Mask.")
+    return "Object tracking interrupted. " + issues.get("Block", "Check the mask and try again.")
+
+
 class Session:
     def __init__(self, rig, policy, speaker, skills=None):
         self.rig, self.policy, self.speaker = rig, policy, speaker
@@ -1024,9 +1040,7 @@ class Session:
                 )
                 self.record(obs, now)
                 if now - self.last_good > 0.5:
-                    raise ValueError(
-                        "Object tracking interrupted. Check the mask and try again."
-                    )
+                    raise ValueError(observation_gap(self.rig.frame if self.rig else None))
             if (
                 len(self.samples) >= MAX_SAMPLES
                 or age >= 120

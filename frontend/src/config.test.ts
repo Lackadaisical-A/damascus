@@ -97,6 +97,8 @@ it('shows the measured can and tray without asking for a colored cap', () => {
   } as Snapshot
   expect(targetHint(s)).toContain('Can · Ø 60 × 150 mm')
   expect(targetHint({ ...s, tracking: 'partial' })).toContain('curved side')
+  expect(targetHint({ ...s, tracking: 'partial', phase: 'teaching' })).toContain('2400 depth pixels')
+  expect(targetHint({ ...s, tracking: 'partial', labels: ['Block'] })).toContain('check the tray')
   expect(targetHint({ ...s, tracking: 'covered' })).toContain('Can covered')
   expect(targetHint({ ...s, labels: ['Block'] })).toContain('Select the tray')
   expect(targetHint({ ...s, reach: [false, true] })).toContain('Can beyond vertical reach')

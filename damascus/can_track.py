@@ -6,9 +6,20 @@ evidence that the gripper closed around the object.
 """
 
 import numpy as np
+from scipy.ndimage import gaussian_filter
 from scipy.optimize import least_squares
 
 from .bottle_track import CylinderTrack, Match, patch
+from .tracking import bins
+
+
+def wall_palette(pixels):
+    """Freeze the selected label, with room for glare and the wrist's shadow."""
+    patches = np.stack((pixels, pixels * 0.60, np.minimum(255, pixels * 1.2)))
+    keys = bins(patches.astype(np.uint8))
+    hist = np.bincount(keys.ravel(), minlength=32**3).reshape((32,) * 3)
+    density = gaussian_filter(hist.astype("f"), (2.5, 1.2, 1.2)).ravel()
+    return density > 0.012 * density.max()
 
 
 def fit_wall(xy, radius):
@@ -46,6 +57,36 @@ class CanTrack(CylinderTrack):
     name = "can"
     lost_message = "Can lost. Reveal its side and use Reselect can."
 
+    def confirm_strip(self, image, matched):
+        """Use live RGB-D overlap when the remaining arc is too narrow to refit.
+
+        BlockMemory has already checked the reprojected surface, depth,
+        tray and RGB for each unique pixel. Also require a tall, substantial
+        strip on the last measured cylinder. Never move the fit on this path.
+        """
+        if matched is None or self.observed is None:
+            return None
+        rows, cols, points = matched
+        local = (points - self.observed[:3, 3]) @ self.observed[:3, :3]
+        x, y, z = local.T
+        keep = (
+            self.palette[bins(image[rows, cols][None])[0]]
+            & (abs(np.hypot(x, y) - self.radius) < 0.005)
+            & (z > 0.004)
+            & (z < self.height - 0.004)
+        )
+        count = int(keep.sum())
+        if count < 130:
+            return None
+        span = np.ptp(np.percentile(local[keep], [5, 95], axis=0), axis=0)
+        if (
+            span[2] < self.height * 0.32
+            or np.linalg.norm(span[:2]) < self.radius * 0.50
+        ):
+            return None
+        self.wall_count = count
+        return rows[keep], cols[keep], points[keep]
+
     def measure(
         self, pose, image, depth, k, transform, floor, tray, gripper, *, wider=False
     ):
@@ -78,6 +119,52 @@ class CanTrack(CylinderTrack):
             pose[:2, 3] = seed[:2] + 0.030 * away / max(np.linalg.norm(away), 1e-6)
             pose[2, 3] = floor
 
+            return self.fit(
+                pose, image, rows, cols, points, transform[:3, 3], floor, seed=seed
+            )
+
+        # Reject the gripper before fitting, including any pixels that
+        # survived the projected jaw mask. No color threshold at selection.
+        if not len(rows):
+            raise ValueError(self.lost_message)
+        selected = self.palette[bins(image[rows, cols][None])[0]]
+        data = (
+            image,
+            rows[selected],
+            cols[selected],
+            points[selected],
+            transform[:3, 3],
+            floor,
+        )
+        if pose[2, 2] > 0.998:
+            return self.fit(pose, *data, wider=wider)
+
+        # A closing wrist can rotate past an upright can without picking
+        # it up. Compare both axes on the same *measured* patch. A stale
+        # tilt must not permanently crop the lower wall after release.
+        upright = np.eye(4)
+        upright[:3, 3] = center - [0, 0, self.height / 2]
+        candidates = [pose, upright]
+        if np.linalg.norm(upright[:2, 3] - pose[:2, 3]) > 0.020:
+            # When the wrist turns about the lower end, the old base can
+            # still be correct even though the projected center moved.
+            base = np.eye(4)
+            base[:3, 3] = pose[:3, 3]
+            candidates.append(base)
+        matches = []
+        for candidate in candidates:
+            try:
+                matches.append(self.fit(candidate, *data, wider=wider))
+            except ValueError:
+                continue
+        if not matches:
+            raise ValueError(self.lost_message)
+        return max(matches, key=lambda match: (match.complete, match.wall_pixels))
+
+    def fit(
+        self, pose, image, rows, cols, points, eye, floor, *, seed=None, wider=False
+    ):
+        initial = seed is not None
         local = (points - pose[:3, 3]) @ pose[:3, :3]
         xy, z = local[:, :2], local[:, 2]
         dist = np.hypot(*xy.T)
@@ -102,25 +189,44 @@ class CanTrack(CylinderTrack):
             clicked = np.linalg.norm(seed[:2] - (pose[:2, 3] + shift))
             if abs(clicked - radius) > 0.012:
                 raise ValueError("Click the side of the can below the silver rim.")
-        # A little vertical slip relative to the jaws is possible. Correct
-        # only with current upper AND lower wall evidence, never a lone lid.
-        side = (abs(dist - radius) < 0.006) & (z > -0.015) & (z < height + 0.020)
+        # Inspect both ends *before* cropping to the expected height. The
+        # wrist may move past a stationary can, or lift a wide can without
+        # ever crossing the binary closed-jaw threshold.
+        margin = 0.015 if initial else 0.080
+        side = (abs(dist - radius) < 0.006) & (z > -margin) & (z < height + margin)
         if side.sum() < 130:
             raise ValueError(self.lost_message)
-        low, high = np.percentile(z[side], [4, 96])
+        low, high = np.percentile(z[side], [3, 97])
         if high - low < max(0.048, 0.40 * height):
             raise ValueError(self.lost_message)
-        full = low < height * 0.28 and high > height * 0.76
+        if not initial and 0.79 * height <= high - low <= 1.12 * height:
+            # Both ends agree on the displacement. Keep an obscured end
+            # from pulling the fit toward the visible half of the wall.
+            dz = (low + high - height) * 0.5
+            if pose[2, 2] > 0.98 and abs(pose[2, 3] + dz - floor) < 0.010:
+                dz = floor - pose[2, 3]
+            pose[:3, 3] += pose[:3, 2] * dz
+            z = z - dz
+            low, high = low - dz, high - dz
+        full = (
+            -0.018 < low < height * 0.28
+            and height * 0.76 < high < height + 0.018
+            and high - low >= height * 0.65
+        )
+        pose[:3, 3] += pose[:3, :2] @ shift
+        body = side & (z > 0.003) & (z < height + 0.005)
+        if body.sum() < 130:
+            raise ValueError(self.lost_message)
+        # A short arc can also fit a cylinder on the wrong side of the
+        # measured surface. Its visible wall must face the camera.
+        toward = (eye - pose[:3, 3]) @ pose[:3, :2]
+        if np.median((xy[body] - shift) @ toward) <= 0:
+            raise ValueError(self.lost_message)
         if initial:
             if not full:
                 raise ValueError("Show the full side of the can from base to rim.")
+            self.palette = wall_palette(image[rows[side], cols[side]])
             self.radius, self.height = radius, height
-        elif full and self.grip is not None:
-            dz = np.clip((low + high - height) * 0.5, -0.010, 0.010)
-            pose[:3, 3] += pose[:3, 2] * dz
-            z = z - dz
-        pose[:3, 3] += pose[:3, :2] @ shift
-        body = side & (z > 0.003) & (z < height + 0.005)
         lid = (dist < radius + 0.004) & (abs(z - height) < 0.009)
         keep = body | lid
         return Match(

@@ -5,9 +5,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from damascus.camera import Camera, Frame, base_projection
 from damascus.pad_detector import project
+from damascus.session import observation_gap
 from damascus.targets import Pick, Targets
 from damascus.transfer import Transfer
 
@@ -123,6 +125,102 @@ def test_partial_side_does_not_redefine_geometry():
     assert observe(targets, (image, depth)) is not None
     assert targets.tracking == "partial"
     np.testing.assert_array_equal(targets.can.pose, observed)
+
+
+def test_visible_can_reanchors_after_bad_height_when_jaws_reopen():
+    data = scene()
+    targets = select(data[0])
+    assert observe(targets, data) is not None
+    # A missed grasp previously left the height gate above the base, even
+    # after the fingers opened and the whole can was visible again.
+    targets.can.pose[2, 3] += 0.063
+    targets.can.observed = targets.can.pose.copy()
+    tcp = np.eye(4)
+    tcp[:3, 3] = BASE + [0.050, 0.01, 0.03]
+    cloud = observe(targets, data, (tcp, False))
+    assert targets.tracking == "visible"
+    assert targets.can.pose[2, 3] == pytest.approx(FLOOR, abs=0.005)
+    assert cloud[:1024, 2].min() < FLOOR + 0.012
+
+
+def test_wide_can_follows_measured_height_without_binary_closed_signal():
+    data = scene()
+    targets = select(data[0])
+    assert observe(targets, data) is not None
+    for i in [1, 2, 3, 4, 5, 4, 3, 2, 1, 0]:
+        offset = np.array([0.004, 0, 0.017]) * i
+        tcp = np.eye(4)
+        tcp[:3, 3] = BASE + offset + [0.0, 0.03, 0.074]
+        cloud = observe(targets, scene(offset), (tcp, False))
+        assert cloud is not None and targets.tracking == "visible"
+        assert targets.can.pose[2, 3] == pytest.approx(FLOOR + offset[2], abs=0.008)
+        assert cloud[:1024, 2].max() > FLOOR + offset[2] + 0.14
+
+
+@pytest.mark.parametrize("angle", [12, 25, 40, 50])
+def test_wrist_rotation_cannot_leave_stationary_can_tilted(angle):
+    data = scene()
+    targets = select(data[0])
+    assert observe(targets, data) is not None
+    targets.can.pose[:3, :3] = Rotation.from_euler("x", angle, degrees=True).as_matrix()
+    targets.can.pose[:3, 3] = BASE + [0, 0.018, 0.038]
+    targets.can.observed = targets.can.pose.copy()
+    assert observe(targets, data) is not None
+    assert targets.tracking == "visible"
+    assert targets.can.pose[:3, 3] == pytest.approx(BASE, abs=0.003)
+    assert targets.can.pose[2, 2] == pytest.approx(1)
+
+
+def test_closing_fingers_with_color_and_depth_do_not_join_can():
+    image, depth = scene()
+    targets = select(image)
+    assert observe(targets, (image, depth)) is not None
+    tcp = np.eye(4)
+    tcp[:3, 3] = BASE + [0.02, 0, 0.07]
+    for width in (2, 8, 13, 17, 20, 17, 10, 2):
+        current = image.copy()
+        for start, end in ((605, 605 + width), (676 - width, 676)):
+            current[285:445, start:end] = (40, 22, 222)
+        cloud = observe(targets, (current, depth), (tcp, width >= 17))
+        assert cloud is not None
+        assert targets.tracking in ("visible", "partial")
+        uv, _ = project(PROJECTION, cloud[:1024])
+        x, y = np.rint(uv).astype(int).T
+        assert not np.any(current[y, x, 2] == 222)
+
+
+def test_narrow_live_strip_can_continue_but_never_initialize_a_can():
+    image, depth = scene()
+    targets = select(image)
+    assert observe(targets, (image, depth)) is not None
+    before = targets.can.pose.copy()
+    depth[:, :624] = 0
+    depth[:, 657:780] = 0
+    cloud = observe(targets, (image, depth))
+    assert cloud is not None and targets.tracking == "partial"
+    np.testing.assert_array_equal(before, targets.can.pose)
+    assert np.ptp(cloud[:1024, 0]) < 0.04
+    assert observe(select(image), (image, depth)) is None
+
+
+def test_different_colored_surface_cannot_replace_the_can_at_contact():
+    image, depth = scene()
+    targets = select(image)
+    assert observe(targets, (image, depth)) is not None
+    # Give the distractor the exact same depth as the old wall.
+    image[:, 605:678] = (40, 22, 222)
+    assert observe(targets, (image, depth)) is None
+    assert targets.tracking == "missing"
+
+
+def test_tracking_timeout_distinguishes_missing_can_tray_and_arm_sync():
+    frame = Frame(1, None, [], {}, scene()[0], True, can={"wallPixels": 0})
+    frame.issues = {"Block": "Can lost."}
+    assert "Can tracking interrupted" in observation_gap(frame)
+    frame.issues = {"Tray": "Tray moved."}
+    assert "Tray tracking interrupted" in observation_gap(frame)
+    frame.cloud = np.zeros((2048, 3))
+    assert "synchronized" in observation_gap(frame)
 
 
 def test_can_is_not_a_bottle_motion_plan(monkeypatch):

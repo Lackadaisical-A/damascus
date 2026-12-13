@@ -379,6 +379,10 @@ class Targets:
                             self.tracking = "partial"
                     except ValueError as exc:
                         why = str(exc)
+                        if self.can:
+                            region = self.can.confirm_strip(image, self.memory.matched)
+                            if region is not None:
+                                self.tracking = "partial"
             elif tracked:
                 # A lifted object is itself closer to the camera. Look for the
                 # selected part before treating the change as an obstruction.

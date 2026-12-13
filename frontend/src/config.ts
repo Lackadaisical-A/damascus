@@ -348,7 +348,12 @@ export function targetHint(s: Snapshot) {
         ? 'Can covered. Reveal its side within 2 seconds during teaching.'
         : 'Bottle covered. Reveal the cap and body within 2 seconds during teaching.'
     if (s.tracking === 'partial') {
-      if (s.can) return 'Partial can · show the curved side from base to rim.'
+      if (s.can) {
+        if (!s.labels.includes('Tray')) return 'Can partly visible · check the tray in Mask.'
+        return s.phase === 'teaching'
+          ? 'Tracking visible can wall · ' + s.can.wallPixels + ' depth pixels'
+          : 'Partial can · show the curved side from base to rim.'
+      }
       return s.bottle?.capVisible
         ? 'Cap visible · wall unclear. Show the white body down to the base.'
         : 'Wall visible · cap hidden. Reveal the cap for a full match.'
