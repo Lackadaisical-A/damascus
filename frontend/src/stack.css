@@ -60,6 +60,9 @@
   padding: 12px 18px;
   min-height: 88px;
 }
+.placeOptions .tabs button {
+  padding-inline: 8px;
+}
 .placeOffsets {
   width: 100%;
 }
@@ -87,6 +90,12 @@
   }
   .stackCamera .bar .tabs button {
     padding-inline: 8px;
+  }
+  .stackCamera .placeOptions .tabs {
+    flex-wrap: wrap;
+  }
+  .stackCamera .placeOptions .tabs button {
+    padding-inline: 5px;
   }
 }
 .stackFits,

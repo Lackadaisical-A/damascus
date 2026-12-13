@@ -229,7 +229,7 @@ export default function StackPanel({ s, online, send }: Props) {
           </div>
           {placing ? (
             <div className="placeOptions">
-              <div className="tabs" role="group" aria-label="Ring starting position">
+              <div className="tabs" role="group" aria-label="Ring and peg placement">
                 {(['Free', ...Object.keys(ringStarts)] as (RingStart | 'Free')[]).map(name => (
                   <button key={name} aria-pressed={name === start} disabled={busy} onClick={() => {
                     if (name === start) return
@@ -537,7 +537,7 @@ export default function StackPanel({ s, online, send }: Props) {
           {!running && !reviewed && (
             <p>
               {placing && start !== 'Free'
-                ? 'Gold marks the suggested ring start. Keep the stand on mint. Check the real path after moving either part.'
+                ? 'Gold marks the suggested ring start. Mint marks the stand. Check the real path after moving either part.'
                 : 'Move either part before checking. Use the same demos and check the real path for the new positions.'}
               {' '}Keep the marker visible. Start high with empty jaws.
             </p>

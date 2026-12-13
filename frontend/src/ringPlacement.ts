@@ -3,14 +3,14 @@ import { projectArm } from './alignment'
 import type { Snapshot, StackView } from './config'
 
 // Setup aids only, in base_link millimetres. Neither the predictor nor the
-// physical path check receives these coordinates. Keep the stand constant.
+// physical path check receives these coordinates. Reverse moves both parts.
 export const ringStarts = {
+  Reverse: [209, 147],
   Long: [235, -45],
   Diagonal: [265, 35],
   Short: [223, 55],
 } as const
 export type RingStart = keyof typeof ringStarts
-const peg = [217, 176] as const
 type Camera = Pick<Snapshot, 'projection' | 'workspace' | 'floor' | 'registered'>
 const parts = ['ring', 'peg'] as const
 
@@ -44,6 +44,7 @@ export function placementZones({ projection, workspace, floor, registered }: Cam
 
 export function placementTargets(start: RingStart) {
   const ring = ringStarts[start]
+  const peg = start === 'Reverse' ? [232, -10] : [217, 176]
   return {
     ring, peg,
     span: Math.round(Math.hypot(ring[0] - peg[0], ring[1] - peg[1])),

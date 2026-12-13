@@ -21,14 +21,28 @@ it('keeps one common peg in reach and varies the pickup by ten centimetres', () 
   for (const target of starts) {
     expect(target.peg).toEqual(starts[0].peg)
     expect(target.span).toBeGreaterThanOrEqual(118)
-    for (const [x, y] of [target.ring, target.peg]) {
+    for (const part of ['ring', 'peg'] as const) {
+      const [x, y] = target[part]
       expect(x).toBeGreaterThanOrEqual(195)
       expect(Math.hypot(x - 38.8353, y)).toBeGreaterThanOrEqual(165)
-      expect(Math.hypot(x - 38.8353, y)).toBeLessThanOrEqual(x === target.peg[0] ? 253 : 240)
+      expect(Math.hypot(x - 38.8353, y)).toBeLessThanOrEqual(part === 'peg' ? 253 : 240)
     }
   }
   expect(starts.map(t => t.span)).toEqual([222, 149, 121])
   expect(starts[2].ring[1] - starts[0].ring[1]).toBe(100)
+})
+
+it('suggests a reversed carry by changing both targets while retaining the measured scene', () => {
+  const before = placementTargets('Short')
+  const reverse = placementTargets('Reverse')
+  expect(reverse.span).toBe(159)
+  expect(reverse.ring[1]).toBeGreaterThan(reverse.peg[1])
+  expect(before.ring[1]).toBeLessThan(before.peg[1])
+  const a = placementMarks(camera, view, 'Short')
+  const b = placementMarks(camera, view, 'Reverse')
+  expect(b[0].y).toBeLessThan(a[0].y)
+  expect(b[1].y).toBeGreaterThan(a[1].y)
+  expect(view.peg).toEqual([0.214, 0.18, camera.floor])
 })
 
 it('projects the correct elevation and reports measured plan-view offsets only', () => {

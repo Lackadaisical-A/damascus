@@ -256,10 +256,11 @@ Studio samples **Roll 1** and **Stand** into `recordings/stack-surfaces.npz` and
 
 Keep the camera, rail and paper fixed. Keep your original demonstrations selected and choose **Check real path** for the new positions. Moving the parts needs no new recording or calibration. The model and planner receive both measured positions. Leave the parts in place after the check.
 
-For a controlled comparison, the optional examples below keep the suggested stand position constant and vary the ring start. The distances beside the parts in these examples show how far each measured center is from its suggested target. Changing the example only changes the overlay and clears the previous preview.
+For a controlled comparison, **Reverse** changes both positions. The other three examples keep the suggested stand position constant. The distances beside the parts show how far each measured center is from its suggested target. Changing the example only changes the overlay and clears the previous preview.
 
 | Start | Approximate center spacing | What changes |
 | --- | ---: | --- |
+| Reverse | 159 mm | Both parts move to reverse the direction of the carry |
 | Short | 121 mm | Short carry alongside the rail |
 | Diagonal | 149 mm | Pickup farther from the rail and a diagonal carry |
 | Long | 222 mm | Pickup about 100 mm from Short, across the arm's centerline |
