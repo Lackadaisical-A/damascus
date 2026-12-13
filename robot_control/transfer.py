@@ -2,9 +2,9 @@
 
 import math
 from collections import deque
-from collections.abc import Callable
 from dataclasses import dataclass
 from statistics import median
+from typing import Protocol
 
 from .joints import BODY, JOINTS
 from .pose_scan import ScanDrive
@@ -20,12 +20,17 @@ def check_range(values, limits, *, margin=False):
             )
 
 
+class RouteGuard(Protocol):
+    def __call__(self, label: str, raw: tuple) -> None: ...
+    def within_goal(self, label: str, measured: tuple, goal: tuple) -> bool: ...
+
+
 @dataclass(frozen=True)
 class Route:
     origin: tuple
     goals: tuple
     limits: tuple
-    guard: Callable[[str, tuple], None] | None = None
+    guard: RouteGuard | None = None
 
     def validate(self, measured, limits, *, continuation=False):
         if limits != self.limits or not 1 <= len(self.goals) <= (
@@ -103,6 +108,9 @@ class TransferDrive(ScanDrive):
         self.feedback = deque(maxlen=7)
         self.initial_trim = self.trim.copy()
         self.reference_error = {}
+        self.awaiting = None
+        self.last_estimate = None
+        self.still_since = now
         self.trimming = False
 
     def commanded(self, name):
@@ -126,14 +134,53 @@ class TransferDrive(ScanDrive):
             return
         label = self.labels[self.index]
         close = label in ("Straddle", "Thread")
+        samples = {n: [p[n] for p in self.feedback] for n in BODY}
+        observed = {n: median(v) for n, v in samples.items()}
+        errors = {n: self.goals[self.index][n] - observed[n] for n in BODY}
+
+        # A slowly responding joint can lag the last command. Freeze the
+        # command, then measure the response before declaring a stall.
+        if self.awaiting:
+            joint, until = self.awaiting
+            self.quiet = None
+            if now < until:
+                return
+            self.awaiting = None
+            self.trimming = False
+        else:
+            joint = None
+
+        # Keep converging while the encoders are moving. Stop integrating
+        # once motion levels off inside the task's actual working tolerance.
+        measured = (*observed.values(), self.jaws[self.index])
+        if self.last_estimate != measured:
+            self.still_since = now
+            self.last_estimate = measured
+            self.close_enough = self.route.guard.within_goal(
+                label, measured, self.route.goals[self.index][1]
+            )
+        if self.close_enough and (not self.trimming or now - self.still_since >= 0.10):
+            self.reference_error.clear()
+            self.trimming = False
+            return
+
+        if joint is not None:
+            initial, _ = self.reference_error[joint]
+            if abs(errors[joint]) > 1 and abs(errors[joint]) >= initial - 1:
+                raise ValueError(
+                    f"{label} · {joint} not responding to correction "
+                    f"({abs(errors[joint]) / TICKS_PER_DEGREE:.1f}° from goal, "
+                    f"load {abs(loads[joint]):g}). Holding."
+                )
+            self.reference_error.pop(joint)
+
         changed = False
         for n in BODY:
-            samples = [p[n] for p in self.feedback]
-            error = self.goals[self.index][n] - median(samples)
+            error = errors[n]
             # One encoder tick is about 0.088 degree. Ignore quantization.
             if abs(error) <= 1 or elapsed > 3.4:
                 continue
-            if not self.trimming and max(samples) - min(samples) > 3:
+            if not self.trimming and max(samples[n]) - min(samples[n]) > 3:
                 continue
             if abs(loads[n]) >= min(400, self.config["max_load"]):
                 raise ValueError(f"{label} · {n} loaded during correction. Holding.")
@@ -149,7 +196,7 @@ class TransferDrive(ScanDrive):
             raw_error = self.previous[n] - positions[n]
             lo = max(-limit, start - budget, -lead - raw_error)
             hi = min(limit, start + budget, lead - raw_error)
-            if lo > hi:
+            if lo > hi or not lo - 0.5 <= self.trim[n] <= hi + 0.5:
                 raise ValueError(f"{label} · {n} correction outside tracking limits.")
             proposal = min(hi, max(lo, proposal))
             if abs(proposal - self.trim[n]) < 0.01:
@@ -160,9 +207,10 @@ class TransferDrive(ScanDrive):
             )
             if abs(proposal - prior) >= 0.85 * TICKS_PER_DEGREE:
                 if abs(error) >= initial - 1:
-                    raise ValueError(
-                        f"{label} · {n} not responding to correction. Holding."
-                    )
+                    self.awaiting = (n, now + 0.25)
+                    self.quiet = None
+                    self.trimming = True
+                    return
                 self.reference_error[n] = (abs(error), self.trim[n])
             self.trim[n] = proposal
             changed = True

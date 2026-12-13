@@ -222,6 +222,26 @@ class StackGuard:
     encoder: object
     bounds: tuple
 
+    def within_goal(self, label, measured, goal):
+        """Stop trimming an already usable pose. Never certify a waypoint here."""
+        fine = label in ("Center", "Straddle", "Above tip", "Thread")
+        limit = 0.00125 if fine else 0.004
+        actual = decode(measured, self.encoder, self.bounds)
+        target = decode(goal, self.encoder, self.bounds)
+        if max(abs(a - b) for a, b in zip(actual[:5], target[:5], strict=True)) > (
+            0.45 if fine else 1.0
+        ):
+            return False
+        # Check both points so an orientation error cannot hide at the TCP.
+        return bool(
+            np.linalg.norm(tool(actual)[:3, 3] - tool(target)[:3, 3]) <= limit
+            and np.linalg.norm(
+                center_of_grip(actual, self.layout)
+                - center_of_grip(target, self.layout)
+            )
+            <= limit
+        )
+
     def __call__(self, label, raw):
         """Check adjusted motor targets against the same fitted arm and fixtures."""
         pose = decode(raw, self.encoder, self.bounds)

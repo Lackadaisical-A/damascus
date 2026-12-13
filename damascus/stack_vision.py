@@ -159,7 +159,9 @@ def find_pair(image, depth, k, transform, floor, rise):
     # them at darker levels. Require the bore, CAD size and the same center
     # at two contrasts. A shadow alone or the prior is never an observation.
     matches = []
-    for threshold in (44, 37, 55):
+    # In double shadow even a gray value of 37 can connect the ring
+    # to the fingers. Look for the darkest stable outline first.
+    for threshold in (29, 26, 31, 37, 44, 55):
         found, _ = outlines(image, gray, depth, k, transform, floor, rise, threshold)
         if len(found) > 1:
             return found, stand

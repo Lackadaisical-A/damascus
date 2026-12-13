@@ -70,12 +70,13 @@ def test_dark_ring_uses_hole_and_light_support_and_real_post_height():
             assert measure_stack(rgb, d, K, T, layout.floor, 0.03, rgb.copy())["issues"]
 
 
-def test_shadow_connected_to_ring_requires_a_real_hole():
+@pytest.mark.parametrize("shadow", [65, 35])
+def test_shadow_connected_to_ring_requires_a_real_hole(shadow):
     layout = StackLayout.example(-0.181)
     for hole in (True, False):
         rgb, d = picture(layout, hole=hole)
         u, v = np.rint(project(np.array(layout.ring) + [0, 0, 0.009], K, T)).astype(int)
-        cv2.rectangle(rgb, (u - 6, v - 65), (u + 6, v - 11), (65, 65, 65), -1)
+        cv2.rectangle(rgb, (u - 6, v - 65), (u + 6, v - 11), (shadow,) * 3, -1)
         gray = cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY)
         assert not outlines(rgb, gray, d, K, T, layout.floor, 0, 112)[0]
         measured = measure_stack(rgb, d, K, T, layout.floor, 0, rgb.copy())
@@ -288,6 +289,56 @@ def test_stack_corrects_steady_error_and_stops_on_a_blocked_shoulder():
         approach(jammed=True)
     with pytest.raises(ValueError, match="shoulder_lift loaded"):
         approach(load=410)
+
+
+def test_approach_waits_for_lag_and_does_not_chase_a_small_residual():
+    s, _ = station()
+    try:
+        layout = StackLayout.example(s.workspace.z)
+        start = aligned(layout, layout.ring, layout.floor + 0.158, 38)
+        route, _ = plan_stack(layout, start, s.rig.encoder, s.rig.grip_bounds)
+    finally:
+        s.close()
+    goal = route.goals[0][1]
+    # The last SO-101 approach had -1 tick of pan and +9 of lift. That
+    # error is usable in free space but too large for insertion.
+    observed = (goal[0] - 1, goal[1] + 9, *goal[2:])
+    assert route.guard.within_goal("Approach", observed, goal)
+    for label in ("Center", "Straddle", "Above tip", "Thread"):
+        assert not route.guard.within_goal(label, observed, goal)
+    torque = dict.fromkeys(JOINTS, 1)
+    loads = dict.fromkeys(JOINTS, 0)
+    loads["shoulder_lift"] = 68
+    for delayed in (False, True):
+        pos = dict(zip(JOINTS, route.origin, strict=True))
+        drive = TransferDrive(
+            SimpleNamespace(ticket="a", route=route),
+            pos,
+            route.limits,
+            load_config(),
+            0,
+        )
+        frozen = []
+        for i in range(1, 800):
+            command = drive.step(0, pos, loads, torque, 0.01, i / 100)
+            pos.update({n: round(command[n]) for n in BODY})
+            if drive.progress == 1:
+                pos["shoulder_pan"] = observed[0]
+                if delayed and len(frozen) < 13:
+                    pos["shoulder_lift"] = goal[1] + 36
+                else:
+                    pos["shoulder_lift"] = max(
+                        observed[1], round(command["shoulder_lift"] + 36)
+                    )
+                if drive.awaiting:
+                    frozen.append(command["shoulder_lift"])
+            if drive.settled:
+                break
+        assert drive.settled
+        assert tuple(pos.values()) == observed
+        assert -38 < drive.trim["shoulder_lift"] < -25
+        if delayed:
+            assert len(frozen) >= 20 and len(set(frozen)) == 1
 
 
 def test_vertical_stack_worker_completes_all_stops_on_fake_encoders():
