@@ -1,19 +1,31 @@
 """Local library operations. Reading a saved skill never connects a device."""
 
 import asyncio
+import time
 from concurrent.futures import CancelledError
+from dataclasses import replace
 from threading import Event
 
+import cv2
+import numpy as np
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
+from .bottle import Bottle, pads
+from .conditioning import cycle
+from .feedback import MAX_PAD_ERROR, bottle_surface, measured_error, unproject
 from .grasp_check import live_opening
+from .open_jaws import measure_open
+from .pad_scan import same_view, sensor_check, stationary
 from .recovery import completed, forecast
 from .rollout import geometry, teaching
 from .session import IDLE
-from .transfer import START_FRAMES, Transfer
+from .targets import paired_cloud
+from .transfer import START_FRAMES, Transfer, measured_start
+from .transfer_plan import jaw_clearance
+from .workspace import Workspace
 
 library = APIRouter(prefix="/api/skills")
 PRIVATE = {"Cache-Control": "no-store"}
@@ -104,6 +116,151 @@ async def settle_bottle(request, session, transfer, cancel):
     if await request.is_disconnected():
         raise HTTPException(409, "Prediction canceled.")
     transfer.set_start(views)
+
+
+def outlined_view(frame, obs, floor):
+    """Isolate the operator's stationary outline before fitting a cylinder.
+
+    The general-purpose color tracker can merge a pink lid with a red jaw.
+    Use only measured depth and matching pixels inside the operator's polygon.
+    This temporary observation never replaces the tracker or policy input.
+    """
+    pick = frame.picks[0]
+    if not pick.polygon:
+        return obs
+    contour = np.int32(pick.polygon)
+    u, v, w, h = cv2.boundingRect(contour)
+    roi = np.s_[v : v + h, u : u + w]
+    inside = np.zeros((h, w), dtype="uint8")
+    cv2.fillPoly(inside, [contour - np.int32([u, v])], 1)
+    depth = frame.images.depth[roi]
+    y, x = np.nonzero(
+        inside & pick.model.mask(frame.color[roi]) & (depth > 0.09) & (depth < 1.7)
+    )
+    points = unproject(frame.projection, x + u, y + v, depth[y, x])
+    points = points[(points[:, 2] > floor + 0.004) & (points[:, 2] < floor + 0.13)]
+    if len(points) < 60:
+        raise ValueError(
+            "Trace the current bottle from base to cap, excluding the jaws."
+        )
+    return replace(obs, cloud=paired_cloud([points, obs.cloud[1024:]]))
+
+
+def finger_report(samples, views, frames, floor):
+    """A snapshot for the operator. Cannot issue a ticket or modify a plan."""
+    events = cycle(samples)
+    if events is None:
+        raise ValueError("Choose a demonstration with one grasp and release.")
+    _, close, release = events
+    opening = float(np.median([s.pose[5] for s in samples[close:release]]))
+    start = measured_start(views)
+    bottle = Bottle.fit(start.cloud[:1024], floor)
+    # Confirm the body independently of the cap and the red printed jaws.
+    walls = [
+        bottle_surface(f, f.images.depth, bottle.center, floor, bottle) for f in frames
+    ]
+    if (
+        sum(
+            hit is not None and np.linalg.norm(hit[0].center - bottle.center) < 0.005
+            for hit in walls
+        )
+        < 2
+    ):
+        raise ValueError("Need a visible bottle wall. Outline the body and cap again.")
+    checks = [
+        measure_open(f, v.pose, bottle, floor)
+        for f, v in zip(frames, views[-3:], strict=True)
+    ]
+    shift = measured_error([m.delta for m in checks])
+    if shift is None:
+        raise ValueError(
+            next(
+                (m.detail for m in checks if m.delta is None),
+                "Finger measurements disagree. Keep the jaws stationary.",
+            )
+        )
+    center = pads(start.pose, opening).mean(0) + shift
+    gap = (bottle.center - center[:2]) * 1000
+    model_gap = jaw_clearance(start.pose, floor)
+    shift_norm = float(np.linalg.norm(shift))
+    return {
+        "forwardMm": round(float(gap[0]), 1),
+        "leftMm": round(float(gap[1]), 1),
+        "heightMm": round(float(center[2] - floor) * 1000, 1),
+        "diameterMm": round(bottle.radius * 2000),
+        "matches": sum(m.delta is not None for m in checks),
+        "modelGapMm": round(model_gap * 1000, 1),
+        "visibleGapMm": round(float(model_gap + shift[2]) * 1000, 1),
+        "mismatchMm": round(shift_norm * 1000, 1),
+        "outOfTolerance": shift_norm > MAX_PAD_ERROR,
+        "deskDeltaMm": round(
+            float(np.median([m.desk for m in checks if m.delta is not None])) * 1000, 1
+        ),
+        "offsetMm": np.round(shift * 1000, 1).tolist(),
+    }
+
+
+@library.post("/{key}/fingers")
+async def fingers(request: Request, key: str):
+    s = console(request)
+    rig, revision = s.rig, s.revision
+    if not rig or s.phase not in IDLE or s.library_run or s.voice_state or s.releasing:
+        raise HTTPException(409, "Check the open fingers while idle in Real.")
+    s.library_run = cancel = Event()
+    try:
+        meta, samples = await run_in_threadpool(read, s.skills.load, key)
+        if (
+            meta["source"] == "simulation"
+            or Workspace(**meta["workspace"]) != s.workspace
+        ):
+            raise ValueError("Choose a physical demonstration from this calibration.")
+        first = sensor_check(rig)
+        views, frames = [], []
+
+        def unchanged():
+            if (
+                s.revision != revision
+                or s.rig is not rig
+                or s.phase not in IDLE
+                or cancel.is_set()
+            ):
+                raise ValueError("Scene changed. Check the fingers again.")
+
+        deadline = time.monotonic() + 1.5
+        while len(views) < START_FRAMES:
+            unchanged()
+            if time.monotonic() > deadline or await request.is_disconnected():
+                raise ValueError("Need a clear bottle outline and steady joints.")
+            f = sensor_check(rig)
+            if (
+                not all(f.picks)
+                or f.picks is not first.picks
+                or not rig.encoder
+                or not rig.encoder.offsets
+                or not same_view(first.projection, f.projection)
+            ):
+                raise ValueError("Outline the bottle and tray in the calibrated view.")
+            obs = rig.observe()
+            if (
+                obs
+                and f.lock_data
+                and stationary(rig)
+                and (not views or obs.stamp > views[-1].stamp)
+            ):
+                views.append(outlined_view(f, obs, s.workspace.z))
+                if len(views) > START_FRAMES - 3:
+                    frames.append(f)
+            if len(views) < START_FRAMES:
+                await asyncio.sleep(0.045)
+        result = await run_in_threadpool(
+            finger_report, samples, views, frames, s.workspace.z
+        )
+        unchanged()
+        return JSONResponse(result, headers=PRIVATE)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    finally:
+        s.library_run = None
 
 
 @library.post("/{key}/predict")

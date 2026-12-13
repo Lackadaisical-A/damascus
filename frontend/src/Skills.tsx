@@ -41,6 +41,44 @@ type Skill = {
     waypoints: number[]
   }
 }
+
+type FingerSnapshot = {
+  forwardMm: number
+  leftMm: number
+  diameterMm: number
+  matches: number
+  modelGapMm: number
+  visibleGapMm: number
+  mismatchMm: number
+  outOfTolerance: boolean
+}
+
+function FingerResult({ gap }: { gap: FingerSnapshot }) {
+  const reach = Math.abs(gap.forwardMm)
+  const side = Math.abs(gap.leftMm)
+  return (
+    <div className="liftCheck" role="status">
+      <strong>
+        {reach < 1 ? 'Reach centered' : reach + (gap.forwardMm > 0 ? ' mm short' : ' mm past bottle')}
+        {' · '}
+        {side < 1 ? 'Centered sideways' : side + (gap.leftMm > 0 ? ' mm right' : ' mm left')}
+      </strong>
+      <span>
+        Snapshot at taught grip · Both fingers seen in {gap.matches}/3 frames · Bottle Ø {gap.diameterMm} mm
+      </span>
+      <span>
+        Tip clearance · Camera ≈ {gap.visibleGapMm} mm · Model {gap.modelGapMm} mm
+      </span>
+      {gap.outOfTolerance ? (
+        <strong>Alignment off by {gap.mismatchMm} mm (12 mm limit). Closing blocked at this pose.</strong>
+      ) : gap.visibleGapMm < 10 ? (
+        <strong>Too close to the table. Closing blocked at this pose.</strong>
+      ) : (
+        <span>Camera and model differ by {gap.mismatchMm} mm. Snapshot only.</span>
+      )}
+    </div>
+  )
+}
 type Catalog = { skills: Skill[]; skipped: number }
 const sources = { hand: 'By hand', paul: 'PAUL', simulation: 'Sim' }
 const icons = { hand: Hand, paul: Radio, simulation: Box }
@@ -243,6 +281,7 @@ function SkillView({
   const [live, setLive] = useState(false)
   const [running, run] = useState(false)
   const [checking, checkPath] = useState(false)
+  const [fingerCheck, setFingerCheck] = useState<FingerSnapshot | string>('')
   const [routeRevision, setRouteRevision] = useState(-1)
   const moving = !!s?.transferActive
   const [pending, setPending] = useState(false)
@@ -263,6 +302,24 @@ function SkillView({
     skill.compatible
   const canLive =
     enabled && s.mode === 'hardware' && s.arm && s.stableTargets && s.registered
+  useEffect(() => setFingerCheck(''), [s?.revision])
+  async function checkFingers() {
+    const c = new AbortController()
+    job.current = c
+    setPending(true)
+    setFingerCheck('Checking both fingers in depth…')
+    try {
+      const gap = await request<FingerSnapshot>(base + 'fingers', {
+        method: 'POST',
+        signal: c.signal,
+      })
+      if (!c.signal.aborted) setFingerCheck(gap)
+    } catch (e) {
+      if (!c.signal.aborted) setFingerCheck((e as Error).message)
+    } finally {
+      setPending(false)
+    }
+  }
   function show(which: 'taught' | 'policy') {
     loading.current?.abort()
     const c = new AbortController()
@@ -313,6 +370,7 @@ function SkillView({
     }
   }
   async function predict(fromLive: boolean, physical = false) {
+    setFingerCheck('')
     const c = new AbortController()
     loading.current?.abort()
     job.current = c
@@ -564,6 +622,14 @@ function SkillView({
               </strong>
               <button
                 className="again"
+                disabled={!enabled || pending || !s.arm || !s.registered || !s.modelFit || s.locked || !s.manualTargets}
+                onClick={() => void checkFingers()}
+                title="Measure the current open grasp without moving the arm"
+              >
+                Check fingers
+              </button>
+              <button
+                className="again"
                 disabled={
                   !enabled ||
                   pending ||
@@ -579,6 +645,9 @@ function SkillView({
                 {checking ? 'Checking…' : 'Check real path'}
               </button>
             </div>
+            {fingerCheck && (typeof fingerCheck === 'string'
+              ? <span role="status">{fingerCheck}</span>
+              : <FingerResult gap={fingerCheck} />)}
             {track?.transferId && routeRevision >= 0 ? (
               <TransferRun
                 key={track.transferId}
@@ -591,7 +660,7 @@ function SkillView({
                 width={track.graspWidthMm}
                 feedback={!!track.feedback}
               />
-            ) : (
+            ) : !fingerCheck && (
               <span>
                 {!s.arm
                   ? 'Connect the arm in Calibration first.'

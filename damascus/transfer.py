@@ -12,11 +12,19 @@ from robot_control.joints import JOINTS
 from robot_control.transfer import check_range
 
 from .bottle import Bottle, check_contacts, pads
-from .feedback import consistent_error, inspect, tip_error
+from .feedback import consistent_error, inspect
+from .open_jaws import measure_open
 from .pad_scan import same_view, sensor_check, stationary
 from .policy import BASE, tool
 from .targets import paired_cloud
-from .transfer_plan import centers, clearance, compile_route, decode, revise
+from .transfer_plan import (
+    centers,
+    clearance,
+    compile_route,
+    decode,
+    jaw_clearance,
+    revise,
+)
 from .workspace import Workspace
 
 LOOK = {"Set opening", "Align", "Lift", "Clear rim", "Carry", "Over tray"}
@@ -83,6 +91,8 @@ class Transfer:
         self.queries = 0
         self.lift = None
         self.grip_origin = None
+        self.reach_bias = None
+        self.realigned = False
         self.samples = None
         self.reset_check()
         self.check_start(session)
@@ -92,6 +102,8 @@ class Transfer:
         self.frame_seen = -1
         self.readings = []
         self.optics = []
+        self.optical_stamp = None
+        self.diagnostic = {}
         self.reason = "Waiting for a synchronized bottle view."
 
     def finish(self, session, reason):
@@ -100,6 +112,8 @@ class Transfer:
             future.cancel()
         if self.job:
             self.job.cancel()
+        if self.started is not None and self.diagnostic:
+            self.events.append({**self.diagnostic, "outcome": reason})
         if self.started is not None and self.events:
             session.pool.submit(save_report, list(self.events), reason)
 
@@ -224,6 +238,8 @@ class Transfer:
                 event["cameraMinusPadMm"] = np.round(
                     reading.pad_delta * 1000, 1
                 ).tolist()
+        event.update(self.diagnostic)
+        self.diagnostic = {}
         self.events.append(event)
 
     def replan(self, policy, reading):
@@ -280,8 +296,22 @@ class Transfer:
         # Fitting the two printed surfaces takes longer than a servo tick.
         # Only collect independent frames at a stationary, open-jaw waypoint.
         check_tip = label in ("Set opening", "Align") and not self.proposed
+        if (
+            check_tip
+            and self.optical_stamp is not None
+            and frame.stamp - self.optical_stamp > 0.45
+        ):
+            for job in self.optics:
+                job.cancel()
+            self.optics.clear()
         if check_tip and len(self.optics) < 3:
-            self.optics.append(session.pool.submit(tip_error, frame, list(pose)))
+            if not self.optics:
+                self.optical_stamp = frame.stamp
+            self.optics.append(
+                session.pool.submit(
+                    measure_open, frame, list(pose), self.bottle, self.workspace.z
+                )
+            )
         try:
             reading = inspect(
                 frame,
@@ -307,13 +337,30 @@ class Transfer:
         if len(self.readings) < 3:
             return
         if check_tip:
-            if not all(job.done() for job in self.optics):
+            if len(self.optics) < 3 or not all(job.done() for job in self.optics):
                 session.message = "Checking the visible pads · Release to hold"
                 return
-            reading.pad_delta = consistent_error([job.result() for job in self.optics])
+            measurements = [job.result() for job in self.optics]
+            self.diagnostic = {
+                "step": label,
+                "pose": list(pose),
+                "jawChecks": [p.detail for p in measurements],
+                "jawOffsetsMm": [
+                    np.round(p.delta * 1000, 1).tolist()
+                    for p in measurements
+                    if p.delta is not None
+                ],
+                "deskDeltaMm": [
+                    round(p.desk * 1000, 1) for p in measurements if p.delta is not None
+                ],
+            }
+            reading.pad_delta = consistent_error([p.delta for p in measurements])
             if reading.pad_delta is None and label == "Align":
                 self.optics.clear()
-                self.reason = "Cannot confirm the open fingers in depth."
+                self.reason = next(
+                    (p.detail for p in measurements if p.delta is None),
+                    "Open finger measurements disagree by over 4 mm.",
+                )
                 return
         reading.center = np.median([x.center for x in self.readings], axis=0)
         if self.proposed:
@@ -330,6 +377,52 @@ class Transfer:
                 raise ValueError("Scene changed during inference. Holding.")
         return reading
 
+    def realign(self, session, reading):
+        """Retrace the approved open-jaw descent before one corrected approach."""
+        pose = session.rig.pose
+        planned = self.decode(self.route.goals[self.index][1])
+        actual = pads(pose, self.closed) + reading.pad_delta
+        target = pads(planned, self.closed).mean(0)
+        error = reading.center - actual.mean(0)[:2]
+        gap = np.linalg.norm(error)
+        self.diagnostic["centerErrorMm"] = np.round(error * 1000, 1).tolist()
+        if gap <= 0.005:
+            return False
+        span = self.route.goals[self.index - 2 : self.index + 1]
+        if (
+            self.realigned
+            or [name for name, _ in span] != ["Set opening", "Lower", "Align"]
+            or self.grip_origin is not None
+            or not reading.observation.opened
+            or reading.kind != "table"
+            or abs(session.rig.state["loads"]["gripper"]) >= 180
+            or np.linalg.norm(reading.center - self.bottle.center) > 0.005
+            or min(actual[:, 2]) < self.workspace.z + 0.005
+            or max(actual[:, 2]) > self.workspace.z + self.bottle.height - 0.005
+            or gap > 0.016
+        ):
+            raise ValueError(
+                f"Grasp center still {gap * 1000:.0f} mm off. Holding with jaws open."
+            )
+        # Compensation includes encoder lag at this exact pose and the observed
+        # optical offset. A fresh policy query and all route checks run up high.
+        bias = actual.mean(0)[:2] - target[:2]
+        if np.linalg.norm(bias) > 0.016:
+            raise ValueError("Measured reach correction exceeds the reviewed path.")
+        self.reach_bias = bias
+        self.realigned = True
+        self.diagnostic["action"] = "recenter"
+        self.proposed = replace(
+            self.route,
+            goals=self.route.goals[: self.index + 1]
+            + (
+                ("Back out", span[1][1]),
+                ("Recheck above", span[0][1]),
+                span[0],
+            ),
+        )
+        return True
+
     def decide(self, session, label, reading):
         """Return whether to advance. A miss never consumes a carry goal."""
         rig = session.rig
@@ -339,6 +432,16 @@ class Transfer:
             else None
         )
         if label == "Align":
+            if reading.pad_delta is None:
+                raise ValueError("Open fingers unverified. Holding before closing.")
+            gap = jaw_clearance(rig.pose, self.workspace.z) + reading.pad_delta[2]
+            self.diagnostic["visibleGapMm"] = round(float(gap * 1000), 1)
+            if gap < 0.010:
+                raise ValueError(
+                    "Camera sees a finger too close to the table. Holding."
+                )
+            if self.realign(session, reading):
+                return True
             check_contacts(
                 replace(self.bottle, center=reading.center),
                 [*rig.pose[:5], self.closed],
@@ -379,6 +482,8 @@ class Transfer:
             raise ValueError("Could not confirm a continuous lift. Holding.")
         if next_label in ("Lower", "Carry") or label == "Set opening":
             if not self.proposed:
+                if label == "Set opening":
+                    reading.reach_bias = self.reach_bias
                 self.reference_reading = reading
                 self.queries += 1
                 self.job = session.pool.submit(self.replan, session.policy, reading)

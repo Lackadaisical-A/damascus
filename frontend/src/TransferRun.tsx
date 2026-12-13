@@ -71,7 +71,7 @@ export default function TransferRun({
               ? 'Lift confirmed · Checking the carry'
               : status?.lift === 'miss'
                 ? 'Bottle still on table · Confirming the miss'
-                : 'One retry after a confirmed miss. An unclear view pauses the run.'}
+                : 'An off-center approach can back out and realign once before closing. One retry after a confirmed miss.'}
           </span>
         </div>
       )}

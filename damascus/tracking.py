@@ -176,8 +176,17 @@ class SurfaceTrack:
         # neighbor. Prefer current pixels verified on the reference surface
         # when the silhouette is missing, split, or unexpectedly large.
         pending, self.pending = self.pending, None
+        merged = False
+        if confirmed is not None and best is not None:
+            # A narrow finger can join a same-color lid without adding much
+            # image area. Check the measured 3-D extent against the still
+            # visible surface before the merged region can become our memory.
+            lo, hi = np.percentile(confirmed[2], [1, 99], axis=0)
+            candidate = best[0][2]
+            outside = (candidate < lo - 0.010) | (candidate > hi + 0.010)
+            merged = np.mean(np.any(outside, axis=1)) > 0.10
         if confirmed is not None and (
-            best is None or not 0.58 <= best[2] <= 1.50 or best[3] > 0.045
+            best is None or merged or not 0.58 <= best[2] <= 1.50 or best[3] > 0.045
         ):
             rows, cols, confirmed_points = confirmed
             center = np.median(confirmed_points, axis=0)

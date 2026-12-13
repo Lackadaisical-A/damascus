@@ -138,6 +138,19 @@ def test_intact_surface_stays_visible_if_the_silhouette_merges(outline):
         assert tracker.estimate is None
 
 
+def test_narrow_finger_touching_similar_color_cannot_join_the_part():
+    tracker = selected(True)
+    image, depth = printed_part()
+    # A narrow patch below the old area gate, with no sharp depth seam.
+    image[125:136, 95:122] = NAVY
+    depth[125:136, 95:122] = 0.443
+    for _ in range(6):
+        _, cloud, _ = tracker.segment(image, depth, K, POSE, TABLE.z)
+        assert tracker.tracking == "visible"
+        assert cloud[:1024, 0].max() < -0.055
+        np.testing.assert_allclose(cloud[:1024, 2], 0.055, atol=1e-6)
+
+
 def test_depth_holes_do_not_shrink_the_reference_or_hide_real_cover():
     tracker = selected(True)
     image, depth = printed_part()

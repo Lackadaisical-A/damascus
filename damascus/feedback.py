@@ -15,7 +15,7 @@ import numpy as np
 from .bottle import Bottle, pads
 from .pad_detector import project
 from .policy import Observation, tool
-from .scan_tip import geometry, measure_tip
+from .scan_tip import geometry
 from .targets import paired_cloud
 
 
@@ -136,17 +136,14 @@ class Reading:
     center: np.ndarray
     observation: Observation
     pad_delta: np.ndarray | None = None
+    reach_bias: np.ndarray | None = None
 
 
-def tip_error(frame, pose):
-    """Measured fixed pad minus the optical projection of the encoder pose."""
-    measured, _ = measure_tip(frame, pose)
-    if measured is None:
-        return None
-    return measured[2:] - tool(pose)[:3, 3]
+MAX_PAD_ERROR = 0.012
 
 
-def consistent_error(offsets):
+def measured_error(offsets):
+    """The stationary diagnostic must also show an out-of-tolerance reading."""
     offsets = [p for p in offsets if p is not None]
     if len(offsets) < 2:
         return None
@@ -156,9 +153,17 @@ def consistent_error(offsets):
         or np.max(np.linalg.norm(offsets - center, axis=1)) > 0.004
     ):
         return None
-    if np.linalg.norm(center) > 0.012:
+    return center
+
+
+def consistent_error(offsets):
+    """Only bounded, repeated measurements may reach the motion controller."""
+    center = measured_error(offsets)
+    if center is not None and np.linalg.norm(center) > MAX_PAD_ERROR:
         raise ValueError(
-            "Camera and gripper disagree by over 12 mm. Check base alignment."
+            f"Both fingers seen. Camera and model differ by "
+            f"{np.linalg.norm(center) * 1000:.1f} mm (limit 12 mm). "
+            "Holding. Check the table and base alignment."
         )
     return center
 

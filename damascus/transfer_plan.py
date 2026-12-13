@@ -34,20 +34,26 @@ def hull(opening):
     return points[ConvexHull(points).vertices]
 
 
-def clearance(pose, floor):
-    """Check the swept jaw, wrist and elbow in the fitted base frame."""
+def jaw_clearance(pose, floor):
     tcp = tool(pose)
     jaw = hull(round(pose[5])) @ tcp[:3, :3].T + tcp[:3, 3]
+    if jaw[:, 0].min() < 0.130 and jaw[:, 2].min() < 0.075:
+        raise ValueError("Path too near the base or rail. Check the raised start.")
+    return float(jaw[:, 2].min() - floor)
+
+
+def clearance(pose, floor):
+    """Check the swept jaw, wrist and elbow in the fitted base frame."""
+    gap = jaw_clearance(pose, floor)
     joints = KIN.frames(dict(zip(BODY, np.deg2rad(pose[:5]), strict=True)))
     wrist = joints["wrist_flex"][0]
     elbow = joints["elbow_flex"][0]
     if (
-        (jaw[:, 0].min() < 0.130 and jaw[:, 2].min() < 0.075)
-        or (wrist[0] < 0.130 and wrist[2] < 0.095)
+        (wrist[0] < 0.130 and wrist[2] < 0.095)
         or elbow[2] < 0.050
     ):
         raise ValueError("Path too near the base or rail. Check the raised start.")
-    return min(jaw[:, 2].min(), wrist[2] - 0.045, elbow[2] - 0.045) - floor
+    return min(gap, wrist[2] - 0.045 - floor, elbow[2] - 0.045 - floor)
 
 
 def solve(xyz, rotation, seed):
@@ -113,9 +119,11 @@ def shape(prediction, samples, start, floor):
     grip = tool(samples[close].pose)
     place = tool(samples[release].pose)
     pick = grip[:3, 3] + np.r_[shift[0, :2], 0.0]
-    # The fixed pad is near the bottom of the finger. Leave room below it
-    # for the printed tip and a tracking margin on the way into the grasp.
-    pick[2] = max(pick[2], floor + 0.029)
+    bottle = Bottle.fit(part, floor)
+    # Reserve additional clearance for the printed tip and measured lag on
+    # tall bottles. Leave the upper contact margin below the measured top.
+    # This height is checked and shown in the preview before any movement.
+    pick[2] = max(pick[2], floor + np.clip(bottle.height - 0.009, 0.029, 0.038))
     lo, hi = np.percentile(tray[:, :2], [3, 97], axis=0)
     rim = np.percentile(tray[:, 2], 99)
     top = max(rim, np.percentile(part[:, 2], 99))
@@ -125,7 +133,6 @@ def shape(prediction, samples, start, floor):
     if not (3 <= closed <= opening - 10 <= 80 and 35 <= start.pose[5] <= 95):
         raise ValueError("Check the empty jaws and the taught opening range.")
     rot = grip[:3, :3]
-    bottle = Bottle.fit(part, floor)
     q, pick = centered_pick(
         bottle, pick, rot, samples[close].pose[:5], closed, floor, solve
     )
@@ -337,6 +344,10 @@ def revise(
         # Only consistent camera measurements can shift the model, and only
         # horizontally. The model still receives the unmodified RGB-D cloud.
         bias = reading.pad_delta[:2] if reading.pad_delta is not None else np.zeros(2)
+        if reading.reach_bias is not None:
+            # A measured low-pose error already includes the camera offset.
+            # Use it once in place of the hover estimate, never sum the two.
+            bias = reading.reach_bias
         updated = replace(bottle, center=reading.center - bias)
         q, pick = centered_pick(
             updated, low[:3, 3], low[:3, :3], moves[1][1][:5], closed, floor, solve
