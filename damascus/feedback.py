@@ -140,6 +140,16 @@ class Reading:
 
 
 MAX_PAD_ERROR = 0.012
+PICKUP_ERROR = 0.005
+
+
+def pickup_error(delta, desk):
+    """Require agreement before and after removing the local desk residual."""
+    return max(
+        float(np.linalg.norm(delta)),
+        float(np.linalg.norm(delta + np.array([0, 0, desk]))),
+        abs(float(desk)),
+    )
 
 
 def measured_error(offsets):

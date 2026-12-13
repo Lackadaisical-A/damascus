@@ -51,6 +51,11 @@ type FingerSnapshot = {
   visibleGapMm: number
   mismatchMm: number
   outOfTolerance: boolean
+  limitMm?: number
+  deskDeltaMm?: number
+  pickupCheck?: 'passed' | 'failed' | 'outside'
+  table?: { pickupRmsMm: number; pickupTiles: number }
+  tableIssue?: string
 }
 
 function FingerResult({ gap }: { gap: FingerSnapshot }) {
@@ -69,8 +74,22 @@ function FingerResult({ gap }: { gap: FingerSnapshot }) {
       <span>
         Tip clearance · Camera ≈ {gap.visibleGapMm} mm · Model {gap.modelGapMm} mm
       </span>
+      {gap.deskDeltaMm != null && (
+        <span>
+          Table near bottle · {gap.deskDeltaMm} mm vs current plane
+          {gap.table && ' · Wide fit ' + gap.table.pickupRmsMm + ' mm RMS across ' + gap.table.pickupTiles + ' patches'}
+        </span>
+      )}
+      {gap.tableIssue && <span>Table check · {gap.tableIssue}</span>}
+      {gap.pickupCheck && (
+        <strong>{gap.pickupCheck === 'outside'
+          ? 'Outside pickup height or away from bottle'
+          : gap.pickupCheck === 'passed'
+            ? 'Pickup-height alignment passed · Snapshot only'
+            : 'Pickup-height alignment unverified'}</strong>
+      )}
       {gap.outOfTolerance ? (
-        <strong>Alignment off by {gap.mismatchMm} mm (12 mm limit). Closing blocked at this pose.</strong>
+        <strong>Alignment off by {gap.mismatchMm} mm ({gap.limitMm ?? 12} mm limit). Closing blocked at this pose.</strong>
       ) : gap.visibleGapMm < 10 ? (
         <strong>Too close to the table. Closing blocked at this pose.</strong>
       ) : (

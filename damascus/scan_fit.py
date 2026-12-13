@@ -8,7 +8,13 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
-from robot_control.pose_scan import MIN_START_ROLL, POSES
+from robot_control.pose_scan import (
+    HOLDOUT,
+    MIN_START_ROLL,
+    PICKUP_POSES,
+    PICKUP_STOPS,
+    scan_poses,
+)
 
 from .pad_detector import project
 from .policy import BODY, BOUNDS, KIN, tool
@@ -49,7 +55,9 @@ def start_issue(start):
     return " · ".join(outside)
 
 
-def path_check(start, workspace, projection, encoder=None, opening=100):
+def path_check(
+    start, workspace, projection, encoder=None, opening=100, *, pickup=False
+):
     issue = start_issue(start)
     if issue:
         raise ValueError("Start with the gripper raised and facing forward. " + issue)
@@ -57,12 +65,12 @@ def path_check(start, workspace, projection, encoder=None, opening=100):
     # checking every interpolated position in the calibrated visual frame.
     nominal = math.inf
     if encoder:
-        _, nominal = path_check(start, workspace, projection)
+        _, nominal = path_check(start, workspace, projection, pickup=pickup)
     q = np.asarray(encoder.pose(start) if encoder else start, dtype=float)
     points = []
     clearance = math.inf
     low, high = np.rad2deg(BOUNDS)
-    for label, goal in POSES:
+    for label, goal in scan_poses(pickup):
         goal = np.array(encoder.pose(goal) if encoder else goal)
         steps = math.ceil(np.max(abs(q - goal)) / 1.5)
         for index, angles in enumerate(np.linspace(q, goal, steps + 1)):
@@ -152,7 +160,7 @@ def enough_angles(poses):
 
 
 def solve(observations, workspace, projection, encoder=None):
-    """Prefer the simpler planar fit. Only estimate model offsets once."""
+    """The original route can initialize offsets but cannot refine them."""
     try:
         return _solve(observations, workspace, projection)
     except ValueError:
@@ -170,7 +178,74 @@ def solve(observations, workspace, projection, encoder=None):
     return _solve(observations, workspace, projection, encoder)
 
 
-def _solve(observations, workspace, projection, encoder=None):
+def solve_pickup(observations, workspace, projection, encoder, indices):
+    """Fit corrected encoder readings, reserving an entire stop for validation."""
+    if (
+        not encoder
+        or not encoder.offsets
+        or encoder.key != workspace.encoder_id
+        or encoder.offsets != workspace.model_offsets
+        or len(observations) != len(indices)
+        or list(indices) != sorted(set(indices))
+        or not all(0 <= i < len(PICKUP_POSES) for i in indices)
+    ):
+        raise ValueError("Use a fresh pickup scan with this arm's saved encoder model.")
+    if HOLDOUT not in indices:
+        raise ValueError(
+            "Missing the independent Pickup low observation. Keep the tips visible."
+        )
+    train = []
+    near = []
+    for i, (pose, point) in zip(indices, observations, strict=True):
+        if (
+            len(pose) != 6
+            or not 0 <= pose[5] <= 4.5
+            or len(point) != 5
+            or not np.isfinite([*pose, *point]).all()
+            or np.max(abs(np.subtract(pose[:5], encoder.pose(PICKUP_POSES[i][1])))) > 8
+        ):
+            raise ValueError(
+                "Need synchronized closed-jaw depth at each confirmed stop."
+            )
+        if i == HOLDOUT:
+            held_pose, held_point = np.array(pose), np.array(point[2:])
+        else:
+            train.append((pose, point))
+            near.append(PICKUP_POSES[i] in PICKUP_STOPS)
+    if sum(near) < 3:
+        raise ValueError(
+            "Need three more pickup-area matches in addition to Pickup low."
+        )
+    if not enough_angles(np.array([q for q, _ in train])):
+        raise ValueError("Need ten other matches including both wrist rolls.")
+    proposal, report = _solve(
+        train, workspace, projection, encoder, near=np.array(near)
+    )
+    # Use the actual rounded values that would be persisted, including the
+    # old offsets exactly once. Do not feed this result back into the solver.
+    delta = np.subtract(proposal.model_offsets, encoder.offsets)
+    old_tip = tool(held_pose)[:3, 3]
+    tip = tool(held_pose + [0, *delta, 0])[:3, 3]
+    predicted = adjust(
+        tip,
+        workspace,
+        (
+            proposal.forward - workspace.forward,
+            proposal.right - workspace.right,
+            proposal.yaw - workspace.yaw,
+        ),
+    )
+    gap = float(np.linalg.norm(predicted - held_point) * 1000)
+    if not gap < 5:
+        raise ValueError(f"Independent Pickup low error {gap:.1f} mm. Need under 5 mm.")
+    report.update(
+        pickupBeforeMm=round(float(np.linalg.norm(old_tip - held_point) * 1000), 1),
+        pickupMm=round(gap, 2),
+    )
+    return replace(proposal, pickup_fit=True), report
+
+
+def _solve(observations, workspace, projection, encoder=None, *, near=None):
     if len(observations) < MIN_MATCHES:
         raise ValueError(
             f"The camera confirmed the tip at {len(observations)} stops. Alignment needs {MIN_MATCHES}."
@@ -196,6 +271,13 @@ def _solve(observations, workspace, projection, encoder=None):
         bounds = np.r_[bounds, OFFSET_LIMITS]
         scales += [4, 4, 4, 40]
     zero = np.zeros_like(bounds)
+    lower, upper = -bounds, bounds.copy()
+    if encoder and encoder.offsets:
+        # Pose measurements already include the prior. Constrain both the
+        # incremental update and the absolute model saved after review.
+        step = np.array([5, 5, 6, 12])
+        lower[3:] = np.maximum(-step, lower[3:] - encoder.offsets)
+        upper[3:] = np.minimum(step, upper[3:] - encoder.offsets)
 
     def residuals(delta):
         tips = rotate(points, delta[3:]) if encoder else points
@@ -222,13 +304,17 @@ def _solve(observations, workspace, projection, encoder=None):
         fit = least_squares(
             cost,
             seed,
-            bounds=(-bounds, bounds),
+            bounds=(lower, upper),
             x_scale=scales,
             loss="soft_l1",
             f_scale=4,
             max_nfev=80,
         )
-        if not fit.success or np.any(abs(fit.x) >= bounds - 0.1):
+        if (
+            not fit.success
+            or np.any(fit.x <= lower + 0.1)
+            or np.any(fit.x >= upper - 0.1)
+        ):
             raise ValueError(
                 "Correction too large. Verify the pivot, rail direction and table height."
             )
@@ -249,6 +335,10 @@ def _solve(observations, workspace, projection, encoder=None):
             "Poses disagree. Check finger visibility, base drop and joint calibration."
         )
     spread = np.ptp(points[mask], axis=0)
+    if near is not None and (near & mask).sum() < 3:
+        raise ValueError(
+            "Need three consistent pickup-area measurements plus Pickup low."
+        )
     if encoder and not enough_angles(np.array([q for q, _ in observations])[mask]):
         raise ValueError("Need ten consistent 3D poses including both wrist rolls.")
     if spread[0] < 0.055 or spread[1] < 0.115 or spread[2] < 0.043:
@@ -282,11 +372,14 @@ def _solve(observations, workspace, projection, encoder=None):
         raise ValueError(
             "Cross-check failed. A single base correction cannot explain the measured offsets."
         )
-    if np.median(before) < 4:
+    if np.median(before) < 4 and near is None:
         raise ValueError(
             "Alignment already agrees within 4 px. Kept current measurements."
         )
-    if np.median(held) > 0.7 * np.median(before):
+    pixel_limit = 0.7 * np.median(before)
+    if near is not None and np.median(held_mm) < 0.7 * np.median(before_mm):
+        pixel_limit = max(pixel_limit, min(4, np.median(before) + 0.5))
+    if np.median(held) > pixel_limit:
         raise ValueError(
             "Too little improvement on independent poses. Kept current measurements."
         )
@@ -315,7 +408,10 @@ def _solve(observations, workspace, projection, encoder=None):
             worstMm=round(float(max(held_mm)), 1),
         )
     if encoder:
-        offsets = tuple(round(float(v), 4) for v in solution[3:])
+        prior = encoder.offsets or (0, 0, 0, 0)
+        offsets = tuple(round(float(v), 4) for v in solution[3:] + prior)
         updated = replace(updated, model_offsets=offsets, encoder_id=encoder.key)
         report.update(modelOffsets=list(offsets))
+    if near is not None:
+        report.update(pickupCount=int((mask & near).sum()))
     return updated, report

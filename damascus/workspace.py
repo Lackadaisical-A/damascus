@@ -32,8 +32,13 @@ class Workspace:
     source: str = ""
     model_offsets: tuple | None = None
     encoder_id: str = ""
+    pickup_fit: bool = False
 
     def __post_init__(self):
+        if type(self.pickup_fit) is not bool or (
+            self.pickup_fit and not self.model_offsets
+        ):
+            raise ValueError("Pickup alignment requires a fitted arm model.")
         if self.model_offsets is not None or self.encoder_id != "":
             if (
                 not isinstance(self.model_offsets, (tuple, list))

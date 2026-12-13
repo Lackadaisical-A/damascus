@@ -12,7 +12,7 @@ import numpy as np
 from . import simulation as sim
 from . import voice
 from .grasp_check import hand_states, live_opening
-from .pad_scan import PadScan, idle_scan
+from .pad_scan import PadScan, idle_scan, pickup_projection, sensor_check
 from .policy import MAX_SAMPLES, validate_samples
 from .rollout import MAX_QUERIES, geometry, table_points
 from .workspace import Workspace
@@ -142,6 +142,7 @@ class Session:
         *,
         model_offsets=None,
         encoder_id=None,
+        pickup_fit=None,
     ):
         if (
             not self.rig
@@ -165,6 +166,7 @@ class Session:
             source,
             self.workspace.model_offsets if model_offsets is None else model_offsets,
             self.workspace.encoder_id if encoder_id is None else encoder_id,
+            self.workspace.pickup_fit if pickup_fit is None else pickup_fit,
         )
         other = (
             self.workspace
@@ -586,6 +588,7 @@ class Session:
                 return
             if action in (
                 "scan_connect",
+                "scan_table",
                 "scan_plan",
                 "scan_refit",
                 "scan_begin",
@@ -603,17 +606,35 @@ class Session:
                         "Use Real with no active take, voice request or prediction."
                     )
                 owner = args.get("owner")
+                pickup = bool(
+                    getattr(getattr(self.rig, "encoder", None), "offsets", None)
+                )
                 if action == "scan_connect":
                     self.rig.connect()
                     self.notice = "Connecting to the SO-101 for read-only measurements."
+                elif action == "scan_table":
+                    frame = sensor_check(self.rig)
+                    if not frame.lock_data:
+                        raise ValueError("Show the marker to check pickup depth.")
+                    _, table = pickup_projection(frame, self.workspace)
+                    self.notice = (
+                        f"Table checked · {table['tiles']} patches · "
+                        f"{table['pickupTiles']} near pickup. "
+                        f"Pickup depth vs current plane {table['pickupDeltaMm']:+.1f} mm. "
+                        f"New plane RMS {table['pickupRmsMm']:.1f} mm near pickup. Preview only."
+                    )
                 elif action == "scan_refit":
                     self.pad_scan = None
-                    scan = PadScan(self.rig, self.workspace, owner, reviewing=True)
+                    scan = PadScan(
+                        self.rig, self.workspace, owner, reviewing=True, pickup=pickup
+                    )
                     scan.refit(self)
                     self.pad_scan = scan
                 elif action == "scan_plan":
                     self.pad_scan = None
-                    self.pad_scan = PadScan(self.rig, self.workspace, owner)
+                    self.pad_scan = PadScan(
+                        self.rig, self.workspace, owner, pickup=pickup
+                    )
                     self.set("idle", "Path checked. Confirm the sweep is clear.", "")
                 elif not self.pad_scan:
                     raise ValueError("Check the route first.")

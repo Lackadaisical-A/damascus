@@ -233,6 +233,7 @@ def app_for(simulate=False):
                 elif msg.get("revision") == s.revision and action in (
                     "transfer_begin",
                     "scan_connect",
+                    "scan_table",
                     "scan_plan",
                     "scan_refit",
                     "scan_begin",

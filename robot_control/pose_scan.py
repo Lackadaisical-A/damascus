@@ -25,6 +25,23 @@ POSES = (
     ("Center hold", (-41, 34, 2, 18, 55)),
 )
 
+# Command-frame degrees. Only use this route with a matched encoder model.
+# Keep the lowest of these five out of the fit as an independent check.
+PICKUP_STOPS = (
+    ("Pickup inner", (10, 44, 37, -44, 23)),
+    ("Pickup center", (16, 48, 35, -47, 24)),
+    ("Pickup low", (16, 55, 28, -48, 24)),
+    ("Pickup outer", (21, 50, 31, -46, 26)),
+    ("Pickup side", (10, 49, 34, -44, 27)),
+)
+PICKUP_POSES = POSES[:1] + PICKUP_STOPS + POSES[1:]
+HOLDOUT = next(i for i, (name, _) in enumerate(PICKUP_POSES) if name == "Pickup low")
+
+
+def scan_poses(pickup=False):
+    return PICKUP_POSES if pickup else POSES
+
+
 MIN_START_ROLL = min(angles[4] for _, angles in POSES) - 4
 # The automated empty-jaw scan has its own limits, independent of how
 # the operator controls the gripper while teaching.
@@ -32,9 +49,9 @@ SCAN_GRIP_CONTACT = 180
 SCAN_GRIP_LIMIT = 350
 
 
-def targets(mapping, limits, config):
+def targets(mapping, limits, config, *, pickup=False):
     result = []
-    for label, degrees in POSES:
+    for label, degrees in scan_poses(pickup):
         raw = mapping.raw_targets(
             dict(zip(BODY, map(math.radians, degrees), strict=True)),
             limits,
@@ -57,6 +74,7 @@ class ScanPermit:
     start: tuple
     close_jaws: bool = False
     route: object | None = None
+    pickup: bool = False
 
 
 def require_permit(permit, ticket, generation, now):
@@ -142,7 +160,7 @@ class ScanDrive:
         self.grip = ScanGrip(*grip, config, now) if permit.close_jaws else None
         self.grip_command = None
         self.limits = limits
-        self.goals = targets(mapping, limits, config)
+        self.goals = targets(mapping, limits, config, pickup=permit.pickup)
         self.config = config
         mapped = mapping.urdf_angles(measured, limits, config["raw_direction"])
         if len(permit.start) != len(BODY) or any(
@@ -150,7 +168,7 @@ class ScanDrive:
             for n, q in zip(BODY, permit.start)
         ):
             raise ValueError("Arm moved since the path check. Check again.")
-        self.labels = [label for label, _ in POSES]
+        self.labels = [label for label, _ in scan_poses(permit.pickup)]
         self.begin(measured, now)
 
     def begin(self, measured, now):

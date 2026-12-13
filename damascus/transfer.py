@@ -12,7 +12,7 @@ from robot_control.joints import JOINTS
 from robot_control.transfer import check_range
 
 from .bottle import Bottle, check_contacts, pads
-from .feedback import consistent_error, inspect
+from .feedback import PICKUP_ERROR, consistent_error, inspect, pickup_error
 from .open_jaws import measure_open
 from .pad_scan import same_view, sensor_check, stationary
 from .policy import BASE, tool
@@ -355,6 +355,18 @@ class Transfer:
                 ],
             }
             reading.pad_delta = consistent_error([p.delta for p in measurements])
+            if (
+                self.workspace.pickup_fit
+                and label == "Align"
+                and reading.pad_delta is not None
+            ):
+                desk = np.median([p.desk for p in measurements if p.delta is not None])
+                error = pickup_error(reading.pad_delta, desk)
+                self.diagnostic["pickupErrorMm"] = round(error * 1000, 2)
+                if not error < PICKUP_ERROR:
+                    raise ValueError(
+                        f"Pickup-height error {error * 1000:.1f} mm. Need under 5 mm. Holding open."
+                    )
             if reading.pad_delta is None and label == "Align":
                 self.optics.clear()
                 self.reason = next(

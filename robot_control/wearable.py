@@ -423,22 +423,24 @@ class WearableRobot:
             generation = self.generation
         self.commands.put((command, generation, self.clock(), request_id))
 
-    def begin_scan(self, ticket, start, *, close_jaws=False):
-        self._permit_motion(ticket, tuple(start), close_jaws is True, None)
+    def begin_scan(self, ticket, start, *, close_jaws=False, pickup=False):
+        self._permit_motion(
+            ticket, tuple(start), close_jaws is True, None, pickup=pickup is True
+        )
 
     def begin_transfer(self, ticket, route):
         if not isinstance(route, Route):
             raise ValueError("Need a checked physical route.")
         self._permit_motion(ticket, (), False, route)
 
-    def _permit_motion(self, ticket, start, close_jaws, route):
+    def _permit_motion(self, ticket, start, close_jaws, route, *, pickup=False):
         with self.lock:
             if self.closed.is_set() or self.pause_pending or self.scan_permit:
                 raise ValueError("Wait for the arm to stop before scanning.")
             now = self.clock()
             self.scan_failure = None
             self.scan_permit = ScanPermit(
-                ticket, self.generation, now, 0, start, close_jaws, route
+                ticket, self.generation, now, 0, start, close_jaws, route, pickup
             )
             self.commands.put(("scan", self.generation, now, ticket))
 

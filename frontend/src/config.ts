@@ -186,6 +186,14 @@ export type Snapshot = {
       | 'review'
       | 'rejected'
     path?: number[][]
+    pickup?: boolean
+    table?: {
+      tiles: number
+      pickupTiles: number
+      rmsMm: number
+      pickupRmsMm: number
+      pickupDeltaMm: number
+    } | null
     guide?: {
       deltaMm: number[]
       distanceMm: number
@@ -212,6 +220,9 @@ export type Snapshot = {
       heldMm?: number
       worstMm?: number
       modelOffsets?: number[]
+      pickupMm?: number
+      pickupBeforeMm?: number
+      pickupCount?: number
       used: number
       before: number
       after: number
@@ -231,7 +242,7 @@ export type Snapshot = {
   tracking: 'visible' | 'partial' | 'covered' | 'missing' | ''
   covered: number
   bridged: number
-  workspace: Workspace
+  workspace: Workspace & { pickup_fit?: boolean }
   modelFit?: boolean
   alternateWorkspace?: Workspace | null
   projection: Projection | null

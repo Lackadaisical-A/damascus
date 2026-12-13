@@ -13,6 +13,8 @@ type Props = {
 
 export default function PadScan({ s, online, send, close }: Props) {
   const scan = s.scan
+  const pickup = scan?.pickup ?? s.modelFit
+  const count = scan?.poses?.length ?? (pickup ? 18 : 13)
   const [confirmed, confirm] = useState<number | null>(null)
   const [submitted, submit] = useState(false)
   const sending = useRef(send)
@@ -241,8 +243,26 @@ export default function PadScan({ s, online, send, close }: Props) {
                       ? 'Path checked'
                       : issue
                         ? 'Adjust starting pose'
-                        : '13 tabletop stops'}
+                        : count + ' tabletop stops'}
           </h3>
+          {pickup && !active && !fitting && !report && !scan?.table && (
+            <p>
+              {count} stops include five above the pickup area. Pickup low
+              checks the fit independently. The error must be under 5 mm.
+            </p>
+          )}
+          {scan?.table && (
+            <div className="scanGuide">
+              <b>Table depth · {scan.table.tiles} patches</b>
+              <span>{scan.table.pickupTiles} near pickup · {scan.table.pickupRmsMm} mm RMS</span>
+            </div>
+          )}
+          {report?.pickupMm != null && (
+            <div className="padNote success">
+              <b>Pickup low · {report.pickupBeforeMm} → {report.pickupMm} mm</b>
+              <span>Independent check · {report.pickupCount} other pickup stops used</span>
+            </div>
+          )}
           {guide && !report && (
             <div className="scanGuide" role="status">
               <b>
@@ -288,7 +308,7 @@ export default function PadScan({ s, online, send, close }: Props) {
                 Worst held-out gap <b>{report.worst} px</b>
               </span>
               <span>
-                Reliable poses <b>{report.used} / 13</b>
+                Poses used for fit <b>{report.used} / {pickup ? count - 1 : count}</b>
               </span>
               <span>
                 Forward{' '}
@@ -319,9 +339,9 @@ export default function PadScan({ s, online, send, close }: Props) {
               {active || scan?.state === 'rejected' ? (
                 <>
                   <p>
-                    {active ? 'Pose ' + (current + 1) + ' of 13 · ' : ''}
-                    {scan?.accepted} of {observations.length} pad matches · 7
-                    needed
+                    {active ? 'Pose ' + (current + 1) + ' of ' + count + ' · ' : ''}
+                    {scan?.accepted} of {observations.length} pad matches ·{' '}
+                    {pickup ? '11 needed including Pickup low and both rolls' : '7 needed'}
                   </p>
                   <div className="scanTicks">
                     {scan?.poses?.map((p, i) => (
@@ -419,8 +439,8 @@ export default function PadScan({ s, online, send, close }: Props) {
                       {probe.message}
                     </div>
                   )}
-                  {!prepared && !issue && s.notice && (
-                    <div className="padNote warning" role="status">
+                  {!prepared && s.notice && !s.notice.startsWith('Start with the gripper') && (
+                    <div className={s.notice.startsWith('Table checked') ? 'padNote success' : 'padNote warning'} role="status">
                       {s.notice}
                     </div>
                   )}
@@ -468,14 +488,22 @@ export default function PadScan({ s, online, send, close }: Props) {
               Apply updates the camera alignment
               {report.modelOffsets ? ' and measured poses' : ''}. Motor commands
               and table height stay unchanged.
+              {pickup && ' Record a fresh demo for physical runs. The open fingers are checked again at pickup height before closing.'}
             </p>
           )}
           {!active && !fitting && !report && !prepared && s.arm && (
             <div className="scanReuse">
               {s.modelFit && (
                 <>
-                  <b>Joint model applied</b>
-                  <small>Choose Check path to measure the gap at rest.</small>
+                  <b>{s.workspace.pickup_fit ? 'Pickup alignment applied' : 'Joint model applied'}</b>
+                  <button
+                    type="button"
+                    disabled={!canCheck}
+                    onClick={() => send('scan_table')}
+                  >
+                    Check table
+                  </button>
+                  <small>Preview tabletop depth at rest. No motion or changes.</small>
                 </>
               )}
               <button

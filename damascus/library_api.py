@@ -15,10 +15,17 @@ from starlette.responses import JSONResponse
 
 from .bottle import Bottle, pads
 from .conditioning import cycle
-from .feedback import MAX_PAD_ERROR, bottle_surface, measured_error, unproject
+from .feedback import (
+    MAX_PAD_ERROR,
+    PICKUP_ERROR,
+    bottle_surface,
+    measured_error,
+    pickup_error,
+    unproject,
+)
 from .grasp_check import live_opening
 from .open_jaws import measure_open
-from .pad_scan import same_view, sensor_check, stationary
+from .pad_scan import pickup_projection, same_view, sensor_check, stationary
 from .recovery import completed, forecast
 from .rollout import geometry, teaching
 from .session import IDLE
@@ -146,7 +153,7 @@ def outlined_view(frame, obs, floor):
     return replace(obs, cloud=paired_cloud([points, obs.cloud[1024:]]))
 
 
-def finger_report(samples, views, frames, floor):
+def finger_report(samples, views, frames, floor, workspace=None):
     """A snapshot for the operator. Cannot issue a ticket or modify a plan."""
     events = cycle(samples)
     if events is None:
@@ -182,8 +189,14 @@ def finger_report(samples, views, frames, floor):
     center = pads(start.pose, opening).mean(0) + shift
     gap = (bottle.center - center[:2]) * 1000
     model_gap = jaw_clearance(start.pose, floor)
-    shift_norm = float(np.linalg.norm(shift))
-    return {
+    desk = float(np.median([m.desk for m in checks if m.delta is not None]))
+    extended = bool(workspace and workspace.pickup_fit)
+    error = pickup_error(shift, desk)
+    shift_norm = error if extended else float(np.linalg.norm(shift))
+    at_pickup = (
+        0.005 < center[2] - floor < bottle.height - 0.005 and np.linalg.norm(gap) < 25
+    )
+    result = {
         "forwardMm": round(float(gap[0]), 1),
         "leftMm": round(float(gap[1]), 1),
         "heightMm": round(float(center[2] - floor) * 1000, 1),
@@ -192,12 +205,29 @@ def finger_report(samples, views, frames, floor):
         "modelGapMm": round(model_gap * 1000, 1),
         "visibleGapMm": round(float(model_gap + shift[2]) * 1000, 1),
         "mismatchMm": round(shift_norm * 1000, 1),
-        "outOfTolerance": shift_norm > MAX_PAD_ERROR,
-        "deskDeltaMm": round(
-            float(np.median([m.desk for m in checks if m.delta is not None])) * 1000, 1
-        ),
+        "limitMm": int(1000 * (PICKUP_ERROR if extended else MAX_PAD_ERROR)),
+        "outOfTolerance": shift_norm >= PICKUP_ERROR
+        if extended
+        else shift_norm > MAX_PAD_ERROR,
+        "deskDeltaMm": round(desk * 1000, 1),
         "offsetMm": np.round(shift * 1000, 1).tolist(),
     }
+    if workspace:
+        try:
+            _, result["table"] = pickup_projection(frames[-1], workspace)
+        except ValueError as exc:
+            result["tableIssue"] = str(exc)
+        if extended:
+            result["pickupCheck"] = (
+                "outside"
+                if not at_pickup
+                else "passed"
+                if error < PICKUP_ERROR
+                and model_gap + shift[2] >= 0.010
+                and "table" in result
+                else "failed"
+            )
+    return result
 
 
 @library.post("/{key}/fingers")
@@ -209,9 +239,15 @@ async def fingers(request: Request, key: str):
     s.library_run = cancel = Event()
     try:
         meta, samples = await run_in_threadpool(read, s.skills.load, key)
-        if (
-            meta["source"] == "simulation"
-            or Workspace(**meta["workspace"]) != s.workspace
+        # This diagnostic uses only the demonstrated aperture. A previous
+        # take from the same arm is useful here, never as a new motion plan.
+        if meta["source"] == "simulation":
+            raise ValueError("Choose a physical demonstration from this calibration.")
+        saved = Workspace(**meta["workspace"])
+        if saved != s.workspace and not (
+            s.workspace.pickup_fit
+            and rig.encoder
+            and saved.encoder_id == s.workspace.encoder_id == rig.encoder.key
         ):
             raise ValueError("Choose a physical demonstration from this calibration.")
         first = sensor_check(rig)
@@ -253,7 +289,7 @@ async def fingers(request: Request, key: str):
             if len(views) < START_FRAMES:
                 await asyncio.sleep(0.045)
         result = await run_in_threadpool(
-            finger_report, samples, views, frames, s.workspace.z
+            finger_report, samples, views, frames, s.workspace.z, s.workspace
         )
         unchanged()
         return JSONResponse(result, headers=PRIVATE)

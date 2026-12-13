@@ -11,7 +11,7 @@ import numpy as np
 from .fixed_camera import FixedCamera
 from .feedback import without_jaws
 from .live import FrameImages, FrameSignal
-from .plane import Tracker, desk_width_hint, refine_plane
+from .plane import Tracker, desk_width_hint, refine_plane, wide_table
 from .targets import Pick, Targets
 from .workspace import PIVOT_X, PIVOT_Z, Workspace
 
@@ -143,7 +143,11 @@ def scale_message(width, workspace):
 def check_table(bgr, k, depth, workspace):
     marker = locate_marker(bgr, k, depth, workspace)
     try:
-        return refine_plane(marker, depth, k, workspace)
+        pose, rms = refine_plane(marker, depth, k, workspace)
+        if workspace.pickup_fit:
+            pose, stats = wide_table(pose, depth, k, workspace)
+            rms = stats["rmsMm"]
+        return pose, rms
     except ValueError:
         if workspace.screen_mm:
             width = desk_width_hint(marker, depth, k, workspace)

@@ -8,11 +8,13 @@ from dataclasses import asdict, replace
 
 import numpy as np
 
-from robot_control.pose_scan import POSES, targets
+from robot_control.pose_scan import HOLDOUT, scan_poses, targets
 
+from .camera import base_projection
 from .pad_detector import project
+from .plane import wide_table
 from .policy import BASE, tool
-from .scan_fit import MIN_MATCHES, path_check, solve, start_issue
+from .scan_fit import MIN_MATCHES, path_check, solve, solve_pickup, start_issue
 from .scan_tip import measure_tip, surfaces
 from .workspace import Workspace
 
@@ -63,6 +65,22 @@ def same_view(first, second):
     )
 
 
+def pickup_projection(frame, workspace):
+    """Preview the wide fit on a live depth frame without saving it."""
+    transform, depth, k, floor = frame.lock_data
+    if abs(floor - workspace.z) > 1e-6:
+        raise ValueError("Wait for the current table height.")
+    candidate, stats = wide_table(transform, depth, k, workspace)
+    projection = base_projection(candidate, k, depth.shape[1], depth.shape[0])
+    if workspace.pickup_fit:
+        # The active camera already applied the wide fit at registration.
+        # Validate it here, without applying a second rotation.
+        if not same_view(projection, frame.projection):
+            raise ValueError("Table depth changed. Recheck the camera and marker.")
+        return frame.projection, stats
+    return projection, stats
+
+
 def search_offset(matches):
     """Observed minus measured-pose FK, in base metres. Never a motor target."""
     offsets = []
@@ -105,7 +123,8 @@ def read_matches(record, workspace, projection, encoder, *, review=False):
     prior = dict(record["projection"])
     dz = workspace.z - old.z
     prior["eye"] = (np.asarray(prior["eye"]) + [0, 0, dz]).tolist()
-    stops = np.array([tool(q)[:3, 3] for _, q in POSES])
+    poses = scan_poses(record.get("pickup") is True)
+    stops = np.array([tool(q)[:3, 3] for _, q in poses])
     old_px, old_z = project(prior, stops)
     pixels, depth = project(projection, stops)
     if (
@@ -119,13 +138,13 @@ def read_matches(record, workspace, projection, encoder, *, review=False):
     checks = result["checks"]
     confirmed = [c for c in checks if c["reason"] == "Confirmed"]
     pairs = record["measurements"]
-    if len(pairs) != len(confirmed) or len(pairs) > len(POSES):
+    if len(pairs) != len(confirmed) or len(pairs) > len(poses):
         raise ValueError("Incomplete scan measurements.")
     if review and (
         record.get("interruption")
-        or len(checks) != len(POSES)
+        or len(checks) != len(poses)
         or result.get("accepted") != len(pairs)
-        or [tuple(p["angles"]) for p in result["poses"]] != [q for _, q in POSES]
+        or [tuple(p["angles"]) for p in result["poses"]] != [q for _, q in poses]
     ):
         raise ValueError("Need a complete scan of the current route.")
     key = record.get("encoderId")
@@ -150,7 +169,7 @@ def read_matches(record, workspace, projection, encoder, *, review=False):
     return matches, prior
 
 
-def previous_guide(workspace, projection, encoder=None):
+def previous_guide(workspace, projection, encoder=None, *, pickup=False):
     """Reuse only confirmed, closed-jaw measurements from the same setup."""
     reports = [
         BASE / ".runtime" / name
@@ -167,7 +186,18 @@ def previous_guide(workspace, projection, encoder=None):
     for path in recent:
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
+            if (record.get("pickup") is True) != pickup:
+                continue
             valid, _ = read_matches(record, workspace, projection, encoder)
+            if pickup:
+                indices = [
+                    i
+                    for i, check in enumerate(record["results"]["checks"])
+                    if check["reason"] == "Confirmed"
+                ]
+                valid = [
+                    pair for i, pair in zip(indices, valid, strict=True) if i != HOLDOUT
+                ]
             hint = search_offset(valid)
             if hint is not None:
                 return hint
@@ -205,7 +235,7 @@ def comparison(match, projection, offset=None):
 
 
 class PadScan:
-    def __init__(self, rig, workspace, owner, *, reviewing=False):
+    def __init__(self, rig, workspace, owner, *, reviewing=False, pickup=False):
         frame = sensor_check(rig)
         if not owner or not frame.lock_data:
             raise ValueError("Show all four corners of the table marker and recheck.")
@@ -220,6 +250,20 @@ class PadScan:
         ):
             raise ValueError("Stop following before calibration.")
         self.encoder = getattr(rig, "encoder", None)
+        self.pickup = pickup
+        self.poses = scan_poses(pickup)
+        self.source_projection = frame.projection
+        self.projection = frame.projection
+        table = None
+        if pickup:
+            if (
+                not self.encoder
+                or not self.encoder.offsets
+                or self.encoder.key != workspace.encoder_id
+                or self.encoder.offsets != workspace.model_offsets
+            ):
+                raise ValueError("Pickup scan needs the matching arm calibration.")
+            self.projection, table = pickup_projection(frame, workspace)
         self.reviewing = reviewing
         self.start = tuple(rig.pose[:5])
         self.command_start = tuple((getattr(rig, "command_pose", None) or rig.pose)[:5])
@@ -227,25 +271,32 @@ class PadScan:
             path, gap = [], None
         else:
             surfaces()
-            targets(rig.robot.joint_mapping, rig.state["raw_limits"], rig.robot.config)
+            targets(
+                rig.robot.joint_mapping,
+                rig.state["raw_limits"],
+                rig.robot.config,
+                pickup=pickup,
+            )
             path, gap = path_check(
                 self.command_start,
                 workspace,
-                frame.projection,
+                self.projection,
                 self.encoder,
                 rig.pose[5],
+                pickup=pickup,
             )
         self.owner = owner
         self.workspace = workspace
         self.generation = frame.generation
-        self.projection = frame.projection
         self.ticket = uuid.uuid4().hex
         self.entered = time.monotonic()
         self.data = {
             "state": "ready",
             "path": path,
             "clearance": gap,
-            "poses": [{"name": label, "angles": q} for label, q in POSES],
+            "poses": [{"name": label, "angles": q} for label, q in self.poses],
+            "pickup": pickup,
+            "table": table,
             "index": 0,
             "accepted": 0,
             "observations": [],
@@ -265,10 +316,16 @@ class PadScan:
         self.completed = 0
         self.offset = None
         self.planned = np.array(
-            [tool(self.encoder.pose(q) if self.encoder else q)[:3, 3] for _, q in POSES]
+            [
+                tool(self.encoder.pose(q) if self.encoder else q)[:3, 3]
+                for _, q in self.poses
+            ]
         )
         if not reviewing:
-            self.guide(previous_guide(workspace, self.projection, self.encoder), 0)
+            self.guide(
+                previous_guide(workspace, self.projection, self.encoder, pickup=pickup),
+                0,
+            )
 
     def guide(self, hint, first):
         if hint is None:
@@ -276,7 +333,7 @@ class PadScan:
         delta, count = hint
         # Keep past observations and the verified motor route untouched.
         # Reproject in 3D so perspective changes across the table are respected.
-        if first < len(POSES):
+        if first < len(self.poses):
             future, _ = project(self.projection, self.planned[first:] + delta)
             if np.any(future < 16) or np.any(future > [1264, 704]):
                 return
@@ -344,12 +401,12 @@ class PadScan:
         if (
             self.workspace != workspace
             or frame.generation != self.generation
-            or not same_view(p, self.projection)
+            or not same_view(p, self.source_projection)
         ):
             raise ValueError(
                 "Camera or marker reference changed. Check the route again."
             )
-        return frame
+        return replace(frame, projection=self.projection) if self.pickup else frame
 
     def check_start(self, rig, workspace):
         frame = self.check(rig, workspace)
@@ -360,6 +417,12 @@ class PadScan:
             raise ValueError("Start pose changed. Recheck the route.")
         if not frame.lock_data:
             raise ValueError("Show the paper or phone marker before starting.")
+        if self.pickup:
+            current, _ = pickup_projection(rig.frame, workspace)
+            if self.encoder != rig.encoder or not same_view(current, self.projection):
+                raise ValueError(
+                    "Table plane or arm calibration changed. Check the route again."
+                )
 
     def arm(self, rig, workspace, owner, clear):
         now = time.monotonic()
@@ -392,7 +455,9 @@ class PadScan:
             if session.remaining > 0:
                 return
             self.check_start(rig, session.workspace)
-            rig.robot.begin_scan(self.ticket, self.command_start, close_jaws=True)
+            rig.robot.begin_scan(
+                self.ticket, self.command_start, close_jaws=True, pickup=self.pickup
+            )
             self.powered = True
             self.started = now
             self.data["state"] = "closing"
@@ -417,13 +482,13 @@ class PadScan:
         if state["scan_index"] != self.index or not state["scan_settled"]:
             self.reset_samples()
             self.data["state"] = "moving"
-            session.message = "Moving to " + POSES[self.index][0] + ". Stay clear."
+            session.message = "Moving to " + self.poses[self.index][0] + ". Stay clear."
             return
         if self.capture_time is None:
             self.capture_time = now
             self.data["state"] = "sampling"
             session.message = (
-                "Measuring the closed tip at " + POSES[self.index][0] + "."
+                "Measuring the closed tip at " + self.poses[self.index][0] + "."
             )
         match = self.sample(session, frame)
         if match is not None or now - self.capture_time >= 2.1:
@@ -495,8 +560,16 @@ class PadScan:
         if match:
             self.matches.append(match)
             self.data["accepted"] = len(self.matches)
-            self.guide(search_offset(self.matches), self.index + 1)
-        remaining = len(POSES) - 1 - self.index
+            if not self.pickup or self.index != HOLDOUT:
+                guide = self.matches
+                if self.pickup and self.index > HOLDOUT:
+                    guide = [
+                        m
+                        for i, m in zip(self.confirmed(), self.matches, strict=True)
+                        if i != HOLDOUT
+                    ]
+                self.guide(search_offset(guide), self.index + 1)
+        remaining = len(self.poses) - 1 - self.index
         if remaining and len(self.matches) + remaining >= MIN_MATCHES:
             self.index += 1
             self.data.update(index=self.index, state="moving")
@@ -515,6 +588,10 @@ class PadScan:
             raise ValueError("No saved scan yet. Check the path for a new scan.")
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
+            if (record.get("pickup") is True) != self.pickup:
+                raise ValueError(
+                    "This report uses a different route. Run a fresh pickup scan."
+                )
             self.matches, prior = read_matches(
                 record, self.workspace, self.projection, self.encoder, review=True
             )
@@ -537,12 +614,19 @@ class PadScan:
             raise ValueError("Unreadable saved scan. Take a new scan.") from exc
         self.begin_fit(session, prior)
 
+    def confirmed(self):
+        return [
+            i for i, c in enumerate(self.data["checks"]) if c["reason"] == "Confirmed"
+        ]
+
     def begin_fit(self, session, projection):
         self.data["state"] = "fitting"
         session.set("idle", "Checking each pose against the others…", "")
-        self.job = session.pool.submit(
-            solve, self.matches, self.workspace, projection, self.encoder
-        )
+        args = self.matches, self.workspace, projection, self.encoder
+        if self.pickup:
+            self.job = session.pool.submit(solve_pickup, *args, self.confirmed())
+        else:
+            self.job = session.pool.submit(solve, *args)
         self.finish_fit(session)
 
     def finish_fit(self, session):
@@ -550,7 +634,19 @@ class PadScan:
             return
         self.entered = session.now
         try:
-            self.proposal, report = self.job.result()
+            proposal, report = self.job.result()
+            if self.pickup:
+                # A visual correction cannot turn a previously checked
+                # segment into a route that violates the saved margins.
+                path_check(
+                    self.poses[-1][1],
+                    proposal,
+                    self.projection,
+                    replace(self.encoder, offsets=proposal.model_offsets),
+                    1,
+                    pickup=True,
+                )
+            self.proposal = proposal
             self.data.update(state="review", report=report)
             message = (
                 "Saved measurements verified. Review the proposed alignment."
@@ -583,6 +679,7 @@ class PadScan:
                 json.dumps(
                     {
                         "before": asdict(self.workspace),
+                        "pickup": self.pickup,
                         "encoderId": self.encoder.key if self.encoder else None,
                         "projection": self.projection,
                         "measurements": self.matches,
@@ -611,4 +708,10 @@ class PadScan:
             raise ValueError("Encoder calibration changed. Recheck the scan.")
         if not frame.lock_data or session.rig.state.get("scan_index") is not None:
             raise ValueError("Wait for a visible marker and a stopped arm.")
+        if self.pickup:
+            current, _ = pickup_projection(session.rig.frame, self.workspace)
+            if not same_view(current, self.projection):
+                raise ValueError(
+                    "Table plane changed during the scan. Repeat with a clear table."
+                )
         session.calibrate_table(**asdict(self.proposal))
