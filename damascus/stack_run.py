@@ -251,6 +251,22 @@ class StackTransfer(Transfer):
         rig.robot.refresh_scan(self.ticket, self.index)
 
 
+async def wait_for_post_plan_frame(rig, cancel, *, timeout=1.5):
+    """Planning can leave the latest processed depth frame behind the camera."""
+    compiled = time.perf_counter()
+    while not cancel.is_set():
+        frame = rig.frame
+        now = time.perf_counter()
+        if now - compiled >= timeout:
+            raise ValueError(
+                "No fresh depth after planning. Check the camera and marker."
+            )
+        if frame and compiled < frame.stamp <= now and now - frame.stamp <= 0.25:
+            return
+        await asyncio.sleep(0.015)
+    raise ValueError("Session changed. Check the path again.")
+
+
 @stack_api.post("/check")
 async def check_stack(request: Request, example: bool = False):
     s = console(request)
@@ -302,6 +318,10 @@ async def check_stack(request: Request, example: bool = False):
         route, preview = await run_in_threadpool(
             plan_stack, layout, start, rig.encoder, rig.grip_bounds
         )
+        if transfer:
+            # Require a frame captured after the CPU-intensive sweep. Then
+            # recheck the original arm pose, picks and calibration as usual.
+            await wait_for_post_plan_frame(rig, cancel)
         if (
             cancel.is_set()
             or s.revision != revision

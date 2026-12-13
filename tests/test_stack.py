@@ -1,6 +1,8 @@
 """Offline tests for PAUL Stack. No serial, camera or policy access."""
 
+import asyncio
 import time
+from threading import Event
 from types import SimpleNamespace
 
 import cv2
@@ -17,7 +19,12 @@ from damascus.stack_plan import (
     plan_stack,
     rim_distances,
 )
-from damascus.stack_run import StackTransfer, carried, verify_waypoint
+from damascus.stack_run import (
+    StackTransfer,
+    carried,
+    verify_waypoint,
+    wait_for_post_plan_frame,
+)
 from damascus.stack_vision import TOP, circle, measure_stack, outlines, project, shape
 from damascus.targets import Targets
 from robot_control.joints import BODY, JOINTS
@@ -172,6 +179,28 @@ def test_lift_verification_requires_measured_surfaces():
         rgb[v, u] = 22
     assert carried(frame, pose, layout)
     verify_waypoint("Lift", frame, pose, layout)
+
+
+def test_planning_waits_for_an_independent_frame_without_reusing_stale_depth():
+    async def check():
+        rig = SimpleNamespace(frame=SimpleNamespace(stamp=time.perf_counter() - 0.32))
+        cancel = Event()
+
+        def publish():
+            rig.frame = SimpleNamespace(stamp=time.perf_counter())
+
+        before = rig.frame
+        asyncio.get_running_loop().call_later(0.03, publish)
+        await wait_for_post_plan_frame(rig, cancel)
+        assert rig.frame is not before
+        # Even an otherwise recent measurement cannot qualify twice.
+        with pytest.raises(ValueError, match="No fresh depth"):
+            await wait_for_post_plan_frame(rig, cancel, timeout=0.04)
+        cancel.set()
+        with pytest.raises(ValueError, match="Session changed"):
+            await wait_for_post_plan_frame(rig, cancel)
+
+    asyncio.run(check())
 
 
 def test_cannot_start_on_a_stale_or_moved_peg():
