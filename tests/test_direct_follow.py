@@ -13,8 +13,8 @@ from tests.test_pad_scan import START, fake_bus
 ROLL = "wrist_roll"
 
 
-def controller():
-    robot, arm, bus, timer = fake_bus()
+def controller(**settings):
+    robot, arm, bus, timer = fake_bus(**settings)
     source = dict(zip(BODY, map(math.radians, START), strict=True))
     robot.source_target = lambda packet: source.copy()
 
@@ -38,14 +38,33 @@ def controller():
     return robot, arm, bus, source, tick
 
 
-def following():
-    robot, arm, bus, source, tick = controller()
+def following(**settings):
+    robot, arm, bus, source, tick = controller(**settings)
     for _ in range(60):
         tick()
     assert robot.enabled and not robot.aligning
     source[ROLL] += math.radians(20)
     tick()
     return robot, arm, bus, tick
+
+
+@pytest.mark.parametrize("joint", BODY)
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_direct_servo_limit_is_inclusive_for_every_arm_joint(joint, sign):
+    robot, arm, bus, tick = following()
+    for effort in (650, 652, 664, 820, 999, 1000):
+        bus.load[joint] = sign * effort
+        writes = len(bus.writes)
+        tick(bus.load.get(ROLL, 0))
+        if effort < 1000:
+            assert robot.enabled and len(bus.writes) == writes + 1
+            arm.hold_enabled.assert_not_called()
+    assert not robot.enabled and not robot.claw.enabled
+    assert robot.wrist_check is None
+    assert f"{joint} 1000 >= 1000" in robot.snapshot()["message"]
+    arm.hold_enabled.assert_called_once()
+    tick()
+    assert len(bus.writes) == writes
 
 
 def test_direct_alignment_then_first_tick_small_target_and_reversal():
@@ -78,7 +97,7 @@ def test_only_valid_filter_settings(value):
 
 @pytest.mark.parametrize("load", [664, -664, 650])
 def test_moving_roll_holds_until_fresh_low_reading_and_fresh_input(load):
-    robot, arm, bus, tick = following()
+    robot, arm, bus, tick = following(max_load=650)
     before = len(bus.writes)
     measured = bus.position.copy()
     tick(load)
@@ -104,7 +123,7 @@ def test_moving_roll_holds_until_fresh_low_reading_and_fresh_input(load):
 
 @pytest.mark.parametrize("fault", ["repeat", "near", "late", "pause", "stop", "stale"])
 def test_wrist_check_never_reenables_after_interruption(fault):
-    robot, arm, bus, tick = following()
+    robot, arm, bus, tick = following(max_load=650)
     before = len(bus.writes)
     tick(664)
     if fault == "pause":
@@ -133,13 +152,13 @@ def test_wrist_check_never_reenables_after_interruption(fault):
 )
 def test_wrist_exceptions_pause_immediately(fault):
     if fault in ("startup", "alignment"):
-        robot, arm, bus, source, tick = controller()
+        robot, arm, bus, source, tick = controller(max_load=650)
         if fault == "alignment":
             source[ROLL] += math.radians(20)
             tick()
             tick()
     else:
-        robot, arm, bus, tick = following()
+        robot, arm, bus, tick = following(max_load=650)
         if fault == "no progress":
             bus.position[ROLL] = robot.snapshot()["positions"][ROLL]
         if fault == "other":

@@ -26,6 +26,10 @@ POSES = (
 )
 
 MIN_START_ROLL = min(angles[4] for _, angles in POSES) - 4
+# The automated empty-jaw scan has its own limits, independent of how
+# the operator controls the gripper while teaching.
+SCAN_GRIP_CONTACT = 180
+SCAN_GRIP_LIMIT = 350
 
 
 def targets(mapping, limits, config):
@@ -83,8 +87,8 @@ class ScanGrip:
         self.target = self.best = position
         self.since = now
         self.deadline = now + 9
-        self.contact = config["gripper_contact_load"]
-        self.maximum = config["gripper_max_load"]
+        self.contact = SCAN_GRIP_CONTACT
+        self.maximum = min(SCAN_GRIP_LIMIT, config["gripper_max_load"])
         self.latched = None
         self.ready = False
 

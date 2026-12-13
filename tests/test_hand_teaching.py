@@ -130,9 +130,10 @@ def test_hand_guiding_requires_explicit_release_and_stays_passive(monkeypatch):
         s.close()
 
 
-def test_hand_capture_uses_feedback_through_wearable_restart():
+@pytest.mark.parametrize("hand", [True, False])
+def test_hardware_capture_uses_measured_jaws_even_with_stale_grasp_state(hand):
     rig = Rig.__new__(Rig)
-    rig.hand = rig.started = True
+    rig.hand, rig.started = hand, True
     rig.robot, rig.camera, rig.model, rig.gestures = Mock(), Mock(), Mock(), Mock()
     rig.hub = WearableHub("test_wroom", "test_s3")  # No serial threads started.
     rig._bounds = (1000, 2000)
@@ -141,7 +142,8 @@ def test_hand_capture_uses_feedback_through_wearable_restart():
     cloud = observe(0).cloud
     actual = [12, -25, 15, 40, 6]
     for stamp, pct in [(1.0, 20), (1.1, 80)]:
-        rig.hub.boards["wroom"].epoch += 1
+        if hand:
+            rig.hub.boards["wroom"].epoch += 1
         rig.robot.snapshot.return_value = dict(
             connected=True,
             seen=time.monotonic(),
@@ -152,7 +154,7 @@ def test_hand_capture_uses_feedback_through_wearable_restart():
                 key: dict(actual_deg=angle, preview_deg=99)
                 for key, angle in zip(BODY, actual)
             },
-            grasp={"holding": True},  # Stale following state must not override the jaw.
+            grasp={"holding": pct == 80},  # Deliberately contradict the measured jaws.
             can_enable=False,
         )
         rig.camera.current.return_value = SimpleNamespace(
@@ -164,8 +166,8 @@ def test_hand_capture_uses_feedback_through_wearable_restart():
         assert observation.opened == (pct == 80)
         assert rig.camera.gripper[2] == (pct == 20)
         assert not rig.robot.submit_reference.call_args.args[2]
-    assert rig.reset_detected and rig.ticket == "hand-release"
-    rig.model.invalidate_reference.assert_called_once()
+    assert rig.reset_detected == hand and rig.ticket == "hand-release"
+    assert rig.model.invalidate_reference.call_count == int(hand)
     rig.robot.pause.assert_not_called()
     rig.robot.request.assert_not_called()
 

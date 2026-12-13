@@ -19,7 +19,13 @@ from robot_control.alignment import Alignment
 from robot_control.arm import BODY, JOINTS, Arm
 from robot_control.gestures import ClickGestures
 from robot_control.joystick import JoystickClaw
-from robot_control.pose_scan import ScanDrive, ScanPermit, check_load, require_permit
+from robot_control.pose_scan import (
+    SCAN_GRIP_CONTACT,
+    ScanDrive,
+    ScanPermit,
+    check_load,
+    require_permit,
+)
 from robot_control.tuning import (
     LEAD_RANGE,
     RANGES,
@@ -117,7 +123,9 @@ def load_config(path=HERE / "wearable_config.json"):
     apply_values(config, tuning_values(config))  # Startup and live bounds agree.
     apply_values(config, control_values(config))
     JoystickClaw(
-        speed=config["claw_speed_per_s"], max_lead=config["claw_lead_fraction"]
+        speed=config["claw_speed_per_s"],
+        max_lead=config["claw_lead_fraction"],
+        auto_hold=config.get("gripper_auto_hold", False),
     )
     return config
 
@@ -219,13 +227,9 @@ class WearableRobot:
             calibration=joystick_calibration,
             speed=self.config["claw_speed_per_s"],
             max_lead=self.config["claw_lead_fraction"],
+            auto_hold=self.config.get("gripper_auto_hold", False),
         )
-        self.claw.load_limit = control_values(self.config)["gripper_max_load"]
-        self.claw.load_stops_enabled = self.config.get("load_stops_enabled", False)
-        self.claw.grasp.contact_load = control_values(self.config)[
-            "gripper_contact_load"
-        ]
-        self.claw.grasp.hold_load = control_values(self.config)["gripper_hold_load"]
+        self.configure_claw()
         self.clicks = ClickGestures()
         self.retarget = Retargeter(URDF)
         self.joint_mapping = JointMapping(
@@ -276,10 +280,10 @@ class WearableRobot:
         )
         self.status.update(
             tuning=tuning_values(self.config),
-            controls=control_values(self.config),
+            controls=self.active_controls(),
             tuning_applied=0,
             tuning_requested=0,
-            grasp=self.claw.grasp.snapshot(),
+            grasp=self.claw.grip_status(),
             enable_request=None,
         )
         self.thread = threading.Thread(
@@ -319,7 +323,7 @@ class WearableRobot:
                 targets={},
                 aligning=False,
                 alignment_progress="",
-                grasp=self.claw.grasp.snapshot(),
+                grasp=self.claw.grip_status(),
                 message=f"Reconnecting {self.port} (read only)...",
             )
             self.thread = threading.Thread(
@@ -491,6 +495,22 @@ class WearableRobot:
             self.tuning_requested += 1
             return self.tuning_requested
 
+    def active_controls(self):
+        values = control_values(self.config)
+        values["gripper_auto_hold"] = self.claw.auto_hold
+        if not self.claw.auto_hold:
+            del values["gripper_contact_load"], values["gripper_hold_load"]
+        return values
+
+    def configure_claw(self):
+        values = self.active_controls()
+        self.claw.speed = values["claw_speed_per_s"]
+        self.claw.load_limit = values["gripper_max_load"]
+        self.claw.load_stops_enabled = values["load_stops_enabled"]
+        if self.claw.auto_hold:
+            self.claw.grasp.contact_load = values["gripper_contact_load"]
+            self.claw.grasp.hold_load = values["gripper_hold_load"]
+
     def apply_pending_tuning(self):
         with self.lock:
             previous = self.config
@@ -498,17 +518,11 @@ class WearableRobot:
                 return previous
             self.config, self.pending_config = self.pending_config, None
             self.tuning_applied = self.tuning_requested
-            self.claw.speed = self.config["claw_speed_per_s"]
-            self.claw.load_limit = control_values(self.config)["gripper_max_load"]
-            self.claw.load_stops_enabled = self.config.get("load_stops_enabled", False)
-            self.claw.grasp.contact_load = control_values(self.config)[
-                "gripper_contact_load"
-            ]
-            self.claw.grasp.hold_load = control_values(self.config)["gripper_hold_load"]
+            self.configure_claw()
         logging.getLogger("wearable").info(
             "Live tuning applied: %s; dashboard controls: %s",
             tuning_values(self.config),
-            control_values(self.config),
+            self.active_controls(),
         )
         if self.enabled and not self.aligning:
             self.note(
@@ -699,10 +713,7 @@ class WearableRobot:
                     arm.validate_motion()
                     measured = arm.positions()
                     permit = self.scan_guard(request_id, telemetry_started)
-                    if (
-                        permit.close_jaws
-                        and abs(loads["gripper"]) >= self.config["gripper_contact_load"]
-                    ):
+                    if permit.close_jaws and abs(loads["gripper"]) >= SCAN_GRIP_CONTACT:
                         raise ValueError("Check the empty gripper before closing.")
                     if any(
                         not arm.limits(n)[0] <= measured[n] <= arm.limits(n)[1]
@@ -751,6 +762,8 @@ class WearableRobot:
                         self.enable_reply(request_id, True, "Arm already enabled.")
                         continue
                     self.check_arm_load(loads)
+                    if self.auto_enable_claw:
+                        self.check_claw_load(loads)
                     if (
                         self.clicks.down
                         or self.clicks.raw
@@ -1011,9 +1024,9 @@ class WearableRobot:
             )
             self.status.update(
                 tuning=tuning_values(self.config),
-                controls=control_values(self.config),
+                controls=self.active_controls(),
                 tuning_applied=self.tuning_applied,
-                grasp={**self.claw.grasp.snapshot(), "load": abs(loads["gripper"])},
+                grasp={**self.claw.grip_status(), "load": abs(loads["gripper"])},
             )
             limits = {n: arm.limits(n) for n in BODY}
             measured_angles = self.joint_mapping.urdf_angles(
@@ -1059,7 +1072,7 @@ class WearableRobot:
                     targets.get("gripper"),
                     positions["gripper"],
                     loads["gripper"],
-                    self.claw.grasp.snapshot()["detail"],
+                    self.claw.grip_status()["detail"],
                 )
             self.next_timing_log = self.clock() + 10
 
@@ -1085,7 +1098,9 @@ class WearableRobot:
             self.config.get("load_stops_enabled", False)
             and not self.aligning
             and not self.status["aligning"]
-            and limit <= load <= 1.05 * limit
+            # Do not grant a retry when the 5% band exceeds the 10-bit
+            # magnitude range. A saturated wrist must stop immediately.
+            and limit <= load <= 1.05 * limit <= 1023
             and now - self.last_wrist_check > ROLL_CHECK_COOLDOWN
             and all(abs(loads[n]) < limit for n in BODY if n != joint)
             and 0 < self.timer() - self.status["sample_time"] <= ROLL_CHECK_TIMEOUT
@@ -1112,8 +1127,7 @@ class WearableRobot:
                     f"high arm load: {joint} {abs(loads[joint]):g} >= {self.config['max_load']:g} raw counts"
                 )
 
-    def enable_claw_control(self, arm, loads, generation, packet):
-        """Latch the gripper and start joystick position control; raises on any refusal."""
+    def check_claw_load(self, loads):
         if (
             self.claw.load_stops_enabled
             and abs(loads["gripper"]) >= self.claw.load_limit
@@ -1121,6 +1135,10 @@ class WearableRobot:
             raise ValueError(
                 f"high claw load: {abs(loads['gripper']):g} >= {self.claw.load_limit:g} raw counts"
             )
+
+    def enable_claw_control(self, arm, loads, generation, packet):
+        """Latch the gripper and start joystick position control; raises on any refusal."""
+        self.check_claw_load(loads)
         measured = arm.validate_gripper()
         packet = self.checked_packet(generation, packet["epoch"])
         self.claw.reverse = packet["reverse"]["gripper"]
@@ -1206,7 +1224,7 @@ class WearableRobot:
                     can_enable=False,
                     aligning=False,
                     alignment_progress="",
-                    grasp=self.claw.grasp.snapshot(),
+                    grasp=self.claw.grip_status(),
                 )
 
     def close(self):

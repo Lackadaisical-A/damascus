@@ -181,18 +181,11 @@ class Rig:
                 if encoder:
                     self.preview = encoder.pose(self.preview)
             if not self.history or self.history[-1][0] != s["sample_time"]:
-                self.camera.gripper = (
-                    s["sample_time"],
-                    tool(self.pose),
-                    pct < 36 if self.hand else s["grasp"]["holding"],
-                )
-                self.history.append(
-                    (
-                        s["sample_time"],
-                        self.pose,
-                        pct >= 36 and (self.hand or not s["grasp"]["holding"]),
-                    )
-                )
+                # Both teaching methods use encoder travel for the binary
+                # policy state. Servo effort does not identify a pickup.
+                opened = pct >= 36
+                self.camera.gripper = (s["sample_time"], tool(self.pose), not opened)
+                self.history.append((s["sample_time"], self.pose, opened))
         else:
             self.camera.gripper = None
         return click

@@ -323,7 +323,7 @@ class Session:
                 raise ValueError(
                     "Need a fresh view of the block, tray and measured robot pose."
                 )
-            if self.hand:
+            if not self.sim:
                 current = live_opening(self.samples, current)
         self.live_query = live
         self.preview_id = uuid.uuid4().hex
@@ -423,7 +423,7 @@ class Session:
             )
             return
         self.hold()
-        if self.hand:
+        if not self.sim:
             self.samples = hand_states(self.samples)
         self.save_take()
         self.start_prediction()
@@ -1064,11 +1064,10 @@ class Session:
             rangeAngles=rig.range_angles
             if rig and isinstance(getattr(rig, "range_angles", None), list)
             else [],
-            gripHolding=bool(
-                rig
-                and not self.hand
-                and self.phase == "teaching"
-                and rig.state.get("grasp", {}).get("holding")
+            wearableControls=(
+                rig.state.get("controls")
+                if rig and rig.online and isinstance(getattr(rig, "state", None), dict)
+                else None
             ),
         )
 

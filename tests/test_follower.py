@@ -60,7 +60,7 @@ def test_read_only_alignment_and_faults():
     arm.latch_and_enable.assert_called_once_with(arm.positions.return_value)
     robot.cycle(arm, 0.01)
     arm.move_raw.assert_called_once()
-    loads[BODY[0]] = 800
+    loads[BODY[0]] = 1000
     robot.cycle(arm, 0.01)
     assert not robot.snapshot()["enabled"]
     arm.hold_enabled.assert_called_once()

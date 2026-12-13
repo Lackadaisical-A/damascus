@@ -21,7 +21,7 @@ from robot_control.arm import BODY
 from robot_control.pose_scan import POSES
 from robot_control.urdf_mapping import TICKS_PER_DEGREE
 from robot_control.tuning import response_profile, tuning_values
-from robot_control.wearable import WearableRobot, bounded_targets
+from robot_control.wearable import WearableRobot, bounded_targets, load_config
 
 W = Workspace(184.15, 130, -272.2, 0, 75, 0, 172.7, "paper")
 P = {
@@ -31,10 +31,14 @@ P = {
 START = (14, -36, 19, 62, 32)
 
 
-def fake_bus(start=START):
+def fake_bus(start=START, **settings):
     timer = SimpleNamespace(now=10.0)
     robot = WearableRobot(
-        "fake", JoystickCalibration(), clock=lambda: timer.now, timer=lambda: timer.now
+        "fake",
+        JoystickCalibration(),
+        clock=lambda: timer.now,
+        timer=lambda: timer.now,
+        config={**load_config(), **settings} if settings else None,
     )
     limits = {n: (600, 3500) for n in BODY}
     limits["wrist_roll"] = (0, 4095)
@@ -87,6 +91,8 @@ def test_paul_direct_is_separate_from_scan():
     assert robot.config["alignment_deg_s"] == 90
     assert robot.claw.speed == 2 and robot.claw.max_lead == 0.2
     assert robot.config["load_stops_enabled"]
+    assert robot.config["max_load"] == robot.config["gripper_max_load"] == 1000
+    assert not robot.claw.auto_hold
     previous = dict.fromkeys(BODY, 2000)
     target = bounded_targets(
         dict.fromkeys(BODY, 3000),

@@ -18,10 +18,9 @@
   },
   "claw_speed_per_s": 2.0,
   "claw_lead_fraction": 0.2,
-  "max_load": 650,
-  "gripper_max_load": 350,
-  "gripper_contact_load": 180,
-  "gripper_hold_load": 120,
+  "max_load": 1000,
+  "gripper_max_load": 1000,
+  "gripper_auto_hold": false,
   "load_stops_enabled": true,
   "raw_direction": {
     "shoulder_pan": 1,

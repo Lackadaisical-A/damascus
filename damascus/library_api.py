@@ -92,7 +92,7 @@ async def predict(request: Request, key: str, live: bool = False):
         if live and simulated:
             raise HTTPException(409, "Use a real demonstration for a live scene.")
         start = current if live else samples[0]
-        if live and meta["source"] == "hand":
+        if live:
             start = live_opening(samples, start)
         if cancel.is_set():
             raise CancelledError()

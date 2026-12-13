@@ -354,6 +354,7 @@ function App() {
     choose('')
     setView('mask')
   }
+  const controls = s?.wearableControls
   const devices = [
     {
       name: 'Gemini 2',
@@ -375,7 +376,15 @@ function App() {
       name: 'PAUL IMU',
       status: s?.wearable,
       icon: Radio,
-      info: simulation ? 'Simulated wearable' : s?.ports.slice(1).join(' + '),
+      info: simulation
+        ? 'Simulated wearable'
+        : (s?.ports.slice(1).join(' + ') ?? '') +
+          (controls
+            ? (controls.gripper_auto_hold ? ' · Auto grip' : ' · Direct grip') +
+              (controls.load_stops_enabled
+                ? ` · Load stops at ${controls.max_load} arm / ${controls.gripper_max_load} gripper`
+                : ' · Load stops off')
+            : ''),
     },
     {
       name: 'Instant Policy',
@@ -968,8 +977,8 @@ function App() {
                               ? ' · Center the joystick to unlock grip control.'
                               : s.clawInput === 'waiting'
                                 ? ' · Gripper holding. Move joystick Y to take control.'
-                                : s.gripHolding
-                                  ? ' · Grip detected'
+                                : s.clawInput === 'active'
+                                  ? ` · Jaws ${Math.round(s.pose[5])}% open`
                                   : '')
                         : s.message}
             </p>
@@ -1388,7 +1397,8 @@ function App() {
                       The gripper holds its starting position during alignment.
                       When Teaching appears, center the stick, then move it
                       along Y to take control. After that, center means half
-                      open. Click once to finish and preview on the digital
+                      open. Keep the stick at the opening you want while carrying
+                      the object. Click once to finish and preview on the digital
                       twin.
                     </p>
                   </>

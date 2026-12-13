@@ -8,7 +8,7 @@ from .policy import tool
 
 
 def hand_states(samples):
-    """Use a clear, sustained stroke even if both endpoints are below 36%.
+    """Recover open and closed labels from measured strokes in either teaching mode.
 
     Preserve recorded joints, geometry and timestamps. Keep the original states
     when the hand barely moved or the two positions are not distinguishable.
@@ -45,7 +45,7 @@ def hand_states(samples):
 
 
 def live_opening(samples, current):
-    """Classify a live hand observation in the *same* jaw range as its demo."""
+    """Classify a live observation in the same jaw range as its demo."""
     opened = [s.pose[-1] for s in samples if s.opened]
     closed = [s.pose[-1] for s in samples if not s.opened]
     if opened and closed:

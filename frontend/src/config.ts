@@ -250,7 +250,12 @@ export type Snapshot = {
   rangesSaved?: boolean
   rangesOnly?: boolean
   rangeAngles?: (number | null)[]
-  gripHolding?: boolean
+  wearableControls?: {
+    max_load: number
+    gripper_max_load: number
+    gripper_auto_hold: boolean
+    load_stops_enabled: boolean
+  } | null
 }
 export function objectPixel(
   rect: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>,

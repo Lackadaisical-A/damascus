@@ -10,7 +10,14 @@ class JoystickClaw:
     IMPACT_CHECK_S = 0.050
 
     def __init__(
-        self, axis="y", reverse=False, calibration=None, speed=0.2, max_lead=0.02
+        self,
+        axis="y",
+        reverse=False,
+        calibration=None,
+        speed=0.2,
+        max_lead=0.02,
+        *,
+        auto_hold=False,
     ):
         if axis not in ("x", "y"):
             raise ValueError("Joystick axis must be x or y")
@@ -32,11 +39,22 @@ class JoystickClaw:
         self.load_limit = 350  # Raw servo-load counts, not force units.
         self.load_stops_enabled = True
         self.enabled = False
+        if type(auto_hold) is not bool:
+            raise ValueError("Gripper auto hold must be on or off")
+        self.auto_hold = auto_hold
         self.grasp = GraspHold()
         self.relief = self.impact = None
         self.last_contact = None
         self.status = "Claw OFF. Center the joystick before enabling."
         self.waiting = self.needs_center = False
+
+    def grip_status(self):
+        if self.auto_hold:
+            return self.grasp.snapshot()
+        return {
+            "holding": False,
+            "detail": "Joystick position control. Automatic grip off.",
+        }
 
     def fresh(self, sample, now):
         if not sample["sequence"] or not 0 <= now - sample["seen"] <= 0.3:
@@ -208,7 +226,10 @@ class JoystickClaw:
         if not self.low <= measured <= self.high:
             raise ValueError("Gripper outside calibrated range")
         desired = max(self.low, min(self.high, desired))
-        high = self.check_contact(desired, measured, load, now, seen)
+        if self.auto_hold:
+            high = self.check_contact(desired, measured, load, now, seen)
+        elif self.load_stops_enabled and abs(load) >= self.load_limit:
+            self.load_fault(measured, load, "joystick control")
         if self.impact is not None:
             self.previous = measured
             return measured
@@ -227,6 +248,11 @@ class JoystickClaw:
         target = self.previous + max(-step, min(step, desired - self.previous))
         lead = travel * self.max_lead
         target = min(measured + lead, max(measured - lead, target))
+        if not self.auto_hold:
+            # Direct control uses only joystick position and travel bounds.
+            # Load must never choose a different aperture or latch a grasp.
+            self.previous = target
+            return target
         self.resistance = direction == -1 and (
             self.relief is not None
             or abs(load) >= self.grasp.contact_load
