@@ -86,7 +86,7 @@ def app_for(simulate=False):
             "transferControl": "bottle-feedback-v1",
             "mode": "simulation" if s.sim else "hardware",
             "phase": s.phase,
-            "scanMessage": s.message if s.pad_scan or s.phase == "error" else "",
+            "scanMessage": s.message if s.pad_scan or s.phase in ("transfer", "error", "stopped") else "",
             "scan": s.pad_scan.data if s.pad_scan else None,
             "method": "hand" if s.hand else "paul",
             "rangesSaved": bool(s.rig and s.rig.ranges_saved),

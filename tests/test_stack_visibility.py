@@ -612,7 +612,9 @@ def test_display_memory_expires_and_never_becomes_motor_evidence():
     assert view == {}
 
 
-@pytest.mark.parametrize("case", ["recovery", "moving", "timeout", "heartbeat"])
+@pytest.mark.parametrize(
+    "case", ["recovery", "moving", "timeout", "heartbeat", "missing", "unaligned"]
+)
 def test_late_frame_only_waits_at_confirmed_stationary_waypoint(checked, case):
     s, t, owner, held, _ = checked
     confirm(s, t, owner)
@@ -630,11 +632,18 @@ def test_late_frame_only_waits_at_confirmed_stationary_waypoint(checked, case):
         with pytest.raises(ValueError, match="fresh camera"):
             held(2.2, new=False)
         return
+    frame = rig.frame
+    if case == "missing":
+        rig.frame = None
+    if case == "unaligned":
+        rig.frame.calibrated = False
     held(2.2, new=False)
+    rig.frame = frame
+    rig.frame.calibrated = True
     assert t.index == 0 and not t.readings
     rig.robot.refresh_scan.assert_called_with(t.ticket, 0)
     if case == "timeout":
-        with pytest.raises(ValueError, match="did not recover"):
+        with pytest.raises(ValueError, match="fresh camera"):
             held(3.25, new=False)
     elif case == "heartbeat":
         s.now += 0.3
@@ -646,3 +655,26 @@ def test_late_frame_only_waits_at_confirmed_stationary_waypoint(checked, case):
         assert t.index == 0
         held(2.52)
         assert t.index == 1
+        event = t.events[-1]["vision"]
+        assert event["interruption"] and event["aligned"] and event["marker"]
+        assert event.get("missingTicks", 0) == int(case == "missing")
+
+
+def test_preview_recovers_when_frame_vanishes_during_planning(checked):
+    s, t, _, _, fresh = checked
+    frame = s.rig.frame
+
+    async def run():
+        s.rig.frame = None
+
+        async def feed():
+            await asyncio.sleep(0.035)
+            s.rig.frame = frame
+            fresh()
+
+        task = asyncio.create_task(feed())
+        assert await wait_for_layout(s, Event(), t, count=1) is t
+        await task
+
+    asyncio.run(run())
+    s.rig.robot.begin_transfer.assert_not_called()

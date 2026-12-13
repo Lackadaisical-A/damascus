@@ -441,6 +441,7 @@ class StackTransfer(Transfer):
 
     def reset_check(self):
         super().reset_check()
+        self.observation_log = {}
         self.late_since = None
         self.querying = False
         self.decision = None
@@ -638,6 +639,37 @@ class StackTransfer(Transfer):
         self.reset_check()
 
     def tick(self, session):
+        # Keep the last evidence from this step even if the next call to
+        # drive() fails before it returns a usable camera frame.
+        rig = session.rig
+        if self.started is not None and rig and self.index < len(self.route.goals):
+            frame = rig.frame
+            view = getattr(frame, "stack", None) or {}
+            quality = getattr(frame, "quality", None) or {}
+            stats = self.observation_log
+            elapsed = round((session.now - self.started) * 1000)
+            stats.setdefault("startMs", elapsed)
+            stats.update(
+                stepMs=elapsed - stats["startMs"],
+                aligned=bool(frame and frame.calibrated and frame.projection),
+                marker=bool(frame and frame.lock_data),
+                alignment=getattr(frame, "alignment", ""),
+                processingMs=quality.get("processingMs"),
+                armLagMs=quality.get("armLagMs"),
+                ringFit=view.get("ringFit"),
+                postPixels=view.get("postPixels"),
+                settled=bool(rig.state.get("scan_settled")),
+                job="policy" if self.querying else "correction" if self.job else None,
+                confirmations=len(self.readings),
+            )
+            if frame:
+                age = round((time.perf_counter() - frame.stamp) * 1000)
+                stats.update(ageMs=age, peakAgeMs=max(age, stats.get("peakAgeMs", 0)))
+            else:
+                stats["missingTicks"] = stats.get("missingTicks", 0) + 1
+                stats["ageMs"] = None
+            self.diagnostic.setdefault("step", self.route.goals[self.index][0])
+            self.diagnostic["vision"] = stats
         try:
             result = self.drive(session)
         except LateFrame as exc:
@@ -659,11 +691,17 @@ class StackTransfer(Transfer):
             self.check_clearance(rig.pose, label)
             if self.late_since is None:
                 self.late_since = session.now
+            self.diagnostic["cameraWait"] = str(exc)
+            self.observation_log["interruption"] = str(exc)
             if session.now - self.late_since >= OCCLUSION_S:
-                raise ValueError(f"{label} · Camera did not recover. Holding.") from exc
+                raise ValueError(f"{label} · {exc} Holding.") from exc
             self.readings.clear()
-            self.frame_seen = rig.frame.stamp
-            self.diagnostic["lateFrame"] = str(exc)
+            self.frame_seen = time.perf_counter()
+            self.reason = str(exc)
+            if self.since is not None:
+                self.recover_until = max(
+                    self.recover_until, self.late_since + OCCLUSION_S + REACQUIRE_S
+                )
             session.message = f"{label} · Waiting for fresh depth at rest"
             rig.robot.refresh_scan(self.ticket, self.index)
             return
@@ -701,6 +739,7 @@ class StackTransfer(Transfer):
         offset = (tool(rig.pose)[:3, 3] - tool(target)[:3, 3]) * 1000
         self.diagnostic = {
             "step": label,
+            "vision": self.observation_log,
             "goal": target,
             "pose": list(rig.pose),
             "shiftMm": round(self.layout.slide * 1000, 2),
@@ -755,6 +794,9 @@ class StackTransfer(Transfer):
                     else "Checking corrected pickup · Pause or Esc to hold"
                 )
                 if self.job.done():
+                    self.observation_log["jobMs"] = round(
+                        (session.now - self.since) * 1000
+                    )
                     if self.querying:
                         self.decision = self.job.result()
                         self.querying = False
@@ -902,7 +944,18 @@ async def wait_for_layout(session, cancel, transfer=None, *, count=6):
     initial = transfer is None
     heights = []
     while not cancel.is_set() and time.monotonic() - start < 2 + OCCLUSION_S:
-        frame = sensor_check(session.rig)
+        try:
+            frame = sensor_check(session.rig)
+        except LateFrame:
+            # This is a preview. Wait for new measurements, never use the old ones.
+            seen = 0
+            heights.clear()
+            if hidden is None:
+                hidden = time.monotonic()
+            if time.monotonic() - hidden >= OCCLUSION_S:
+                raise
+            await asyncio.sleep(0.015)
+            continue
         if frame.stamp > last:
             last = frame.stamp
             try:
@@ -910,7 +963,7 @@ async def wait_for_layout(session, cancel, transfer=None, *, count=6):
                     transfer = StackTransfer(session)
                 else:
                     transfer.check_start(session)
-            except (TargetHidden, Settling) as exc:
+            except (TargetHidden, Settling, LateFrame) as exc:
                 seen = 0
                 heights.clear()
                 if hidden is None:
@@ -960,7 +1013,6 @@ async def check_stack(request: Request, example: bool = False, demos: str = ""):
     rig = s.rig
     if not example and (not rig.encoder or not rig.encoder.offsets):
         raise HTTPException(409, "Apply the calibrated SO-101 joint model first.")
-    s.transfer = None
     s.library_run = cancel = Event()
     revision = s.revision
     try:
@@ -1010,6 +1062,12 @@ async def check_stack(request: Request, example: bool = False, demos: str = ""):
         ):
             raise ValueError("Session changed. Check the path again.")
         if transfer:
+            # Publish atomically. A raw prediction or failed preview in another
+            # tab must not wipe an approved route. Invalidate older buttons on
+            # every console only once the new preview is actually ready.
+            s.revision += 1
+            revision = transfer.revision = s.revision
+            s.notice = ""
             preview["transferId"] = transfer.ticket
             s.transfer = transfer
         preview.update(demoIds=ids, cadMesh=surfaces() is not None)

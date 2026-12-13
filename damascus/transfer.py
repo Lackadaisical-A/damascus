@@ -57,10 +57,13 @@ def measured_start(views):
 
 def save_report(path, events, reason):
     path.parent.mkdir(exist_ok=True)
-    path.write_text(
-        json.dumps({"events": events, "outcome": reason}, allow_nan=False),
-        encoding="utf-8",
-    )
+    data = json.dumps({"events": events, "outcome": reason}, allow_nan=False)
+    # Preserve the previous attempt when the next run finishes. These are
+    # local numeric traces only. No frames, credentials or audio are stored.
+    archive = path.parent / "transfers"
+    archive.mkdir(exist_ok=True)
+    archive.joinpath(f"{time.time_ns()}.local.json").write_text(data, encoding="utf-8")
+    path.write_text(data, encoding="utf-8")
 
 
 class Transfer:

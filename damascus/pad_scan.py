@@ -43,7 +43,7 @@ def idle_scan(rig):
 
 
 class LateFrame(ValueError):
-    """An otherwise aligned camera view is too old to use."""
+    """No usable synchronized view. A settled robot can wait without advancing."""
 
 
 def sensor_check(rig):
@@ -54,13 +54,17 @@ def sensor_check(rig):
         raise ValueError(
             "Replace the marker and unlock the camera before checking the route."
         )
-    if (
-        frame is None
-        or not frame.calibrated
-        or not frame.projection
-        or frame.color.shape != (720, 1280, 3)
-    ):
-        raise ValueError("Need fresh 1280 × 720 RGB, depth and table alignment.")
+    if frame is None:
+        detail = getattr(rig.camera, "error", "")
+        raise LateFrame(
+            f"No current RGB-D frame. {detail or 'Waiting for a synchronized pair.'}"
+        )
+    if frame.color.shape != (720, 1280, 3):
+        raise ValueError("The live RGB image must be 1280 × 720.")
+    if not frame.calibrated or not frame.projection:
+        raise LateFrame(
+            "Camera alignment unavailable. " + getattr(frame, "alignment", "")
+        )
     age = time.perf_counter() - frame.stamp
     if age > 0.25:
         raise LateFrame(
