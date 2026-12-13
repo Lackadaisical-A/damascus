@@ -44,6 +44,9 @@ RETRY_LIMIT = 0.020  # one outer radius from the original reviewed pickup
 INSERTION = ("Straddle", "Grip", "Lift")
 INSERTION_GAP = 0.004
 HOVER = ("Approach", "Set opening", "Recenter")
+# Same Cartesian budget as the independent, synchronized tip verification.
+# It only applies at the high observation pose before the first descent.
+HOVER_TIP_BUDGET = 0.008
 
 
 @dataclass(frozen=True)
@@ -327,9 +330,19 @@ class StackGuard:
         limit = 0.00125 if fine else 0.004
         actual = decode(measured, self.encoder, self.bounds)
         target = decode(goal, self.encoder, self.bounds)
-        if max(abs(a - b) for a, b in zip(actual[:5], target[:5], strict=True)) > (
-            0.45 if fine else 1.0
+        angle = 0.45 if fine else 1.0
+        # A stationary shoulder can sag a few millimetres under gravity.
+        # At the high observation stop check the actual fixture clearance
+        # and orientation before relying on the synchronized tip budget.
+        if (
+            label == "Approach"
+            and tool(actual)[2, 2] < -0.998
+            and center_of_grip(target, self.layout)[2]
+            >= self.layout.floor + CRUISE - 0.001
         ):
+            check_obstacles(actual, self.layout)
+            limit, angle = HOVER_TIP_BUDGET, 2.0
+        if max(abs(a - b) for a, b in zip(actual[:5], target[:5], strict=True)) > angle:
             return False
         # Check both points so an orientation error cannot hide at the TCP.
         return bool(

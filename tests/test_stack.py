@@ -556,6 +556,52 @@ def test_stack_corrects_steady_error_and_stops_on_a_blocked_shoulder():
         approach(load=410)
 
 
+def test_high_observation_stops_trimming_at_verified_tip_but_entry_stays_precise():
+    s, _ = station()
+    try:
+        layout = StackLayout(
+            (0.238, 0.0475, s.workspace.z),
+            (0.217, 0.1762, s.workspace.z),
+            s.workspace.z,
+            1.9,
+        )
+        start = dict(moves(layout, [0] * 5 + [18.07]))["Approach"]
+        route, _ = plan_stack(layout, start, s.rig.encoder, s.rig.grip_bounds)
+    finally:
+        s.close()
+    goal = route.goals[0][1]
+    # Measured encoder residuals when a paused robot started over the ring.
+    measured = tuple(a + b for a, b in zip(goal, (2, 17, 3, 1, 0, 0), strict=True))
+    assert route.guard.within_goal("Approach", measured, goal)
+    assert not route.guard.within_goal(
+        "Approach", (goal[0], goal[1] + 25, *goal[2:]), goal
+    )
+    for label in ("Lower", "Center", "Straddle", "Thread", "Recenter"):
+        assert not route.guard.within_goal(label, measured, goal)
+    pos = dict(zip(JOINTS, route.origin, strict=True))
+    drive = TransferDrive(
+        SimpleNamespace(ticket="test", route=route), pos, route.limits, load_config(), 0
+    )
+    torque = dict.fromkeys(JOINTS, 1)
+    loads = dict.fromkeys(JOINTS, 0)
+    loads["shoulder_lift"] = 132
+    for i in range(1, 90):
+        pos.update(zip(JOINTS, measured, strict=True))
+        drive.step(0, pos, loads, torque, 0.01, i / 100)
+        if drive.settled:
+            break
+    assert drive.settled and not any(drive.trim.values())
+
+
+def test_tool_cache_cannot_leak_mutation_or_round_adjacent_poses():
+    q = [12, 31, 8, 49, 0, 18]
+    fresh = tool(q)
+    tool(q)[:] = 0
+    np.testing.assert_array_equal(fresh, tool([*q[:5], 0]))
+    q[1] += 1e-6
+    assert not np.array_equal(fresh, tool(q))
+
+
 def test_approach_waits_for_lag_and_does_not_chase_a_small_residual():
     s, _ = station()
     try:

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
 import io
 import json
 import os
 import queue
 import subprocess
 import threading
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 from scipy.optimize import least_squares
@@ -25,15 +26,25 @@ HOME = [30, -25, 17, 60, 0, 72]
 MAX_SAMPLES = 1200
 
 
-def tool(pose):
-    """Pose is five URDF angles in degrees and a 0-100 opening. World = base_link."""
-    xyz, (w, x, y, z) = KIN.frames(dict(zip(BODY, np.deg2rad(pose[:5]))))[
-        "gripper_frame_joint"
-    ]
+@lru_cache(maxsize=4096)
+def arm_geometry(angles):
+    """Exact URDF transforms shared by camera, sweep and policy checks.
+
+    The fixed pad, wrist and elbow are independent of the moving finger.
+    No encoder rounding, sensor readings or collision decisions are cached.
+    """
+    frames = KIN.frames(dict(zip(BODY, np.deg2rad(angles), strict=True)))
+    xyz, (w, x, y, z) = frames["gripper_frame_joint"]
     t = np.eye(4)
     t[:3, :3] = Rotation.from_quat([x, y, z, w]).as_matrix()
     t[:3, 3] = xyz
-    return t
+    t.setflags(write=False)
+    return t, tuple(frames["wrist_flex"][0]), tuple(frames["elbow_flex"][0])
+
+
+def tool(pose):
+    """Pose is five URDF angles in degrees and a 0-100 opening. World = base_link."""
+    return arm_geometry(tuple(pose[:5]))[0].copy()
 
 
 @dataclass

@@ -19,7 +19,7 @@ from .bottle import Bottle, centered_pick, check_contacts, pads
 from .conditioning import cycle
 from .encoder import swept_poses
 from .grasp_check import audit_demo, pad_points
-from .policy import BODY, BOUNDS, KIN, tool
+from .policy import BOUNDS, arm_geometry, tool
 from .recovery import completed
 from .rollout import Tabletop, geometry
 from .scan_tip import geometry as jaw_mesh
@@ -46,9 +46,7 @@ def jaw_clearance(pose, floor):
 def clearance(pose, floor):
     """Check the swept jaw, wrist and elbow in the fitted base frame."""
     gap = jaw_clearance(pose, floor)
-    joints = KIN.frames(dict(zip(BODY, np.deg2rad(pose[:5]), strict=True)))
-    wrist = joints["wrist_flex"][0]
-    elbow = joints["elbow_flex"][0]
+    _, wrist, elbow = arm_geometry(tuple(pose[:5]))
     if (
         (wrist[0] < 0.130 and wrist[2] < 0.095)
         or elbow[2] < 0.050
