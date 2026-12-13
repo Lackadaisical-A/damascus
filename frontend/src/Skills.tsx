@@ -641,7 +641,7 @@ function SkillView({
               </strong>
               <button
                 className="again"
-                disabled={!enabled || pending || !s.arm || !s.registered || !s.modelFit || s.locked || !s.manualTargets}
+                disabled={!enabled || pending || !!s.can || !s.arm || !s.registered || !s.modelFit || s.locked || !s.manualTargets}
                 onClick={() => void checkFingers()}
                 title="Measure the current open grasp without moving the arm"
               >
@@ -652,6 +652,7 @@ function SkillView({
                 disabled={
                   !enabled ||
                   pending ||
+                  !!s.can ||
                   !s.arm ||
                   !s.registered ||
                   !s.manualTargets ||
@@ -681,7 +682,9 @@ function SkillView({
               />
             ) : !fingerCheck && (
               <span>
-                {!s.arm
+                {s.can
+                  ? 'The can supports hand teaching and 3D preview. Physical runs require a bottle.'
+                  : !s.arm
                   ? 'Connect the arm in Calibration first.'
                   : !s.modelFit
                     ? 'Apply the fitted joint model in Calibration first.'

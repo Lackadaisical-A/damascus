@@ -245,6 +245,11 @@ export type Snapshot = {
 
   method: 'paul' | 'hand'
   tracking: 'visible' | 'partial' | 'covered' | 'missing' | ''
+  can?: {
+    wallPixels: number
+    diameterMm: number | null
+    heightMm: number | null
+  } | null
   bottle?: {
     wallPixels: number
     capVisible: boolean
@@ -329,25 +334,38 @@ export function objectPixel(
   const y = (clientY - rect.top - rect.height / 2) / (height * scale) + 0.5
   return x >= 0 && x < 1 && y >= 0 && y < 1 ? { x, y } : null
 }
+export function partName(s?: Snapshot | null) {
+  return s?.can ? 'Can' : s?.bottle ? 'Bottle' : 'Block'
+}
+
 export function targetHint(s: Snapshot) {
   if (!s.registered) return 'Waiting for table alignment.'
-  if (s.bottle) {
+  const cylinder = s.can ?? s.bottle
+  if (cylinder) {
+    const name = partName(s)
     if (s.tracking === 'covered')
-      return 'Bottle covered. Reveal the cap and body within 2 seconds during teaching.'
-    if (s.tracking === 'partial')
-      return s.bottle.capVisible
+      return s.can
+        ? 'Can covered. Reveal its side within 2 seconds during teaching.'
+        : 'Bottle covered. Reveal the cap and body within 2 seconds during teaching.'
+    if (s.tracking === 'partial') {
+      if (s.can) return 'Partial can · show the curved side from base to rim.'
+      return s.bottle?.capVisible
         ? 'Cap visible · wall unclear. Show the white body down to the base.'
         : 'Wall visible · cap hidden. Reveal the cap for a full match.'
-    if (s.tracking !== 'visible' || !s.bottle.wallPixels)
-      return s.targetIssues?.Block || 'Looking for the bottle wall…'
+    }
+    if (s.tracking !== 'visible' || !cylinder.wallPixels)
+      return s.targetIssues?.Block || 'Looking for the ' + name.toLowerCase() + ' wall…'
     if (!s.labels.includes('Tray'))
       return s.targetIssues?.Tray && s.targetIssues.Tray !== 'Click to select.'
         ? 'Tray · ' + s.targetIssues.Tray
-        : 'Bottle found. Select the tray.'
-    const body = 'Cap + wall · Ø ' + s.bottle.diameterMm + ' mm'
+        : name + ' found. Select the tray.'
+    const body = s.can
+      ? 'Can · Ø ' + cylinder.diameterMm + ' × ' + cylinder.heightMm + ' mm'
+      : 'Cap + wall · Ø ' + cylinder.diameterMm + ' mm'
     if (s.reach?.includes(false))
-      return body + ' · ' + ['Bottle', 'Tray'].filter((_, i) => !s.reach?.[i]).join(' & ') + ' beyond vertical reach.'
-    return body + (s.stableTargets ? ' · ' + s.bottle.heightMm + ' mm tall' : ' · Checking stability…')
+      return body + ' · ' + [name, 'Tray'].filter((_, i) => !s.reach?.[i]).join(' & ') + ' beyond vertical reach.'
+    if (!s.stableTargets) return body + ' · Checking stability…'
+    return body + (s.can ? ' · Hand teaching & 3D preview' : ' · ' + cylinder.heightMm + ' mm tall')
   }
   const auto = !s.manualTargets
   if (auto && s.changeable && !s.reach?.includes(false))

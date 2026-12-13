@@ -209,13 +209,15 @@ class Rig:
         elif not self.frame.calibrated:
             gaps.append("table marker and valid desk depth")
         elif self.frame.cloud is None:
-            gaps.extend(
-                "bottle cap and wall"
-                if name == "Block" and getattr(self.frame, "bottle", None)
-                else name.lower() + " selection"
-                for name in ("Block", "Tray")
-                if name not in self.frame.labels
-            )
+            if "Block" not in self.frame.labels:
+                if getattr(self.frame, "can", None):
+                    gaps.append("upright can wall")
+                elif getattr(self.frame, "bottle", None):
+                    gaps.append("bottle cap and wall")
+                else:
+                    gaps.append("block selection")
+            if "Tray" not in self.frame.labels:
+                gaps.append("tray selection")
             if len(self.frame.labels) == 2:
                 gaps.append("valid object depth")
         elif not self.frame.stable:

@@ -87,6 +87,22 @@ it('distinguishes a bottle wall from just the cap', () => {
   expect(targetHint({ ...s, tracking: 'missing', targetIssues: { Block: 'Check cap' } })).toBe('Check cap')
 })
 
+it('shows the measured can and tray without asking for a colored cap', () => {
+  const s = {
+    registered: true,
+    stableTargets: true,
+    tracking: 'visible',
+    labels: ['Block', 'Tray'],
+    can: { diameterMm: 60, heightMm: 150, wallPixels: 2400 },
+  } as Snapshot
+  expect(targetHint(s)).toContain('Can · Ø 60 × 150 mm')
+  expect(targetHint({ ...s, tracking: 'partial' })).toContain('curved side')
+  expect(targetHint({ ...s, tracking: 'covered' })).toContain('Can covered')
+  expect(targetHint({ ...s, labels: ['Block'] })).toContain('Select the tray')
+  expect(targetHint({ ...s, reach: [false, true] })).toContain('Can beyond vertical reach')
+  expect(targetHint({ ...s, tracking: 'missing', targetIssues: { Block: 'Show side' } })).toBe('Show side')
+})
+
 it('distinguishes automatic color matches from the selected part', () => {
   const s = {
     registered: true,

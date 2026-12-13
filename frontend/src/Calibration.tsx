@@ -17,6 +17,7 @@ import {
   markerRight,
   markerSource,
   markerWorkspace,
+  partName,
   type MarkerSource,
   type Snapshot,
   type SurveyKind,
@@ -371,13 +372,13 @@ export default function Calibration({
           ? 'Check Mask before teaching. The part should appear orange and the tray blue.'
           : 'Auto looks for an orange part and a cyan tray. Outline both items to teach PAUL your colors.'}
       </small>
-      {['Bottle', 'Block', 'Tray'].map((label) => {
-        const bottle = label === 'Bottle'
+      {['Bottle', 'Can', 'Block', 'Tray'].map((label) => {
+        const cylinder = label === 'Bottle' || label === 'Can'
         const i = label === 'Tray' ? 1 : 0
         const key = i ? 'Tray' : 'Block'
-        const active = i === 1 || bottle === !!s.bottle
+        const active = i === 1 || label === partName(s)
         const found = s.registered && active && s.labels.includes(key) &&
-          (!bottle || s.tracking === 'visible')
+          (!cylinder || s.tracking === 'visible')
         return (
           <div className="target" key={label}>
             {found ? <Check /> : <Circle />}
@@ -387,9 +388,9 @@ export default function Calibration({
                 {!s.registered
                   ? 'Awaiting alignment'
                   : !active
-                    ? bottle ? 'Click the colored cap' : 'Switch to a regular object'
+                    ? label === 'Can' ? 'Click the side of an upright can' : label === 'Bottle' ? 'Click the colored cap' : 'Switch to a regular object'
                   : !found
-                    ? s.targetIssues?.[key] || (bottle ? 'Show cap and wall' : 'Not detected')
+                    ? s.targetIssues?.[key] || (label === 'Can' ? 'Show the wall from base to rim' : label === 'Bottle' ? 'Show cap and wall' : 'Not detected')
                     : s.reach?.[i] === false
                       ? 'Vertical pose out of reach'
                       : s.reach?.[i]
@@ -405,7 +406,7 @@ export default function Calibration({
               <MousePointer2 />
               Select
             </button>
-            {!bottle && <button
+            {!cylinder && <button
               disabled={!s.camera || !enabled || changed}
               aria-label={'Outline ' + label.toLowerCase()}
               onClick={() => survey(i ? 'tray' : 'block')}

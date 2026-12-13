@@ -46,13 +46,13 @@ class Cap:
         return lid | wall
 
 
-def patch(image, depth, k, transform, floor, tray, pixel, model):
+def patch(image, depth, k, transform, floor, tray, pixel, model=None, *, margin=110):
     """Back-project only a local crop. Never include a filled or masked depth."""
     x, y = np.rint(pixel).astype(int)
-    left, top = max(0, x - 110), max(0, y - 110)
-    if left >= depth.shape[1] or top >= depth.shape[0] or x < -110 or y < -110:
-        raise ValueError("Bottle left the camera view.")
-    roi = np.s_[top : y + 111, left : x + 111]
+    left, top = max(0, x - margin), max(0, y - margin)
+    if left >= depth.shape[1] or top >= depth.shape[0] or x < -margin or y < -margin:
+        raise ValueError("Object left the camera view.")
+    roi = np.s_[top : y + margin + 1, left : x + margin + 1]
     z = depth[roi]
     valid = (z > 0.09) & (z < 1.7)
     # Reject a white tabletop before allocating a point per pixel.
@@ -63,11 +63,14 @@ def patch(image, depth, k, transform, floor, tray, pixel, model):
     if tray is not None:
         back = tray[roi]
         valid &= (back == 0) | (z < back - TRAY_TOLERANCE)
-    lid, wall = model.colors(image[roi])
-    v, u = np.nonzero(valid & (lid | wall))
+    if model is not None:
+        lid, wall = model.colors(image[roi])
+        valid &= lid | wall
+    v, u = np.nonzero(valid)
     rows, cols = v + top, u + left
     points, good = measured(rows, cols, depth, k, transform, floor)
-    return rows[good], cols[good], points[good], lid[v[good], u[good]]
+    colors = lid[v[good], u[good]] if model is not None else None
+    return rows[good], cols[good], points[good], colors
 
 
 def cap_center(points, seed, radius):
@@ -123,7 +126,7 @@ def same_wall(local, lower, dist, radius):
     return support
 
 
-class BottleTrack:
+class CylinderTrack:
     """The initial geometry stays fixed. Only the observed location changes."""
 
     def __init__(self, pick):
@@ -136,14 +139,6 @@ class BottleTrack:
         self.pending = None
         self.wall_count = 0
         self.cap_seen = False
-
-    def report(self):
-        return {
-            "wallPixels": self.wall_count,
-            "capVisible": self.cap_seen,
-            "diameterMm": round(self.radius * 2000, 1) if self.radius else None,
-            "heightMm": round(float(self.height) * 1000, 1) if self.radius else None,
-        }
 
     def predict(self, gripper, covered):
         """Use nearby measured motion only as a search origin."""
@@ -184,8 +179,8 @@ class BottleTrack:
             if self.observed is None:
                 raise
 
-        # Closed jaws near a bottle do not imply a pickup. A passing wrist
-        # can move the prediction even when the bottle stays on the table.
+        # Closed jaws near an object do not imply a pickup. A passing wrist
+        # can move the prediction even when the object stays on the table.
         # Look again at the last *observed* pose before declaring it lost.
         pending = self.pending
         self.pending = None
@@ -225,20 +220,33 @@ class BottleTrack:
                         else:
                             self.pending = shift
                             raise ValueError(
-                                "Confirming the bottle at its new position."
+                                f"Confirming the {self.name} at its new position."
                             )
                     if match is retry:
                         self.grip = None
 
         if match is None:
-            raise ValueError(
-                "Bottle lost. Clear the jaws and use Select bottle on the cap."
-            )
+            raise ValueError(self.lost_message)
         if match.complete:
             self.observed = match.pose.copy()
             self.pose = match.pose
         self.cap_seen, self.wall_count = match.cap_seen, match.wall_pixels
         return match.region, not match.complete
+
+    def report(self):
+        return {
+            "wallPixels": self.wall_count,
+            "diameterMm": round(self.radius * 2000, 1) if self.radius else None,
+            "heightMm": round(float(self.height) * 1000, 1) if self.radius else None,
+        }
+
+
+class BottleTrack(CylinderTrack):
+    name = "bottle"
+    lost_message = "Bottle lost. Clear the jaws and use Select bottle on the cap."
+
+    def report(self):
+        return {**super().report(), "capVisible": self.cap_seen}
 
     def measure(
         self, pose, image, depth, k, transform, floor, tray, gripper, *, wider=False

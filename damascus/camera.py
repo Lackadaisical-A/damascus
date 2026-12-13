@@ -267,6 +267,7 @@ class Frame:
     lock_data: tuple | None = None
     reference: FixedCamera | None = None
     bottle: dict | None = None
+    can: dict | None = None
 
 
 class Camera:
@@ -313,11 +314,13 @@ class Camera:
 
     def pick(self, target, x=None, y=None, outline=None):
         f = self.current()
-        if f is None or target not in ("block", "tray", "bottle"):
-            raise ValueError("Select the block or tray on the live RGB image.")
+        if f is None or target not in ("block", "tray", "bottle", "can"):
+            raise ValueError("Select the object or tray on the live RGB image.")
         picks = list(self.picks)
         if target == "bottle":
             picks[0] = Pick.bottle(f.color, x, y)
+        elif target == "can":
+            picks[0] = Pick.can(f.color, x, y)
         else:
             picks[("block", "tray").index(target)] = (
                 Pick.trace(f.color, outline)
@@ -511,6 +514,7 @@ class Camera:
                     else None,
                     fixed,
                     targets.bottle.report() if targets.bottle and transform is not None else None,
+                    targets.can.report() if targets.can else None,
                 )
                 self.error = ""
                 self.updates.notify()

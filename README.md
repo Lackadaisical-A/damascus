@@ -111,6 +111,8 @@ For a white cylindrical bottle with a colored cap, stand it upright on the lower
 
 For a solid-colored short cylinder or puck, use **Outline block** and trace the visible rim and sides. The label **Block** covers general objects in the hand teaching and 3D preview workflow. The supervised physical transfer still requires a compatible upright bottle.
 
+For a tall soda can, choose **Select can** and click the middle of its side in RGB. Stand it upright on the calibrated lower table with the gripper clear. The tracker fits the curved wall in depth, so a shiny lid or multicolored label is fine. Check the orange side in **Mask** and compare the displayed diameter and height with the can. A partial match needs more of the wall visible. Use **Reselect can** if you move it out of view. Switching between objects keeps the tray selection. Cans support hand teaching and 3D preview.
+
 When replacing the tray, open **Outline tray** and check the live clock and RGB image. **Refresh feed** reconnects the camera view without changing your saved selections. **Clear** removes the points in the drawing. **Use outline** replaces the previous tray selection and keeps the block selection. Check the new mask and depth before teaching.
 
 After either manual selection PAUL needs both objects selected. The mask shows the part in orange and the tray in blue regardless of their actual colors. For a navy part and a red pencil case, outline the navy part while the gripper is clear, then outline the case. In **Mask**, check that orange follows the part as it lifts and that blue stays on the case. The automatic orange and cyan detector can highlight unrelated objects.

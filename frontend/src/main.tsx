@@ -55,6 +55,7 @@ import {
   modeShortcut,
   gripShortcut,
   objectPixel,
+  partName,
   targetHint,
 } from './config'
 import Calibration, { MarkerSwitch } from './Calibration'
@@ -578,7 +579,7 @@ function App() {
             <div className="kicker">
               <span /> DEMONSTRATION
             </div>
-            <h1>{s?.bottle ? 'Bottle' : 'Block'} to tray</h1>
+            <h1>{s?.can ? 'Soda can' : partName(s)} to tray</h1>
           </div>
           <div className="stepper">
             {stages.map((name, i) => (
@@ -704,22 +705,30 @@ function App() {
             {s && !simulation && (
               <div className="objectStrip">
                 <div className="objectButtons">
-                  <button
-                    type="button"
-                    className="pick-block"
-                    disabled={!s.camera || !canChange}
-                    aria-pressed={pick === 'bottle'}
-                    title="Click the colored cap of an upright white bottle in RGB"
-                    onClick={() => selectTarget('bottle')}
-                  >
-                    <i className={'dot ' + (s.bottle && s.tracking === 'visible' ? 'green' : 'pendingDot')} />
-                    {pick === 'bottle' ? 'Cancel' : s.bottle ? 'Reselect' : 'Select'} bottle
-                    {s.bottle && s.tracking === 'visible' && <Check aria-label="Cap and wall detected" />}
-                  </button>
+                  {(['bottle', 'can'] as const).map((key) => {
+                    const found = s[key] && s.registered && s.tracking === 'visible'
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className="pick-block"
+                        disabled={!s.camera || !canChange}
+                        aria-pressed={pick === key}
+                        title={key === 'can'
+                          ? 'Click the side of an upright soda can in RGB'
+                          : 'Click the colored cap of an upright white bottle in RGB'}
+                        onClick={() => selectTarget(key)}
+                      >
+                        <i className={'dot ' + (found ? 'green' : 'pendingDot')} />
+                        {pick === key ? 'Cancel' : s[key] ? 'Reselect' : 'Select'} {key}
+                        {found && <Check aria-label={key === 'can' ? 'Can wall detected' : 'Cap and wall detected'} />}
+                      </button>
+                    )
+                  })}
                   {['Block', 'Tray'].map((name) => {
                     const found =
                       s.camera && s.registered && s.labels.includes(name) &&
-                      (name !== 'Block' || !s.bottle)
+                      (name !== 'Block' || partName(s) === 'Block')
                     const key = name.toLowerCase() as 'block' | 'tray'
                     return (
                       <div className="objectPair" key={name}>
@@ -734,7 +743,7 @@ function App() {
                               'dot ' + (found ? 'green' : 'pendingDot')
                             }
                           />
-                          {pick === key ? 'Cancel' : s.bottle && key === 'block' ? 'Switch to' : 'Select'} {key}
+                          {pick === key ? 'Cancel' : partName(s) !== 'Block' && key === 'block' ? 'Switch to' : 'Select'} {key}
                           {found && <Check aria-label="Detected" />}
                         </button>
                         <button
@@ -756,7 +765,9 @@ function App() {
                         ? 'Click a solid part of the tray rim.'
                         : pick === 'bottle'
                           ? 'Click the center of the colored cap. Show the white body and keep the jaws clear.'
-                          : 'Click the middle of the block in RGB.')
+                          : pick === 'can'
+                            ? 'Click the middle of the upright can’s side, below the shiny rim.'
+                            : 'Click the middle of the block in RGB.')
                     : targetHint(s)}
                 </span>
               </div>
@@ -1131,13 +1142,13 @@ function App() {
             )}
             {!!s?.bridged && (
               <small className="bridgeInfo">
-                {s.bridged} estimated frames included after the block
+                {s.bridged} estimated frames included after the {partName(s).toLowerCase()}
                 reappeared.
               </small>
             )}
             {!!s?.covered && (
               <small className="bridgeInfo">
-                {s?.bottle ? 'Bottle' : 'Block'} hidden · waiting to verify its position
+                {partName(s)} hidden · waiting to verify its position
               </small>
             )}
             {phase === 'preview' && !simulation && active?.check?.problem && (
@@ -1373,7 +1384,7 @@ function App() {
                     ? 'Simulation uses generated observations and the local policy. Switch to Real with M to open the Orbbec camera.'
                     : s?.registered
                       ? 'Marker located. Check the pivot crosshair in Mask. Detected ' +
-                        (s.labels.map((name) => name === 'Block' && s.bottle ? 'Bottle' : name).join(', ') || 'none')
+                        (s.labels.map((name) => name === 'Block' ? partName(s) : name).join(', ') || 'none')
                       : 'Choose Paper or Phone below the camera. Keep one marker fixed on the work surface.'}
                 </p>
                 <a
@@ -1401,7 +1412,7 @@ function App() {
                       Calibrate workspace
                       <ChevronRight />
                     </button>
-                    {['bottle', 'block', 'tray'].map((target) => (
+                    {['bottle', 'can', 'block', 'tray'].map((target) => (
                       <button
                         key={target}
                         disabled={!canChange || !s?.camera}

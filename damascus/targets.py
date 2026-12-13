@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from .bottle_track import BottleTrack, Cap
+from .can_track import CanTrack
 from .occlusion import TRAY_TOLERANCE, BlockMemory, measured, minimum_pixels
 from .tracking import Appearance, SurfaceTrack
 
@@ -32,6 +33,12 @@ class Pick:
     gray: int
     polygon: tuple[tuple[int, int], ...] = ()
     model: Appearance | Cap | None = None
+    is_can: bool = False
+
+    @classmethod
+    def can(cls, image, x, y):
+        u, v = pixel(image, x, y)
+        return cls(u, v, None, 0, is_can=True)
 
     @classmethod
     def bottle(cls, image, x, y):
@@ -111,19 +118,19 @@ class Targets:
 
     def __init__(self, picks=(None, None), *, previous=None):
         self.picks = picks
-        self.tray_depth = None
-        self.tray_pixels = None
+        same_tray = previous and picks[1] and previous.picks[1] is picks[1]
+        self.tray_depth = previous.tray_depth if same_tray else None
+        self.tray_pixels = previous.tray_pixels if same_tray else None
         self.track = None
         part = picks[0]
-        self.bottle = None
-        if part and isinstance(part.model, Cap):
-            # Editing only the tray must not restart bottle acquisition at
-            # the original click after the part has moved. Recheck all pixels.
-            self.bottle = (
-                previous.bottle
-                if previous and previous.picks[0] is part
-                else BottleTrack(part)
-            )
+        # Recheck live pixels, but keep the other target's association when
+        # only one selection changes. The original click can now be empty.
+        same_part = previous and previous.picks[0] is part
+        self.bottle = self.can = None
+        if part and part.is_can:
+            self.can = previous.can if same_part else CanTrack(part)
+        elif part and isinstance(part.model, Cap):
+            self.bottle = previous.bottle if same_part else BottleTrack(part)
         self.memory = BlockMemory()
         self.start_surface = BlockMemory()
         self.lost_since = None
@@ -346,17 +353,19 @@ class Targets:
             occlusion_depth=raw_depth,
         )
         found = {}
+        cylinder = self.can or self.bottle
+        part_label = cylinder.name.capitalize() if cylinder else "Block"
         # Establish tray support first. Policy input order stays block, tray.
         for i in (1, 0):
             name = NAMES[i]
             pick = self.picks[i]
             tracked = i == 0 and self.track is not None and transform is not None
-            if i == 0 and self.bottle:
+            if i == 0 and cylinder:
                 region = None
-                why = "Show the table marker before selecting the bottle."
+                why = f"Show the table marker before selecting the {cylinder.name}."
                 if transform is not None:
                     try:
-                        region, partial = self.bottle.search(
+                        region, partial = cylinder.search(
                             image,
                             depth,
                             k,
@@ -429,7 +438,7 @@ class Targets:
             if i == 0 and transform is not None:
                 if region is not None and self.tracking != "partial":
                     if (
-                        not self.bottle
+                        not cylinder
                         and self.track is None
                         and pick
                         and pick.model is not None
@@ -446,7 +455,7 @@ class Targets:
                         )
                     self.tracking = "visible"
                 elif (
-                    not self.bottle
+                    not cylinder
                     and region is None
                     and self.memory.matched is not None
                 ):
@@ -454,9 +463,8 @@ class Targets:
                     self.tracking = "partial"
                 elif region is None and self.memory.covered:
                     self.tracking = "covered"
-                    label = "Bottle" if self.bottle else "Block"
-                    why = f"{label} obscured. Uncover it to resume tracking."
-                    self.memory.draw_hidden(overlay, label)
+                    why = f"{part_label} obscured. Uncover it to resume tracking."
+                    self.memory.draw_hidden(overlay, part_label)
             if region is None:
                 self.issues[name] = why
                 if pick and not pick.polygon and (i or self.tracking != "covered"):
@@ -477,7 +485,7 @@ class Targets:
                 cv2.rectangle(
                     overlay, (x, y), (int(cols.max()), int(rows.max())), color, 2
                 )
-            label = "Bottle" if i == 0 and self.bottle else name
+            label = part_label if i == 0 else name
             cv2.putText(
                 overlay,
                 label + " (partial match)"
