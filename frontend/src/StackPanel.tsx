@@ -15,6 +15,7 @@ import Timeline from './Timeline'
 import TransferRun from './TransferRun'
 import { usePlayer } from './usePreview'
 import { cameraNotice, reviewStatus } from './ringStatus'
+import { placementMarks, placementTargets, placementZones, ringStarts, spacingMm, type RingStart } from './ringPlacement'
 import './stack.css'
 
 type Route = Preview & {
@@ -40,7 +41,8 @@ export default function StackPanel({ s, online, send }: Props) {
   const [height, setHeight] = useState(String(view.riseMm))
   const [zoom, setZoom] = useState(true)
   const [closeup, setCloseup] = useState(true)
-  const [mask, setMask] = useState(true)
+  const [cameraMode, setCameraMode] = useState<'rgb' | 'mask' | 'place'>('mask')
+  const [start, setStart] = useState<RingStart | 'Free'>('Free')
   const [preview, show] = useState<Route>()
   const [checkedPath, rememberPath] = useState<Route>()
   const [expired, setExpired] = useState(false)
@@ -53,6 +55,11 @@ export default function StackPanel({ s, online, send }: Props) {
   const demos = s.ringDemos ?? []
   const selection = demos.filter(d => !d.issue && !excluded.includes(d.id))
   const idle = ['idle', 'stopped', 'error'].includes(s.phase)
+  const placing = idle && cameraMode === 'place'
+  const mask = cameraMode !== 'rgb' && !placing
+  const marks = placing && online ? placementMarks(s, view, start) : []
+  const zones = placing && online && start === 'Free' ? placementZones(s, view.riseMm) : []
+  const spacing = start === 'Free' ? spacingMm(view) : placementTargets(start).span
   const primary = idle
     ? s.ringSlot ? 'Set up demo ' + s.ringSlot : ''
     : s.phase === 'ready'
@@ -181,12 +188,15 @@ export default function StackPanel({ s, online, send }: Props) {
             </h2>
             <div className="flex items-center gap-2">
               <div className="tabs">
-                <button aria-pressed={!mask} onClick={() => setMask(false)}>
+                <button aria-pressed={cameraMode === 'rgb'} onClick={() => setCameraMode('rgb')}>
                   RGB
                 </button>
-                <button aria-pressed={mask} onClick={() => setMask(true)}>
+                <button aria-pressed={mask} onClick={() => setCameraMode('mask')}>
                   Guides
                 </button>
+                {idle && <button aria-pressed={placing} onClick={() => setCameraMode('place')}>
+                  Place
+                </button>}
               </div>
               <button
                 className="icon"
@@ -202,8 +212,45 @@ export default function StackPanel({ s, online, send }: Props) {
               mode={mask ? 'mask' : 'rgb'}
               alt="Ring and peg on the worktable"
             />
+            {(marks.length > 0 || zones.length > 0) && (
+              <svg className="placeMarks" viewBox="0 0 1280 720" aria-hidden="true">
+                {zones.map(({ part, outline }) => (
+                  <polygon key={part} points={outline} stroke={part === 'ring' ? '#ffcb52' : '#64ffca'}
+                    strokeWidth="2" strokeDasharray="6 5" fill="none" />
+                ))}
+                {marks.map(m => (
+                  <g key={m.part} stroke={m.part === 'ring' ? '#ffcb52' : '#64ffca'}>
+                    <polygon points={m.outline} fill="none" strokeDasharray={start === 'Free' ? undefined : '7 4'} />
+                    <path d={`M${m.x - 6} ${m.y}h12 M${m.x} ${m.y - 6}v12`} />
+                  </g>
+                ))}
+              </svg>
+            )}
           </div>
-          <div className="stackFits">
+          {placing ? (
+            <div className="placeOptions">
+              <div className="tabs" role="group" aria-label="Ring starting position">
+                {(['Free', ...Object.keys(ringStarts)] as (RingStart | 'Free')[]).map(name => (
+                  <button key={name} aria-pressed={name === start} disabled={busy} onClick={() => {
+                    if (name === start) return
+                    setStart(name)
+                    clearPreview()
+                  }}>{name}</button>
+                ))}
+              </div>
+              <span>{spacing == null ? 'Waiting for both parts' : spacing + (start === 'Free' ? ' mm apart' : ' mm target')}</span>
+              <div className="placeOffsets">
+                {zones.length ? (
+                  <span>Keep <b>ring</b> and <b>peg</b> centers inside their colors, at least 118 mm apart.</span>
+                ) : marks.length === 2 ? marks.map(m => (
+                  <span key={m.part}>
+                    <b>{m.part === 'ring' ? 'Ring' : 'Peg'}</b>
+                    {m.offset === undefined ? 'Searching' : m.offset + ' mm from guide'}
+                  </span>
+                )) : !online ? 'Console disconnected.' : 'Uncover the marker and its entire white border.'}
+              </div>
+            </div>
+          ) : <div className="stackFits">
             {(['ring', 'peg'] as const).map((part, i) => (
               <div key={part}>
                 <b>{i ? 'Peg' : 'Ring'}</b>
@@ -225,7 +272,7 @@ export default function StackPanel({ s, online, send }: Props) {
                 </span>
               </div>
             ))}
-          </div>
+          </div>}
         </section>
         <section className="panel stackTwin">
           <div className="bar">
@@ -489,8 +536,10 @@ export default function StackPanel({ s, online, send }: Props) {
             )}
           {!running && !reviewed && (
             <p>
-              Center the ring on gold and the stand on mint. Keep the paper
-              marker visible. Start high with empty jaws. A missed lift can start with a checked vertical rise.
+              {placing && start !== 'Free'
+                ? 'Gold marks the suggested ring start. Keep the stand on mint. Check the real path after moving either part.'
+                : 'Move either part before checking. Use the same demos and check the real path for the new positions.'}
+              {' '}Keep the marker visible. Start high with empty jaws.
             </p>
           )}
         </div>
