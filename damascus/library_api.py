@@ -89,8 +89,10 @@ async def settle_bottle(request, session, transfer, cancel):
     views = [transfer.start]
     deadline = asyncio.get_running_loop().time() + 1.5
     while len(views) < START_FRAMES:
-        await asyncio.sleep(0.015)
-        if cancel.is_set() or await request.is_disconnected():
+        # Windows' asyncio clock can have a 15.625 ms resolution. Shorter
+        # sleeps on a busy loop spin and starve the camera and serial threads.
+        await asyncio.sleep(0.045)
+        if cancel.is_set():
             raise HTTPException(409, "Prediction canceled.")
         if session.phase not in IDLE or session.revision != transfer.revision:
             raise ValueError("Session changed. Recheck the real path.")
@@ -99,6 +101,8 @@ async def settle_bottle(request, session, transfer, cancel):
         frame = session.rig.frame
         if frame is not None and frame.stamp > views[-1].stamp:
             views.append(transfer.check_start(session))
+    if await request.is_disconnected():
+        raise HTTPException(409, "Prediction canceled.")
     transfer.set_start(views)
 
 

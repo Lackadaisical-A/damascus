@@ -81,22 +81,23 @@ def test_never_blend_motion_or_estimates_into_start(fault):
         measured_start(views)
 
 
-def test_physical_start_waits_for_distinct_frames_and_checks_each():
+def test_physical_start_waits_for_distinct_frames_and_checks_each(monkeypatch):
     views = start_views()
     s, t = station()
     try:
         t.start = views[0]
         t.check_start = Mock(side_effect=views[1:])
-        request = Mock()
+        request = Mock(is_disconnected=AsyncMock(return_value=False))
+        frames = iter(v.stamp for v in views for _ in range(2))
 
-        async def update():
-            s.rig.frame.stamp = views[
-                min(t.check_start.call_count + 1, len(views) - 1)
-            ].stamp
-            return False
+        async def update(delay):
+            # A busy Windows loop may return immediately below this resolution.
+            assert delay > 0.015625
+            s.rig.frame.stamp = next(frames)
 
-        request.is_disconnected = AsyncMock(side_effect=update)
+        monkeypatch.setattr(asyncio, "sleep", update)
         asyncio.run(settle_bottle(request, s, t, Event()))
+        request.is_disconnected.assert_awaited_once()
         assert t.check_start.call_count == START_FRAMES - 1
         assert t.start.stamp == views[-1].stamp
         s.rig.robot.begin_transfer.assert_not_called()
