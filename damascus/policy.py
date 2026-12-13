@@ -183,12 +183,17 @@ class Policy:
         return result
 
     def infer(self, samples, current, *, simulated, floor, cancel=None, progress=None):
+        from .conditioning import waypoints
         from .rollout import rollout
 
         with self.lock:
             if not self.ready:
                 raise ValueError(self.message)
             fields = batch(samples, current)
+            indices = None if simulated else waypoints(samples, fields["poses"])
+            if indices:
+                for name in ("poses", "clouds", "grips"):
+                    fields[name] = fields[name][indices]
 
             def query(start, scene, opened):
                 fields.update(start=start, scene=scene, open=int(opened))
@@ -197,7 +202,7 @@ class Policy:
                 return result
 
             try:
-                return rollout(
+                result = rollout(
                     samples,
                     current,
                     query,
@@ -206,6 +211,9 @@ class Policy:
                     cancel=cancel,
                     progress=progress,
                 )
+                if indices:
+                    result["waypoints"] = indices
+                return result
             finally:
                 if self.ready:
                     self.proc.stdin.write(b"0\n")

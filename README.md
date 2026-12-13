@@ -199,10 +199,20 @@ The preview approximates a grasp when enough part points lie between the jaws at
 When you finish a valid demonstration in **By hand**, **PAUL** or **Sim**, the controller saves it on this computer before running Instant Policy. Look for **Saved to Skills**. If writing fails, use **Retry save** before leaving the session. Stopping early or losing tracking before you finish leaves the take out of the library.
 
 - Open **Skills** to review a take, change its name with the pencil, or switch between **Taught** and the last saved **Policy** prediction. Both timelines work with the camera and arm disconnected. An older **Preview only** entry contains just the prediction.
-- **Predict** runs the local checkpoint again using the saved demonstration and its starting scene. The new forecast replaces the previous forecast for that skill. The example stays unchanged.
+- **Predict** runs the local checkpoint again using the saved demonstration and its starting scene. The new forecast replaces the previous forecast for that skill, except when a recovered skill already has a successful preview and the new attempt fails. The example stays unchanged.
 - **Use live** uses a saved real demonstration with the current measured arm pose and visible objects. It requires an idle, connected Real session and calibrated view. The result is temporary. All predictions stay on the digital twin. Opening a skill never starts a hardware connection, changes calibration or commands motors.
 
 Instant Policy uses each example as context at prediction time. Skills share the installed model in WSL. Each skill records the checkpoint SHA-256 and inference settings so the console can check compatibility. A model mismatch still allows playback.
+
+### Recover a pick after tracking loss
+
+For a physical demo with one clear pickup and release, PAUL selects ten observations by phase and distance traveled. Three show the closed gripper carrying the object between pickup and release. Long pauses no longer consume those slots. Other motion patterns, short phases and missing measurements at those slots use the original sampler.
+
+If you successfully placed the object but **Taught** shows a tracking error, open the original in **Saved skills** and choose **Recover pick**. Use this only for a stationary tray and a rigid object that stayed in the jaws. Recovery checks that the initial object fits the measured grasp, that the reported track disagrees, and that the measured lift and transfer end over the tray. It refuses to move a distant part into the grasp.
+
+The separate copy starts with open jaws. It preserves measured arm poses, jaw openings, relative timing and tray observations. Its estimated object path uses the first clear surface, follows the gripper rigidly from closure until release and approximates a vertical drop. The recovery details in `skill.json` include the original ID, trim, modeled sample count, original gap and waypoint indices. The original recording and its forecast are unchanged.
+
+Choose **Predict** on the recovered copy for up to three fresh Instant Policy attempts from the same starting scene. The console stops on a simulated pickup and release over the tray with no missed closes or unreachable poses. It shows the attempt count. If all fail, it shows the last result and preserves any successful preview on disk. **Use live** starts from fresh arm and camera measurements and never overwrites the saved forecast.
 
 To back up skills, copy the entire `recordings/skills/` folder. Each entry has a unique directory with `skill.json` for metadata and calibration, `demo.npz` for measured joint angles, gripper openings and states, relative times, estimated-frame flags and segmented 3D points, and `policy.json` when a prediction is available. To restore from your backup, put those directories back under `recordings/skills/` and reopen **Skills**. Keep a separate backup when moving or removing the repository.
 

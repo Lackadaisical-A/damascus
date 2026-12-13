@@ -4,14 +4,15 @@ import asyncio
 from concurrent.futures import CancelledError
 from threading import Event
 
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
+from .grasp_check import live_opening
+from .recovery import completed, forecast
 from .rollout import geometry, teaching
 from .session import IDLE
-from .grasp_check import live_opening
 
 library = APIRouter(prefix="/api/skills")
 PRIVATE = {"Cache-Control": "no-store"}
@@ -65,6 +66,24 @@ def timeline(request: Request, key: str, track: str):
     return JSONResponse(data, headers=PRIVATE)
 
 
+@library.post("/{key}/recover")
+async def recover(request: Request, key: str):
+    s = console(request)
+    if s.phase not in IDLE or s.voice_state or s.releasing or s.library_run is not None:
+        raise HTTPException(409, "Finish the current session first.")
+    try:
+        copy = await run_in_threadpool(s.skills.recover, key)
+        return JSONResponse(read(s.skills.describe, copy), headers=PRIVATE)
+    except FileNotFoundError:
+        raise HTTPException(404, "This recording is unavailable.") from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (OSError, KeyError, TypeError, AttributeError):
+        raise HTTPException(
+            409, "Could not recover this demo. The original is unchanged."
+        ) from None
+
+
 @library.post("/{key}/predict")
 async def predict(request: Request, key: str, live: bool = False):
     s = console(request)
@@ -96,16 +115,25 @@ async def predict(request: Request, key: str, live: bool = False):
             start = live_opening(samples, start)
         if cancel.is_set():
             raise CancelledError()
-        result = s.policy.infer(
-            samples,
-            start,
-            simulated=simulated,
-            floor=floor if live else meta["floor"],
-            cancel=cancel,
-        )
+        height = floor if live else meta["floor"]
+        if meta.get("recovery"):
+            result = forecast(s.policy, samples, start, height, cancel)
+        else:
+            result = s.policy.infer(
+                samples, start, simulated=simulated, floor=height, cancel=cancel
+            )
         result.update(geometry(start.cloud, simulated))
         if not cancel.is_set() and not live:
-            s.skills.save_policy(key, result)
+            if (
+                meta.get("recovery")
+                and meta["hasPolicy"]
+                and not completed(result)
+                and completed(s.skills.prediction(key))
+            ):
+                # Show this run honestly, but keep the verified preview on disk.
+                result["retained"] = True
+            else:
+                s.skills.save_policy(key, result)
         return JSONResponse(result, headers=PRIVATE)
 
     try:

@@ -126,6 +126,43 @@
 .skillInfo {
   margin: 2px 0 14px;
 }
+.recoveryInfo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  border: 1px solid #453753;
+  border-radius: 10px;
+  background: #241e2e;
+  font-size: 12px;
+  color: #e8d8ff;
+}
+.recoveryInfo svg {
+  color: var(--plum);
+  flex: none;
+}
+.recoveryInfo span {
+  display: block;
+  color: #c5bbd1;
+  margin-top: 3px;
+}
+.recoveryInfo button,
+.recoveryLink {
+  color: var(--plum);
+  font: 600 12px var(--display);
+  white-space: nowrap;
+}
+.recoveryInfo button {
+  margin-left: auto;
+  padding: 7px 9px;
+  border: 1px solid #58466c;
+  border-radius: 8px;
+}
+.recoveryLink {
+  margin-bottom: 14px;
+  gap: 6px;
+}
 .savedTwin {
   overflow: hidden;
   background: radial-gradient(

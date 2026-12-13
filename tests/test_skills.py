@@ -1,6 +1,7 @@
+import json
 from dataclasses import asdict
 from unittest.mock import Mock
-import json
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -8,10 +9,12 @@ from fastapi.testclient import TestClient
 from damascus import server, voice
 from damascus.policy import batch
 from damascus.rollout import geometry
-from damascus.simulation import observe, layout
-from damascus.skills import Skills, MODEL
-from damascus.workspace import Workspace
 from damascus.session import Session
+from damascus.simulation import layout, observe
+from damascus.skills import MODEL, Skills
+from damascus.workspace import Workspace
+from tests.test_recovery import result as transfer
+from tests.test_recovery import save_lost
 
 HEIGHT = 184.15
 origin = "http://127.0.0.1"
@@ -232,3 +235,48 @@ def test_live_query_uses_only_current_readings_and_preserves_saved_prediction(fa
             rig.release_for_teaching.assert_not_called()
         finally:
             s.rig = None
+
+
+def test_recover_then_predict_again_keeps_source_and_successful_preview(fake):
+    app = server.app_for(simulate=True)
+    with TestClient(app, base_url=origin) as client:
+        store = app.state.session.skills
+        key = save_lost(store)
+        original = "/api/skills/" + key
+        store.save_policy(key, transfer("stalled"))
+        assert client.post(original + "/recover").status_code == 403
+        reply = client.post(original + "/recover", headers=headers)
+        assert reply.status_code == 200
+        meta = reply.json()
+        assert meta["recovery"]["sourceId"] == key
+        copy = "/api/skills/" + meta["id"]
+        assert client.post(copy + "/recover", headers=headers).status_code == 422
+        assert not meta["hasPolicy"] and len(store.catalog()["skills"]) == 2
+        assert not client.get(copy + "/taught").json()["check"]["problem"]
+        fake.infer.side_effect = [transfer("released"), transfer("over_tray")]
+        first = client.post(copy + "/predict", headers=headers).json()
+        assert first["reason"] == "over_tray" and first["attempts"] == [
+            "released",
+            "over_tray",
+        ]
+        fake.infer.side_effect = [transfer("missed") for _ in range(3)]
+        latest = client.post(copy + "/predict", headers=headers).json()
+        assert latest["reason"] == "missed" and latest["retained"]
+        assert client.get(copy + "/policy").json() == first
+        assert client.get(original + "/policy").json()["reason"] == "stalled"
+        fake.infer.side_effect = [transfer("over_tray")]
+        recovered = store.load(meta["id"])[1]
+        current = recovered[9]
+        rig = Mock(online=True)
+        rig.frame.stable = True
+        rig.observe.return_value = current
+        app.state.session.rig = rig
+        try:
+            resp = client.post(copy + "/predict?live=true", headers=headers)
+            assert resp.status_code == 200
+            assert fake.infer.call_args.args[1].cloud is current.cloud
+            assert client.get(copy + "/policy").json() == first
+            rig.connect.assert_not_called()
+            rig.release_for_teaching.assert_not_called()
+        finally:
+            app.state.session.rig = None

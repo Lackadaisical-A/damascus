@@ -126,9 +126,11 @@ export default function Scene(props: Props) {
       reviewing = !!props.reviewing
     function home() {
       controls.target.set(0.125, -0.018, (twin ? 0.139 : 0.092) + tableZ * 0.49)
+      // Include the near edge of the tray when the base sits above the table.
+      const drop = twin && reviewing ? Math.max(0, -tableZ) : 0
       if (twin && reviewing)
-        controls.target.set(0.16, -0.018, 0.103 + tableZ * 0.68)
-      const scale = 1 + Math.abs(tableZ) * 1.68
+        controls.target.set(0.16, -0.018, 0.103 + tableZ * 0.68 - drop * 0.12)
+      const scale = 1 + Math.abs(tableZ) * 1.68 + drop * 1.15
       camera.position
         .copy(controls.target)
         .add(

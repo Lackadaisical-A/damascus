@@ -10,6 +10,7 @@ import {
   Play,
   Radio,
   Box,
+  Waypoints,
   X,
 } from 'lucide-react'
 import { outcome, type Preview, type Snapshot, type Workspace } from './config'
@@ -31,6 +32,13 @@ type Skill = {
   compatible: boolean
   hasDemo: boolean
   hasPolicy: boolean
+  recovery?: {
+    sourceId: string
+    trimSeconds: number
+    modeledCount: number
+    originalGapMm: number
+    waypoints: number[]
+  }
 }
 type Catalog = { skills: Skill[]; skipped: number }
 const sources = { hand: 'By hand', paul: 'PAUL', simulation: 'Sim' }
@@ -165,6 +173,17 @@ export default function Skills({ station, reviewId, online, close }: Props) {
               update={update}
               station={station}
               online={online}
+              recovered={catalog.skills.find(
+                (x) => x.recovery?.sourceId === skill.id,
+              )}
+              original={catalog.skills.find(
+                (x) => x.id === skill.recovery?.sourceId,
+              )}
+              onRecover={(copy) => {
+                set((c) => c && { ...c, skills: [copy, ...c.skills] })
+                select(copy.id)
+              }}
+              onSelect={select}
             />
           </div>
         )}
@@ -186,15 +205,25 @@ function SkillView({
   station: s,
   online,
   update,
+  recovered,
+  original,
+  onRecover,
+  onSelect,
 }: {
   skill: Skill
   station?: Snapshot
   online: boolean
   update: (item: Skill) => void
+  recovered?: Skill
+  original?: Skill
+  onRecover: (item: Skill) => void
+  onSelect: (id: string) => void
 }) {
   const [title, edit] = useState<string | null>(null)
   const [tab, select] = useState<'taught' | 'policy'>(
-    skill.hasDemo && (s || !skill.hasPolicy) ? 'taught' : 'policy',
+    skill.hasDemo && (!skill.hasPolicy || (s && !skill.recovery))
+      ? 'taught'
+      : 'policy',
   )
   const [track, setTrack] = useState<Preview>()
   const [savedCheck, setSavedCheck] = useState<Preview['check']>()
@@ -292,6 +321,23 @@ function SkillView({
       run(false)
     }
   }
+  async function recover() {
+    const c = new AbortController()
+    job.current = c
+    setPending(true)
+    report('')
+    try {
+      const copy = await request<Skill>(base + 'recover', {
+        method: 'POST',
+        signal: c.signal,
+      })
+      if (!c.signal.aborted) onRecover(copy)
+    } catch (e) {
+      if (!c.signal.aborted) report((e as Error).message)
+    } finally {
+      setPending(false)
+    }
+  }
   return (
     <section className="skillView">
       {title === null ? (
@@ -362,6 +408,24 @@ function SkillView({
         · {skill.workspace.height} mm drop ·{' '}
         <span title={skill.model.sha256}>{skill.model.name}</span>
       </div>
+      {skill.recovery && (
+        <div className="recoveryInfo">
+          <Waypoints size={16} />
+          <div>
+            <strong>
+              {skill.recovery.waypoints.length} waypoints · Measured arm motion
+            </strong>
+            <span>
+              Object path estimated from the first view and gripper motion.
+            </span>
+          </div>
+          {original && (
+            <button onClick={() => onSelect(original.id)} disabled={running}>
+              Original
+            </button>
+          )}
+        </div>
+      )}
       <div className="savedTwin">
         <div className="savedScene">
           {track && scene ? (
@@ -441,14 +505,56 @@ function SkillView({
               : tab === 'policy' && track
                 ? (live ? 'Live start · ' : 'Simulated · ') + outcome(track)
                 : s
-                  ? 'Predict runs this example on the digital twin. The real arm stays untouched.'
-                  : 'Recorded joint angles and segmented surfaces · View only')}
+                  ? skill.recovery
+                    ? 'Select Predict to test the recovered pick on the digital twin.'
+                    : 'Predict runs this example on the digital twin. The real arm stays untouched.'
+                  : 'Teaching example · View only')}
+        {!error && tab === 'policy' && track?.attempts && (
+          <>
+            {' '}
+            · {track.attempts.length}{' '}
+            {track.attempts.length === 1 ? 'attempt' : 'attempts'}
+            {track.retained && ' · Previous successful preview kept on disk'}
+          </>
+        )}
       </p>
       {track && check?.problem && (
         <p className="graspIssue" role="status">
           <strong>Pickup check · </strong>
           {check.problem}
         </p>
+      )}
+      {!skill.recovery && recovered ? (
+        <button
+          className="recoveryLink"
+          disabled={running}
+          onClick={() => onSelect(recovered.id)}
+        >
+          <Waypoints size={15} /> Open recovered skill
+        </button>
+      ) : (
+        s &&
+        !skill.recovery &&
+        skill.hasDemo &&
+        skill.source !== 'simulation' &&
+        check?.problem && (
+          <div className="recoveryInfo">
+            <div>
+              <strong>
+                Did you place the object despite a tracking error?
+              </strong>
+              <span>
+                Estimate its path in a separate copy. The original stays intact.
+              </span>
+            </div>
+            <button
+              disabled={!enabled || pending}
+              onClick={() => void recover()}
+            >
+              {pending ? 'Checking…' : 'Recover pick'}
+            </button>
+          </div>
+        )
       )}
       {tab === 'policy' && track?.frames.some((f) => f.missMm != null) && (
         <div className="jawTimes">

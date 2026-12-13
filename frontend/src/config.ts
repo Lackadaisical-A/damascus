@@ -148,6 +148,9 @@ export type Preview = Geometry & {
   reason?: string
   queries?: number
   picked?: boolean
+  attempts?: string[]
+  retained?: boolean
+  waypoints?: number[]
 }
 type TipComparison = {
   projected?: number[]

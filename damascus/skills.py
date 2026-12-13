@@ -61,7 +61,15 @@ class Skills:
         return path
 
     def save(
-        self, samples, *, source, workspace, floor, duration, title="Block to tray"
+        self,
+        samples,
+        *,
+        source,
+        workspace,
+        floor,
+        duration,
+        title="Block to tray",
+        recovery=None,
     ):
         validate_samples(samples)
         if source not in ("simulation", "hand", "paul"):
@@ -80,6 +88,8 @@ class Skills:
             floor=floor,
             model=MODEL,
         )
+        if recovery:
+            meta["recovery"] = recovery
         self.root.mkdir(parents=True, exist_ok=True)
         # The directory becomes visible only after both files are durable.
         with TemporaryDirectory(dir=self.root, prefix=".writing-") as temp:
@@ -101,6 +111,28 @@ class Skills:
             path.rename(self.folder(key))
         return key
 
+    def recover(self, key, title=None):
+        """Create an independent copy, including enough data to run after a restart."""
+        from .recovery import reconstruct
+
+        meta, samples = self.load(key)
+        if (
+            meta["source"] == "simulation"
+            or meta.get("recovery")
+            or not meta["compatible"]
+        ):
+            raise ValueError("Select an original physical demo made with this policy.")
+        demo, details = reconstruct(samples, meta["floor"])
+        return self.save(
+            demo,
+            title=title or ("Recovered · " + meta["title"])[:64],
+            source=meta["source"],
+            workspace=Workspace(**meta["workspace"]),
+            floor=meta["floor"],
+            duration=demo[-1].stamp - demo[0].stamp,
+            recovery={"sourceId": key, **details},
+        )
+
     def _metadata(self, key):
         path = self.folder(key)
         meta = json.loads((path / "skill.json").read_text(encoding="utf-8"))
@@ -117,6 +149,24 @@ class Skills:
             or not isinstance(meta["model"]["sha256"], str)
         ):
             raise ValueError("Invalid skill metadata.")
+        if "recovery" in meta:
+            r = meta["recovery"]
+            if (
+                not isinstance(r, dict)
+                or r["version"] != 1
+                or meta["source"] == "simulation"
+                or not re.fullmatch("[0-9a-f]{32}", r["sourceId"])
+                or r["sourceId"] == key
+                or r["modeledCount"] != meta["count"] - 1
+                or not isinstance(r["waypoints"], list)
+                or len(r["waypoints"]) != WAYPOINTS
+                or any(
+                    type(i) is not int or not 0 <= i < meta["count"]
+                    for i in r["waypoints"]
+                )
+                or sorted(set(r["waypoints"])) != r["waypoints"]
+            ):
+                raise ValueError("Invalid recovery details.")
         datetime.fromisoformat(meta["created"])
         clean_title(meta["title"])
         Workspace(**meta["workspace"])
