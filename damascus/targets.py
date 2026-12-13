@@ -10,7 +10,7 @@ from .bottle_track import BottleTrack, Cap
 from .can_track import CanTrack
 from .occlusion import TRAY_TOLERANCE, BlockMemory, measured, minimum_pixels
 from .rim_track import RimTrack
-from .stack_vision import RingDisplay, measure_stack
+from .stack_vision import RingDisplay, measure_stack, project
 from .tracking import Appearance, SurfaceTrack
 
 NAMES = ("Block", "Tray")
@@ -363,6 +363,8 @@ class Targets:
         gripper=None,
         *,
         raw_depth=None,
+        stack_carry=None,
+        bottle_carry=None,
     ):
         hsv = gray = valid = None
         overlay = cv2.convertScaleAbs(image, alpha=0.30)
@@ -382,8 +384,9 @@ class Targets:
             self.stack = measure_stack(
                 image, depth, k, transform, surface, self.picks[0].stack_mm / 1000, overlay,
                 prior_peg=(self.stack or {}).get("peg"),
+                carry=stack_carry, tcp=gripper[0] if gripper is not None else None,
             )
-            if transform is None:
+            if transform is None or stack_carry is not None:
                 self.ring_display = RingDisplay()
             else:
                 self.ring_display.update(self.stack, monotonic())
@@ -395,7 +398,7 @@ class Targets:
             # fabricated geometry into a recording or a policy query.
             return overlay, None, labels
         rim = isinstance(self.bottle, RimTrack)
-        prediction = self.memory.inspect(
+        prediction = None if bottle_carry is not None else self.memory.inspect(
             image,
             depth,
             k,
@@ -414,6 +417,18 @@ class Targets:
         part_label = cylinder.name.capitalize() if cylinder else "Block"
         # Establish tray support first. Policy input order stays block, tray.
         for i in (1, 0):
+            if i == 0 and bottle_carry is not None:
+                # Continue measuring the tray. The held-object overlay is
+                # descriptive only and must never become a measured cloud.
+                self.tracking = "carrying"
+                if transform is not None and gripper is not None:
+                    base = gripper[0] @ bottle_carry.relative
+                    point = base[:3, 3] + base[:3, 2] * (bottle_carry.height / 2)
+                    u, v = np.rint(project(point, k, transform)).astype(int)
+                    cv2.drawMarker(overlay, (u, v), COLORS[0], cv2.MARKER_CROSS, 16, 2)
+                    cv2.putText(overlay, "Grip estimate", (u + 12, v - 4),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLORS[0], 2, cv2.LINE_AA)
+                continue
             name = NAMES[i]
             pick = self.picks[i]
             tracked = i == 0 and self.track is not None and transform is not None

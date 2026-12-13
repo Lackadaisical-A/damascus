@@ -319,7 +319,19 @@ def find_pair(image, depth, k, transform, floor, rise):
     return [], stand
 
 
-def outlines(image, gray, depth, k, transform, floor, rise, threshold, window=None):
+def outlines(
+    image,
+    gray,
+    depth,
+    k,
+    transform,
+    floor,
+    rise,
+    threshold,
+    window=None,
+    *,
+    peg_only=False,
+):
     candidates = [[], []]
     x0, y0, x1, y1 = window or (0, 0, gray.shape[1], gray.shape[0])
     if x1 <= x0 or y1 <= y0:
@@ -351,6 +363,8 @@ def outlines(image, gray, depth, k, transform, floor, rise, threshold, window=No
         for kind, (radius, base, mid) in enumerate(
             ((RING_RADIUS, floor + rise, 0.009), (BASE_RADIUS, floor, 0.003))
         ):
+            if peg_only and kind == 0:
+                continue
             if kind == 1 and threshold != 112:
                 break
             try:
@@ -543,17 +557,51 @@ def guide(overlay, k, transform, xyz, radius, label, color):
     )
 
 
-def measure_stack(image, depth, k, transform, floor, rise, overlay, prior_peg=None):
+def measure_stack(
+    image,
+    depth,
+    k,
+    transform,
+    floor,
+    rise,
+    overlay,
+    prior_peg=None,
+    *,
+    carry=None,
+    tcp=None,
+):
     report = {"riseMm": round(rise * 1000, 1), "issues": []}
     if transform is None:
         report["issues"].append("Show the paper marker to register the table.")
         return report
-    ring, peg = find_pair(image, depth, k, transform, floor, rise)
+    if carry is not None:
+        # Keep the stand search (including competing stands), but stop
+        # searching the table and air for the ring after a verified lift.
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        ring, peg = outlines(
+            image, gray, depth, k, transform, floor, rise, 112, peg_only=True
+        )
+        prior_peg = carry.peg
+        report["carryMode"] = True
+        if tcp is not None:
+            center = carry.held_center(tcp)
+            report["carriedRing"] = center.tolist()
+            guide(
+                overlay,
+                k,
+                transform,
+                center + [0, 0, RING_HEIGHT / 2],
+                RING_RADIUS,
+                "Grip estimate",
+                LIFT_COLOR,
+            )
+    else:
+        ring, peg = find_pair(image, depth, k, transform, floor, rise)
     # A moving ring can still look like a small, flat target with table
     # visible around it. Only a grounded detection may enter the planner.
     if len(ring) == 1 and above_support(image, depth, k, transform, ring[0][0]):
         ring = []
-    if not ring:
+    if not ring and carry is None:
         airborne = lifted_ring(image, depth, k, transform, floor + rise)
         if airborne is not None:
             center, outline = airborne
@@ -579,7 +627,7 @@ def measure_stack(image, depth, k, transform, floor, rise, overlay, prior_peg=No
             peg = [(axis, len(pixels) / len(UNIT), evidence, pixels)]
     for name, found, color in (("ring", ring, GOLD), ("peg", peg, MINT)):
         if len(found) != 1:
-            if name == "ring" and "liftedRing" in report:
+            if name == "ring" and (carry is not None or "liftedRing" in report):
                 continue
             if len(found) > 1:
                 report["ambiguous" + name.title()] = True
@@ -622,7 +670,7 @@ def measure_stack(image, depth, k, transform, floor, rise, overlay, prior_peg=No
             )
     if 0 < rise < 0.020:
         report["issues"].append("Use the bare table or a 20–40 mm support.")
-    if report["issues"]:
+    if report["issues"] and carry is None:
         guide(
             overlay,
             k,

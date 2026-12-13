@@ -3,17 +3,33 @@
 import asyncio
 import time
 from threading import Event
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 
-from damascus.stack_plan import StackLayout, aligned
-from damascus.stack_run import StackTransfer, wait_for_layout
+from damascus.policy import tool
+from damascus.stack_plan import (
+    StackLayout,
+    aligned,
+    center_of_grip,
+    moves,
+    plan_stack,
+    recenter_stack,
+)
+from damascus.stack_run import (
+    CARRY,
+    StackTransfer,
+    clear_through_grip,
+    on_stand,
+    verify_waypoint,
+    wait_for_layout,
+)
 from damascus.stack_vision import RingDisplay, measure_stack, project, shape
 from robot_control.joints import JOINTS
 from robot_control.transfer import Route
-from tests.test_stack import K, T, picture
+from tests.test_stack import PROJECTION, K, T, picture
 from tests.test_transfer import station
 
 
@@ -35,7 +51,7 @@ def checked(monkeypatch, tmp_path):
 
         def fresh():
             stamp = rig.frame.stamp = time.perf_counter()
-            rig.history = [(stamp - i / 50, q, True) for i in range(10)]
+            rig.history = [(stamp - i / 50, rig.pose, True) for i in range(10)]
 
         fresh()
         transfer = s.transfer = StackTransfer(s)
@@ -55,6 +71,7 @@ def checked(monkeypatch, tmp_path):
         yield s, transfer, owner, held, fresh
     finally:
         s.close()
+        s.pool.shutdown(wait=True)
 
 
 def confirm(s, t, owner):
@@ -176,6 +193,9 @@ def test_carry_recovers_from_occlusion_only_on_new_jaw_evidence(checked, monkeyp
     confirm(s, t, owner)
     held(2.0)
     rig = s.rig
+    # Enter just after the Grip checkpoint, with the measured jaw opening.
+    rig.pose = [*rig.pose[:5], t.layout.pinch]
+    t.grasp_opening = t.layout.pinch
     rig.state.update(
         enable_request={"id": t.ticket, "ok": True}, scan_index=0, scan_settled=True
     )
@@ -193,6 +213,9 @@ def test_carry_recovers_from_occlusion_only_on_new_jaw_evidence(checked, monkeyp
     assert t.lift is None and t.index == 0
     held(3.21)
     assert t.lift == "lifted" and t.index == 1
+    assert rig.camera.stack_carry is t.layout
+    s.command("transfer_end", owner=owner, token=t.ticket)
+    assert rig.camera.stack_carry is None
 
 
 def test_continuous_loss_cannot_extend_the_waypoint_indefinitely(checked):
@@ -209,6 +232,165 @@ def test_continuous_loss_cannot_extend_the_waypoint_indefinitely(checked):
     with pytest.raises(ValueError, match="ring opening"):
         held(5.2)
     assert not t.readings and t.index == 0
+
+
+def test_closed_loop_pickup_rechecks_a_new_sweep_and_observes_again(checked):
+    s, t, owner, held, fresh = checked
+    rig = s.rig
+    old, _ = plan_stack(t.layout, rig.pose, t.encoder, t.grip_bounds)
+    t.route = old
+    fresh()
+    confirm(s, t, owner)
+    held(2)
+    rig.state.update(enable_request={"id": t.ticket, "ok": True}, scan_settled=True)
+    for idx in [0, 1]:
+        rig.state["scan_index"] = idx
+        rig.pose = t.decode(old.goals[idx][1])
+        if idx == 1:
+            rig.frame.stack["ring"] = tuple(np.add(t.layout.ring, [0.002, -0.001, 0]))
+        for i in range(4):
+            held(2.1 + idx + i / 10)
+    assert t.index == 1 and t.job is not None and t.route is old
+    t.job.result(timeout=8)
+    held(4)
+    assert not t.readings
+    held(4.1)
+    held(4.2)
+    held(4.25, new=False)
+    assert t.index == 1 and t.route is old
+    held(4.3)
+    assert t.index == 2 and t.layout.ring == rig.frame.stack["ring"]
+    assert t.route.goals[:2] == old.goals[:2]
+    assert t.route.goals[2][0] == "Recenter"
+    assert t.route.guard is old.guard and t.route.origin == old.origin
+    assert t.route.goals[5][1] != old.goals[4][1]
+    assert t.route.goals[9:] == old.goals[8:]
+    rig.robot.refresh_scan.assert_called_with(t.ticket, 2, continuation=t.route)
+    rig.pose = t.decode(t.route.goals[2][1])
+    rig.state["scan_index"] = 2
+    for i in range(4):
+        held(4.4 + i / 10)
+    assert t.index == 3 and t.route.goals[3][0] == "Lower"
+    with pytest.raises(ValueError, match="outside"):
+        recenter_stack(t.route, t.layout, t.layout.ring)
+    for shift in ([0.0031, 0, 0], [0, 0, 0.0001], [0, np.nan, 0]):
+        with pytest.raises(ValueError, match="outside"):
+            recenter_stack(old, t.reviewed, np.add(t.reviewed.ring, shift))
+
+
+def test_noisy_centers_do_not_replan_or_advance(checked):
+    s, t, owner, held, _ = checked
+    confirm(s, t, owner)
+    held(2)
+    s.rig.state.update(
+        enable_request={"id": t.ticket, "ok": True}, scan_index=0, scan_settled=True
+    )
+    for i, shift in enumerate((0, -0.002, 0.002, 0.001)):
+        s.rig.frame.stack["ring"] = np.add(t.layout.ring, [shift, 0, 0])
+        held(2.1 + i / 10)
+    assert t.index == 0 and t.job is None and not t.readings
+    assert "disagree" in t.reason
+
+
+def test_carry_skips_ring_search_and_keeps_real_peg_tracking(monkeypatch):
+    layout = StackLayout.example(-0.181)
+    rgb, d = picture(layout)
+
+    def forbidden(*args, **kw):
+        pytest.fail("An occluded carry must not search for the ring")
+
+    for fn in ("find_pair", "lifted_ring", "shadow_rings"):
+        monkeypatch.setattr("damascus.stack_vision." + fn, forbidden)
+    monkeypatch.setattr("damascus.stack_run.carried", forbidden)
+    poses = dict(moves(layout, [0] * 6))
+    for label in CARRY:
+        pose = poses[label]
+        view = measure_stack(
+            rgb, d, K, T, layout.floor, 0, rgb.copy(), carry=layout, tcp=tool(pose)
+        )
+        assert view["carryMode"] and "ring" not in view and not view["issues"]
+        np.testing.assert_allclose(view["carriedRing"], center_of_grip(pose, layout))
+        frame = SimpleNamespace(stack=view, lock_data=None)
+        with pytest.raises(ValueError, match="never verified"):
+            verify_waypoint(label, frame, pose, layout)
+        verify_waypoint(label, frame, pose, layout, lifted=True)
+        view["peg"] = np.add(layout.peg, [0.006, 0, 0])
+        with pytest.raises(ValueError, match="Peg moved"):
+            verify_waypoint(label, frame, pose, layout, lifted=True)
+    absent = measure_stack(rgb, d * 0, K, T, layout.floor, 0, rgb.copy(), carry=layout)
+    assert "peg" not in absent and "carriedRing" not in absent
+
+
+@pytest.mark.parametrize("fault", ["empty", "slip", "occluded"])
+def test_carry_watches_the_grip_and_distinguishes_unknown_depth(checked, fault):
+    s, t, owner, held, _ = checked
+    rig = s.rig
+    pose = dict(moves(t.layout, [0] * 6))["Clear post"]
+    raw = t.encoder.raw_pose(pose, t.grip_bounds)
+    grip = (*t.route.origin[:5], raw[5])
+    t.route = Route(
+        t.route.origin,
+        (("Grip", grip), ("Clear post", raw), ("Over peg", raw)),
+        t.route.limits,
+    )
+    confirm(s, t, owner)
+    held(2)
+    t.index = 1
+    t.lift = "lifted"
+    t.grasp_opening = pose[5]
+    rig.pose = pose
+    rig.state.update(
+        enable_request={"id": t.ticket, "ok": True},
+        scan_index=t.index,
+        scan_settled=True,
+    )
+    f = rig.frame
+    f.projection = t.projection = PROJECTION
+    f.stack = {"peg": t.layout.peg, "carryMode": True}
+    f.color, depth = picture(t.layout)
+    f.color[:] = 230
+    f.images = SimpleNamespace(depth=depth)
+    held(2.1)
+    if fault == "slip":
+        rig.pose = [*pose[:5], pose[5] + 1.5]
+        with pytest.raises(ValueError, match="slip"):
+            held(2.2)
+    elif fault == "empty":
+        held(2.2)
+        held(2.23, new=False)
+        with pytest.raises(ValueError, match="dropped"):
+            held(2.3)
+    else:
+        for i, z in enumerate((0.0, 0.22, 0.0)):
+            depth.fill(z)
+            assert not clear_through_grip(f, pose, t.layout)
+            held(2.2 + i / 10)
+        assert t.index == 2
+
+
+def test_placement_needs_new_depth_around_post():
+    layout = StackLayout.example(-0.181)
+    pose = dict(moves(layout, [0] * 6))["Withdraw"]
+    rgb, d = picture(layout)
+    frame = SimpleNamespace(
+        stack={"peg": layout.peg},
+        lock_data=(T, d, K, layout.floor),
+        projection=PROJECTION,
+        color=rgb,
+        images=SimpleNamespace(depth=d),
+    )
+    assert not on_stand(frame, pose, layout)
+    for z in np.linspace(0.015, 0.024, 22):
+        angle = np.linspace(0, np.pi * 2, 320)
+        pts = np.array(layout.peg) + np.column_stack(
+            (0.018 * np.sin(angle), 0.018 * np.cos(angle), np.full(len(angle), z))
+        )
+        x, y = np.rint(project(pts, K, T)).astype(int).T
+        d[y, x] = ((pts - T[:3, 3]) @ T[:3, :3])[:, 2]
+        rgb[y, x] = 25
+    assert on_stand(frame, pose, layout)
+    frame.stack["carryMode"] = True
+    assert not on_stand(frame, pose, layout)
 
 
 def test_lifted_ring_has_height_without_a_fake_table_pickup():

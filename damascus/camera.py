@@ -284,6 +284,8 @@ class Camera:
         self.updates = FrameSignal()
         self.picks = (None, None)
         self.gripper = None
+        self.stack_carry = None
+        self.bottle_carry = None
         self.fixed = None
         self.thread = threading.Thread(target=self.run, name="Orbbec", daemon=True)
 
@@ -475,20 +477,21 @@ class Camera:
                     object_depth = without_jaws(
                         depth, base_projection(transform,k,bgr.shape[1],bgr.shape[0]),
                         grip[0], sample[3])
+                bottle_carry = self.bottle_carry
                 mask, cloud, labels = targets.segment(
                     bgr, object_depth, k, transform, workspace.z, gripper=grip,
-                    raw_depth=depth,
+                    raw_depth=depth, stack_carry=self.stack_carry, bottle_carry=bottle_carry,
                 )
                 contact = (
                     getattr(targets.bottle, "contact", None)
-                    if transform is not None
+                    if transform is not None and bottle_carry is None
                     else None
                 )
                 if contact is not None and grip and len(sample) == 4 and workspace.model_offsets:
                     targets.bottle.check_pads(grip[0], sample[3])
                 if targets.stack is not None:
                     reach = None
-                    if targets.stack["issues"]:
+                    if targets.stack["issues"] or targets.stack.get("carryMode"):
                         visible_since = None
                     elif visible_since is None:
                         visible_since = last
@@ -546,7 +549,7 @@ class Camera:
                     and last - tracker.seen < 0.32
                     else None,
                     fixed,
-                    targets.bottle.report() if targets.bottle and transform is not None else None,
+                    targets.bottle.report() if targets.bottle and transform is not None and bottle_carry is None else None,
                     targets.can.report() if targets.can else None,
                     {
                         **targets.quality,

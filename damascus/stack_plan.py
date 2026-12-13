@@ -6,7 +6,7 @@ as TransferDrive, including the fitted shoulder correction.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -37,6 +37,8 @@ CLOSED = 1.65  # approximately 5 mm at the tapered pad tips
 CRUISE = 0.128
 THREAD = 0.074  # Only the rounded 2 mm of the taper enters before release.
 SETTLED = BASE_HEIGHT
+PICKUP_LIMIT = 0.003
+HOVER = ("Approach", "Set opening", "Recenter")
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,10 @@ class StackLayout:
     def pinch(self):
         return CLOSED if self.raised else 1.4
 
+    def held_center(self, tcp):
+        """Estimated bottom of the ring from the measured fixed finger."""
+        return tcp[:3, 3] + tcp[:3, 0] * self.inside + tcp[:3, 2] * self.grip_z
+
     @property
     def grasped(self):
         radial = np.subtract(self.ring[:2], [PIVOT_X, 0])
@@ -98,8 +104,7 @@ class StackLayout:
 
 def center_of_grip(pose, layout):
     """Bottom center of the bore relative to the fixed pad inside it."""
-    t = tool(pose)
-    return t[:3, 3] + t[:3, 0] * layout.inside + t[:3, 2] * layout.grip_z
+    return layout.held_center(tool(pose))
 
 
 def rim_distances(pose, center):
@@ -228,7 +233,7 @@ class StackGuard:
 
     def within_goal(self, label, measured, goal):
         """Stop trimming an already usable pose. Never certify a waypoint here."""
-        fine = label in ("Center", "Straddle", "Above tip", "Thread")
+        fine = label in ("Recenter", "Center", "Straddle", "Above tip", "Thread")
         limit = 0.00125 if fine else 0.004
         actual = decode(measured, self.encoder, self.bounds)
         target = decode(goal, self.encoder, self.bounds)
@@ -252,7 +257,42 @@ class StackGuard:
         q = np.deg2rad(pose[:5])
         if np.any(q < BOUNDS[0]) or np.any(q > BOUNDS[1]):
             raise ValueError(f"{label} adjustment would exceed the joint range.")
-        check_obstacles(pose, self.layout, low=label not in ("Approach", "Set opening"))
+        check_obstacles(pose, self.layout, low=label not in HOVER)
+
+
+def recenter_stack(route, layout, ring):
+    """Recheck the remaining sweep from the quantized, open hover.
+
+    The original guard stays on the serial worker. Its table/peg limits
+    and low-entry zone still apply, in addition to the new scene checks.
+    Neither the camera nor the browser can supply joint goals.
+    """
+    guard = route.guard
+    if (
+        not isinstance(guard, StackGuard)
+        or guard.layout != layout
+        or tuple(label for label, _ in route.goals[:2]) != HOVER[:2]
+        or any(label == "Recenter" for label, _ in route.goals)
+        or not np.isfinite(ring).all()
+        or ring[2] != layout.ring[2]
+        or np.linalg.norm(np.subtract(ring, layout.ring)) > PICKUP_LIMIT
+    ):
+        raise ValueError("Pickup outside the checked adjustment. Check the path again.")
+    scene = replace(layout, ring=tuple(ring))
+    hover = route.goals[1][1]
+    start = decode(hover, guard.encoder, guard.bounds)
+    plan, _ = plan_stack(scene, start, guard.encoder, guard.bounds)
+    if (
+        plan.origin != hover
+        or plan.limits != route.limits
+        or plan.goals[0][1] != plan.goals[1][1]
+        or plan.goals[8:] != route.goals[8:]  # Over peg through Withdraw
+    ):
+        raise ValueError("Pickup correction changed the approved placement.")
+    goals = route.goals[:2] + (("Recenter", plan.goals[0][1]),) + plan.goals[2:]
+    revised = replace(route, goals=goals)
+    revised.validate(route.origin, route.limits, continuation=True)
+    return scene, revised
 
 
 def plan_stack(layout, start, encoder, bounds):
@@ -279,9 +319,7 @@ def plan_stack(layout, start, encoder, bounds):
                 (np.deg2rad(pose[:5]) < BOUNDS[0]) | (np.deg2rad(pose[:5]) > BOUNDS[1])
             ):
                 raise ValueError("Pose outside the SO-101 joint range.")
-            gap = check_obstacles(
-                pose, layout, low=label not in ("Approach", "Set opening")
-            )
+            gap = check_obstacles(pose, layout, low=label not in HOVER)
             minimum = min(minimum, gap)
             final = i == len(segment) - 1
             if (

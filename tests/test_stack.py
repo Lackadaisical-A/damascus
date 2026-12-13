@@ -17,6 +17,7 @@ from damascus.stack_plan import (
     center_of_grip,
     moves,
     plan_stack,
+    recenter_stack,
     rim_distances,
 )
 from damascus.stack_run import (
@@ -505,7 +506,8 @@ def test_approach_waits_for_lag_and_does_not_chase_a_small_residual():
             assert len(frozen) >= 20 and len(set(frozen)) == 1
 
 
-def test_vertical_stack_worker_completes_all_stops_on_fake_encoders():
+@pytest.mark.parametrize("adjust", [False, True])
+def test_vertical_stack_worker_completes_all_stops_on_fake_encoders(adjust):
     from tests.test_pad_scan import fake_bus
 
     s, _ = station()
@@ -524,12 +526,18 @@ def test_vertical_stack_worker_completes_all_stops_on_fake_encoders():
             robot.cycle(arm, 0.01)
             state = robot.snapshot()
             assert state["scan_index"] == index, state["message"]
+            continuation = None
             if state["scan_settled"]:
                 assert tuple(bus.position[n] for n in JOINTS) == route.goals[index][1]
+                if adjust and index == 1:
+                    _, continuation = recenter_stack(
+                        route, layout, tuple(np.add(layout.ring, [0.002, 0, 0]))
+                    )
+                    route = continuation
                 index += 1
                 if index == len(route.goals):
                     break
-            robot.refresh_scan("stack", index)
-        assert index == 13
+            robot.refresh_scan("stack", index, continuation=continuation)
+        assert index == 13 + int(adjust)
     finally:
         s.close()

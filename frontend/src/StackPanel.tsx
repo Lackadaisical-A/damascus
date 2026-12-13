@@ -41,12 +41,18 @@ export default function StackPanel({ s, online, send }: Props) {
     running,
   )
   const showPath = preview && !running && !live
-  const liveRing = view.ring ?? view.liftedRing ?? view.lastRing
-  const ringStatus = view.liftedRing
-    ? 'Lifted · ~' + Math.round((view.liftedRing[2] - s.floor) * 1000) + ' mm above table'
-    : view.lastRing
-      ? 'Last seen · ' + (view.ringAgeMs ?? 0) + ' ms ago'
-      : undefined
+  const carrying = running && view.carryMode
+  const liveRing = carrying ? view.carriedRing : view.ring ?? view.liftedRing ?? view.lastRing
+  const heightMm = (point: number[]) => Math.round((point[2] - s.floor) * 1000)
+  const ringStatus = carrying
+    ? view.carriedRing
+      ? 'Gripper estimate · ~' + heightMm(view.carriedRing) + ' mm above table'
+      : 'Waiting for joint readings'
+    : view.liftedRing
+      ? 'Lifted · ~' + heightMm(view.liftedRing) + ' mm above table'
+      : view.lastRing
+        ? 'Last seen · ' + (view.ringAgeMs ?? 0) + ' ms ago'
+        : undefined
   const locked = !online || !s.changeable || busy || running
   const stale = preview && !running && preview.revision !== s.revision
   const changeHeight = Number(height) !== view.riseMm
@@ -219,8 +225,9 @@ export default function StackPanel({ s, online, send }: Props) {
             {preview
               ? ` Leave ${preview.slideMm} mm for the ring to slide toward the arm.`
               : ' Leave room for the ring to slide toward the arm.'}
-            {' '}During brief occlusions, keep holding to let Studio recheck
-            the view at the waypoint. Release to stop.
+            {' '}Studio rechecks the center before descent. Once depth confirms
+            lift, the twin follows the gripper while the camera tracks the peg.
+            Release the button to hold.
           </p>
           <div className="stackHeight">
             <label>

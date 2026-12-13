@@ -139,6 +139,77 @@ class Reading:
     reach_bias: np.ndarray | None = None
 
 
+@dataclass(frozen=True)
+class BottleCarry:
+    """Attach a verified cylinder to the measured wrist for this grip only."""
+
+    relative: np.ndarray
+    radius: float
+    height: float
+    opening: float
+
+    @classmethod
+    def attach(cls, reading, bottle, floor, grip_origin):
+        if reading.kind != "lifted" or reading.observation.estimated:
+            raise ValueError("Need a measured bottle lift before carrying.")
+        pose = reading.observation.pose
+        rise = pads(pose).mean(0)[2] - grip_origin[2]
+        if rise < 0.030 or reading.observation.opened:
+            raise ValueError("Insufficient verified bottle lift.")
+        base = np.eye(4)
+        base[:3, 3] = [*reading.center, floor + rise]
+        return cls(
+            np.linalg.inv(tool(pose)) @ base, bottle.radius, bottle.height, pose[5]
+        )
+
+    def inspect(self, frame, pose, tray):
+        """Local depth at policy checkpoints. Never pass predicted points to IP."""
+        tcp = tool(pose)
+        base = tcp @ self.relative
+        axis = base[:3, :3]
+        origin = base[:3, 3]
+        depth = without_jaws(frame.images.depth, frame.projection, tcp, pose[5])
+        support = tray_surface(frame, depth, tray)
+        r = self.radius + 0.008
+        corners = np.array(list(product((-r, r), (-r, r), (0, self.height + 0.008))))
+        uv, _ = project(frame.projection, corners @ axis.T + origin)
+        left, top = np.maximum(0, np.floor(uv.min(0)).astype(int))
+        right, bottom = np.minimum([1280, 720], np.ceil(uv.max(0)).astype(int))
+        if left >= right or top >= bottom:
+            raise ValueError("Carried bottle left the camera view.")
+        y, x = np.nonzero(depth[top:bottom, left:right] > 0.09)
+        x += left
+        y += top
+        world = unproject(frame.projection, x, y, depth[y, x])
+        local = (world - origin) @ axis
+        radial = np.linalg.norm(local[:, :2], axis=1)
+        keep = (
+            (radial < self.radius + 0.006)
+            & (local[:, 2] > 0.005)
+            & (local[:, 2] < self.height + 0.008)
+        )
+        wall = (
+            keep
+            & (abs(radial - self.radius) < 0.005)
+            & (local[:, 2] < self.height - 0.004)
+        )
+        if wall.sum() < 32 or np.ptp(local[wall, 2]) < 0.012:
+            raise ValueError(
+                "Need depth on the held bottle for the next live policy check."
+            )
+        observed = Bottle.fit(local[keep], 0, self.radius, expected_height=self.height)
+        if np.linalg.norm(observed.center) > 0.005:
+            raise ValueError("Bottle shifted relative to the jaws.")
+        center = origin + axis[:, :2] @ observed.center
+        return Reading(
+            "lifted",
+            center[:2],
+            Observation(
+                list(pose), paired_cloud([world[keep], support]), False, frame.stamp
+            ),
+        )
+
+
 MAX_PAD_ERROR = 0.012
 PICKUP_ERROR = 0.005
 

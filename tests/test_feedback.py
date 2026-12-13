@@ -11,7 +11,7 @@ import pytest
 
 from damascus.bottle import Bottle, centered_pick, check_contacts, pads
 from damascus.camera import base_projection
-from damascus.feedback import Reading, inspect, without_jaws
+from damascus.feedback import BottleCarry, Reading, inspect, without_jaws
 from damascus.library_api import settle_bottle
 from damascus.pad_detector import project
 from damascus.policy import Observation, Policy, tool
@@ -177,6 +177,45 @@ def test_lift_needs_positive_measured_evidence(where):
         frame.images.depth.fill(0)
         with pytest.raises(ValueError, match="Tray"):
             inspect(*args)
+
+
+def test_bottle_follows_verified_grasp_without_any_more_color_masks():
+    grip = tool(POSE)
+    origin = pads(POSE).mean(0)
+    bottle = Bottle.fit(wall(), FLOOR)
+
+    def raised(height):
+        return [*solve(grip[:3, 3] + [0, 0, height], grip[:3, :3], POSE[:5]), POSE[5]]
+
+    pose = raised(0.085)
+    frame, tray = view(pose, "lifted")
+    reading = inspect(frame, pose, bottle, FLOOR, tray, origin)
+    for invalid in (
+        replace(reading, kind="miss"),
+        replace(reading, observation=replace(reading.observation, estimated=True)),
+    ):
+        with pytest.raises(ValueError, match="measured bottle"):
+            BottleCarry.attach(invalid, bottle, FLOOR, origin)
+    carry = BottleCarry.attach(reading, bottle, FLOOR, origin)
+    q = raised(0.10)
+    current, tray = view(q, "lifted")
+    current.picks = None
+    current.color.fill(0)
+    result = carry.inspect(current, q, tray)
+    assert result.kind == "lifted" and not result.observation.estimated
+    assert result.observation.stamp == current.stamp
+    np.testing.assert_allclose(result.center, pads(q).mean(0)[:2], atol=0.004)
+    # Only new depth points are valid policy evidence. Neither a position
+    # estimate nor even a perfectly rendered gripper may replace the part.
+    points = result.observation.cloud[:1024]
+    uv, z = project(current.projection, points)
+    x, y = np.rint(uv).astype(int).T
+    np.testing.assert_allclose(z, current.images.depth[y, x], atol=1e-6)
+    empty, tray = view(q, "empty")
+    with pytest.raises(ValueError):
+        carry.inspect(empty, q, tray)
+    with pytest.raises(ValueError, match="Tray"):
+        carry.inspect(current, q, tray + [0.12, 0, 0])
 
 
 def test_wall_and_pads_not_the_box():

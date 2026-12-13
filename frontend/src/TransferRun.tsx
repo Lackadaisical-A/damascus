@@ -89,7 +89,7 @@ export default function TransferRun({
           onChange={(e) => confirm(e.target.checked)}
         />
         Empty jaws, rail secured, everyone clear. I’m at the power switch.
-        {stack && ' Allow small position corrections from joint readings while held.'}
+        {stack && ' Allow joint corrections and one camera adjustment of up to 3 mm above the ring while held.'}
         {feedback && ' Allow live adjustments and one retry while held.'}
       </label>
       <button

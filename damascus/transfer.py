@@ -12,7 +12,7 @@ from robot_control.joints import JOINTS
 from robot_control.transfer import check_range
 
 from .bottle import Bottle, check_contacts, pads
-from .feedback import PICKUP_ERROR, consistent_error, inspect, pickup_error
+from .feedback import PICKUP_ERROR, BottleCarry, consistent_error, inspect, pickup_error
 from .open_jaws import measure_open
 from .pad_scan import same_view, sensor_check, stationary
 from .policy import BASE, tool
@@ -55,8 +55,7 @@ def measured_start(views):
     return replace(last, cloud=paired_cloud([wall, last.cloud[1024:]]))
 
 
-def save_report(events, reason):
-    path = BASE / ".runtime/last-transfer.local.json"
+def save_report(path, events, reason):
     path.parent.mkdir(exist_ok=True)
     path.write_text(
         json.dumps({"events": events, "outcome": reason}, allow_nan=False),
@@ -94,6 +93,7 @@ class Transfer:
         self.tries = 1
         self.queries = 0
         self.lift = None
+        self.bottle_carry = None
         self.grip_origin = None
         self.reach_bias = None
         self.realigned = False
@@ -112,6 +112,9 @@ class Transfer:
 
     def finish(self, session, reason):
         self.cancel.set()
+        if self.bottle_carry is not None and session.rig:
+            session.rig.camera.bottle_carry = None
+            self.bottle_carry = None
         for future in self.optics:
             future.cancel()
         if self.job:
@@ -119,7 +122,10 @@ class Transfer:
         if self.started is not None and self.diagnostic:
             self.events.append({**self.diagnostic, "outcome": reason})
         if self.started is not None and self.events:
-            session.pool.submit(save_report, list(self.events), reason)
+            # A session may close before its writer runs. Resolve its own
+            # destination now, while its recording directory is still active.
+            path = BASE / ".runtime/last-transfer.local.json"
+            session.pool.submit(save_report, path, list(self.events), reason)
 
     needs_policy = True
 
@@ -322,14 +328,13 @@ class Transfer:
                 )
             )
         try:
-            reading = inspect(
-                frame,
-                pose,
-                self.bottle,
-                self.workspace.z,
-                self.start.cloud[1024:],
-                self.grip_origin,
-            )
+            if self.bottle_carry is not None:
+                reading = self.bottle_carry.inspect(frame, pose, self.start.cloud[1024:])
+            else:
+                reading = inspect(
+                    frame, pose, self.bottle, self.workspace.z,
+                    self.start.cloud[1024:], self.grip_origin,
+                )
         except ValueError as exc:
             self.reason = str(exc)
             self.readings.clear()
@@ -472,6 +477,11 @@ class Transfer:
             self.pad_bias = reading.pad_delta
         if label == "Lift":
             self.lift = reading.kind
+            if self.lift == "lifted":
+                self.bottle_carry = BottleCarry.attach(
+                    reading, self.bottle, self.workspace.z, self.grip_origin
+                )
+                rig.camera.bottle_carry = self.bottle_carry
         if reading.kind == "miss":
             if (
                 label not in ("Lift", "Clear rim")
@@ -571,6 +581,12 @@ class Transfer:
         rig = session.rig
         frame, state, index, label = result
         if (
+            self.bottle_carry is not None
+            and label != "Release"
+            and not abs(rig.pose[5] - self.bottle_carry.opening) <= 1.0
+        ):
+            raise ValueError("Gripper opening changed after pickup. Check for a slip.")
+        if (
             label in ("To start", "Approach")
             and frame.stable
             and frame.cloud is not None
@@ -597,6 +613,8 @@ class Transfer:
                     self.bottle, rig.pose, self.workspace.z, offset=self.pad_bias
                 )
             self.record(session, label, reading)
+            if label == "Over tray":
+                rig.camera.bottle_carry = None
             if label == "Release":
                 session.stop(
                     "Lift verified. Jaws opened over tray. Check placement. Motors holding."

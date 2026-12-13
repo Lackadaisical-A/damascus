@@ -17,14 +17,17 @@ from .pad_scan import sensor_check, stationary
 from .policy import tool
 from .session import IDLE
 from .stack_plan import (
+    HOVER,
+    PICKUP_LIMIT,
     StackLayout,
     aligned,
     center_of_grip,
     check_obstacles,
     plan_stack,
+    recenter_stack,
     rim_distances,
 )
-from .stack_vision import RING_HEIGHT, TOP, stand_axis
+from .stack_vision import BASE_HEIGHT, RING_HEIGHT, TOP, UNIT, stand_axis
 from .transfer import Transfer
 
 stack_api = APIRouter(prefix="/api/stack")
@@ -34,6 +37,14 @@ stack_api = APIRouter(prefix="/api/stack")
 class Start:
     pose: list
     cloud: None = None
+
+
+@dataclass(frozen=True)
+class Check:
+    stamp: float
+    opening: float
+    ring: tuple | None = None
+    seated: bool = False
 
 
 class TargetHidden(ValueError):
@@ -48,6 +59,9 @@ class Settling(ValueError):
 # sensor freshness and whole-run clocks continue in real time.
 OCCLUSION_S = 1.0
 REACQUIRE_S = 0.5  # 350 ms steady view at start, or three fresh images at rest.
+CARRY = ("Clear post", "Over peg", "Above tip", "Thread")
+PICKUP_DEADBAND = 0.001
+MAX_SCATTER = 0.0015
 
 
 def read_layout(frame, floor):
@@ -56,7 +70,7 @@ def read_layout(frame, floor):
         raise TargetHidden("Waiting for the marker and live targets.")
     if data.get("ambiguousPeg") or data.get("ambiguousRing"):
         raise ValueError("Multiple targets in view. Check the path again.")
-    if data.get("liftedRing") is not None:
+    if data.get("carryMode") or data.get("liftedRing") is not None:
         raise ValueError("Set the ring down before checking the pickup.")
     if (
         data.get("ring") is None
@@ -102,8 +116,78 @@ def carried(frame, pose, layout):
     return len(np.unique(np.floor((theta + np.pi) * 6 / np.pi) % 12)) >= 3
 
 
-def verify_waypoint(label, frame, pose, layout):
-    """Reject an unverified pickup or carry. No prediction can certify contact."""
+def clear_through_grip(frame, pose, layout):
+    """Negative evidence only. Missing depth and foreground occlusion are unknown.
+
+    Probe inside the expected wall, away from the central hole and the peg.
+    A clear view of the background through most of it suggests a drop.
+    """
+    center = center_of_grip(pose, layout)
+    band = center + np.column_stack(
+        (np.tile(UNIT, (3, 1)) * 0.016, np.repeat([0.0045, 0.009, 0.014], len(UNIT)))
+    )
+    uv, expected = project(frame.projection, band)
+    x, y = np.rint(uv).astype(int).T
+    depth = frame.images.depth
+    if (
+        x.min() < 0
+        or y.min() < 0
+        or x.max() >= depth.shape[1]
+        or y.max() >= depth.shape[0]
+    ):
+        raise ValueError("Grip left the camera view. Holding.")
+    seen = depth[y, x]
+    # Fingers can hide almost half the circumference when over the stand.
+    # Ignore nearer occluders, but still require 24 clear rays on two bands.
+    visible = np.isfinite(seen) & (seen >= expected - 0.022) & (seen < 1.7)
+    through = visible & (seen > expected + 0.025)
+    # Very dark plastic can return table depth. Require visible background
+    # across the wall too, so a few bad returns cannot declare a drop.
+    clear = through & (frame.color[y, x].max(axis=1) >= 126)
+    votes = clear.reshape(3, -1).sum(axis=1)
+    required = np.maximum(24, 0.65 * visible.reshape(3, -1).sum(axis=1))
+    return bool((votes >= required).sum() >= 2)
+
+
+def on_stand(frame, pose, layout):
+    """After withdrawal, look for a measured raised rim around the live post."""
+    view = frame.stack or {}
+    peg = view.get("peg")
+    if (
+        not frame.lock_data
+        or view.get("carryMode")
+        or view.get("ambiguousPeg")
+        or peg is None
+        or not np.linalg.norm(np.subtract(peg, layout.peg)) <= 0.003
+    ):
+        return False
+    center = np.add(peg, [0, 0, BASE_HEIGHT])
+    uv, _ = project(frame.projection, center + [0, 0, RING_HEIGHT / 2])
+    x, y = np.rint(uv).astype(int)
+    if not (40 <= x < 1240 and 40 <= y < 680):
+        return False
+    depth = without_jaws(frame.images.depth, frame.projection, tool(pose), pose[5])
+    v, u = np.mgrid[y - 40 : y + 41, x - 40 : x + 41].reshape(2, -1)
+    z = depth[v, u]
+    delta = unproject(frame.projection, u, v, z) - center
+    radius = np.linalg.norm(delta[:, :2], axis=1)
+    wall = (
+        (z > 0.09)
+        & (radius > 0.013)
+        & (radius < 0.021)
+        & (delta[:, 2] > 0.008)
+        & (delta[:, 2] < RING_HEIGHT + 0.004)
+        & (frame.color[v, u].max(axis=1) < 126)
+    )
+    if wall.sum() < 35:
+        return False
+    theta = np.arctan2(delta[wall, 0], delta[wall, 1])
+    sectors = np.floor((theta + np.pi) * 6 / np.pi).astype(int) % 12
+    return bool(np.count_nonzero(np.bincount(sectors) >= 3) >= 6)
+
+
+def verify_waypoint(label, frame, pose, layout, *, lifted=False):
+    """Only independent depth can certify lift. Check the live peg all the way."""
     view = frame.stack or {}
     peg = view.get("peg")
     if (
@@ -120,30 +204,26 @@ def verify_waypoint(label, frame, pose, layout):
         if fit is not None:
             peg = fit[0]
     center = center_of_grip(pose, layout)
-    if label in (
-        "Approach",
-        "Set opening",
-        "Lift",
-        "Clear post",
-        "Over peg",
-        "Above tip",
-        "Thread",
-    ):
+    if label in HOVER or label == "Lift" or label in CARRY:
         if view.get("ambiguousPeg"):
             raise ValueError("Several possible pegs. Holding.")
         if peg is None:
             raise TargetHidden("Cannot see the peg. Holding.")
-        if np.linalg.norm(np.subtract(peg, layout.peg)) > 0.003:
+        if not np.linalg.norm(np.subtract(peg, layout.peg)) <= 0.003:
             raise ValueError("Peg moved. Holding.")
-    if label in ("Approach", "Set opening"):
-        if view.get("ambiguousRing") or view.get("liftedRing") is not None:
+    if label in HOVER:
+        if (
+            view.get("ambiguousRing")
+            or view.get("carryMode")
+            or view.get("liftedRing") is not None
+        ):
             raise ValueError("Pickup changed. Check the ring on its support.")
-        if "ring" not in view:
+        if view.get("ring") is None:
             raise TargetHidden("Cannot confirm the ring opening and rim. Holding.")
         if view.get("supportPct", 100) < 64:
             raise TargetHidden("Cannot confirm the surface around the ring. Holding.")
         drift = np.linalg.norm(np.subtract(view["ring"], layout.ring))
-        if drift > 0.003:
+        if not drift <= PICKUP_LIMIT or view["ring"][2] != layout.ring[2]:
             raise ValueError(
                 f"Ring center is {drift * 1000:.1f} mm from the checked pickup. "
                 "Holding. Check the path again."
@@ -170,7 +250,9 @@ def verify_waypoint(label, frame, pose, layout):
             or (label == "Grip" and abs(outside) > 1.8)
         ):
             raise ValueError("The measured pads missed the rim. Holding.")
-    if label in ("Lift", "Clear post", "Over peg", "Above tip", "Thread"):
+    if label in CARRY and not lifted:
+        raise ValueError("Lift was never verified. Holding.")
+    if label == "Lift" or label in CARRY:
         if (
             "ring" in view
             and min(
@@ -180,7 +262,9 @@ def verify_waypoint(label, frame, pose, layout):
             < 0.008
         ):
             raise ValueError("The ring is still at pickup. Holding.")
-        if not carried(frame, pose, layout):
+        if label == "Lift" and (
+            view.get("carryMode") or not carried(frame, pose, layout)
+        ):
             raise TargetHidden("Cannot verify the ring between the jaws. Holding.")
     if label in ("Above tip", "Thread"):
         distance = np.linalg.norm(center[:2] - peg[:2])
@@ -197,7 +281,14 @@ class StackTransfer(Transfer):
 
     def __init__(self, session):
         self.layout = read_layout(sensor_check(session.rig), session.workspace.z)
+        self.reviewed = self.layout
+        self.grasp_opening = None
         super().__init__(session, Start(list(session.rig.pose)))
+
+    def finish(self, session, reason):
+        if session.rig:
+            session.rig.camera.stack_carry = None
+        super().finish(session, reason)
 
     def check_start(self, session):
         frame = self.check_view(session)
@@ -223,6 +314,78 @@ class StackTransfer(Transfer):
         super().reset_check()
         self.hidden_since = None
         self.recover_until = 0.0
+        self.empty_views = 0
+
+    def check_pickup(self, session, label):
+        """Use fresh, consistent camera centers only while high above the ring."""
+        points = np.array([reading.ring for reading in self.readings])
+        center = np.median(points, axis=0)
+        if np.max(np.linalg.norm(points - center, axis=1)) > MAX_SCATTER:
+            self.reason = "Ring centers disagree. Holding above the pickup."
+            self.readings.clear()
+            return False
+        delta = center - self.layout.ring
+        self.diagnostic["cameraMinusRingMm"] = np.round(delta * 1000, 2).tolist()
+        if label == "Recenter" or self.proposed:
+            candidate = self.proposed[0] if self.proposed else self.layout
+            if np.linalg.norm(center - candidate.ring) > MAX_SCATTER:
+                raise ValueError("Ring moved during correction. Check the path again.")
+            return True
+        if label != "Set opening" or np.linalg.norm(delta) <= PICKUP_DEADBAND:
+            return True
+        if self.index != 1 or self.layout is not self.reviewed:
+            raise ValueError("Only one correction is allowed at the open hover.")
+        self.reference_reading = tuple(session.rig.pose)
+        self.job = session.pool.submit(
+            recenter_stack, self.route, self.layout, tuple(center)
+        )
+        self.readings.clear()
+        return False
+
+    def advance(self, session, label):
+        rig = session.rig
+        if label in HOVER and not self.check_pickup(session, label):
+            rig.robot.refresh_scan(self.ticket, self.index)
+            return
+        if label in ("Grip", "Lift"):
+            openings = [reading.opening for reading in self.readings]
+            if np.ptp(openings) > 1.0:
+                raise ValueError(
+                    "Jaw opening changed during grasp verification. Holding."
+                )
+            self.grasp_opening = float(np.median(openings))
+        if label == "Lift":
+            self.lift = "lifted"
+            rig.camera.stack_carry = self.layout
+        elif label == "Thread":
+            # Restore vision before the first release command.
+            rig.camera.stack_carry = None
+        elif label == "Withdraw":
+            placed = all(reading.seated for reading in self.readings)
+            self.diagnostic["placementVerified"] = placed
+            self.record(session, label)
+            session.stop(
+                "Depth confirms the ring around the peg. Motors holding."
+                if placed
+                else "Jaws opened. Placement unverified. Check the stand. Motors holding."
+            )
+            return
+        continuation = {}
+        if self.proposed:
+            if (
+                label != "Set opening"
+                or max(abs(np.subtract(self.reference_reading, rig.pose))) > 0.85
+            ):
+                raise ValueError("Arm moved while rechecking the pickup. Holding.")
+            self.layout, route = self.proposed
+            self.diagnostic["adjustedRing"] = list(self.layout.ring)
+            continuation["continuation"] = route
+        self.record(session, label)
+        rig.robot.refresh_scan(self.ticket, self.index + 1, **continuation)
+        if self.proposed:
+            self.route = route
+        self.index += 1
+        self.reset_check()
 
     def tick(self, session):
         try:
@@ -266,13 +429,42 @@ class StackTransfer(Transfer):
             "errorMm": np.round(offset, 2).tolist(),
             "correctionTicks": state.get("scan_trim"),
             "correcting": correcting,
+            "pickupCorrectionMm": np.round(
+                np.subtract(self.layout.ring, self.reviewed.ring) * 1000, 2
+            ).tolist(),
         }
         check_obstacles(rig.pose, self.layout, low=True)
+        if label == "Lift" or label in CARRY:
+            if (
+                self.grasp_opening is None
+                or not abs(rig.pose[5] - self.grasp_opening) <= 1.0
+            ):
+                raise ValueError(
+                    "Gripper opening changed after pickup. Check for a slip. Holding."
+                )
+            self.diagnostic["gripOpening"] = self.grasp_opening
+        if label in CARRY:
+            self.diagnostic["estimatedRing"] = center_of_grip(
+                rig.pose, self.layout
+            ).tolist()
         if index == self.index and state["scan_settled"]:
             if self.since is None:
                 self.since = session.now
                 self.frame_seen = frame.stamp
                 self.reason = "Waiting for fresh depth. Holding."
+            if self.job:
+                if session.now - self.since > 6:
+                    raise ValueError("Pickup recheck timed out. Holding.")
+                session.message = "Checking corrected pickup · Release to hold"
+                if self.job.done():
+                    self.proposed = self.job.result()
+                    self.job = None
+                    self.since = session.now
+                    self.frame_seen = frame.stamp
+                    self.recover_until = 0
+                    self.hidden_since = None
+                rig.robot.refresh_scan(self.ticket, self.index)
+                return
             if session.now > max(self.since + 3, self.recover_until):
                 raise ValueError(f"{label} · {self.reason}")
             if frame.stamp > self.frame_seen:
@@ -298,7 +490,27 @@ class StackTransfer(Transfer):
                         raise ValueError(
                             f"Tip {gap * 1000:.1f} mm off target after correction. Holding."
                         )
-                    verify_waypoint(label, frame, pose, self.layout)
+                    verify_waypoint(
+                        label, frame, pose, self.layout, lifted=self.lift == "lifted"
+                    )
+                    if (
+                        label in HOVER
+                        and not np.linalg.norm(
+                            np.subtract(frame.stack["ring"], self.reviewed.ring)
+                        )
+                        <= PICKUP_LIMIT
+                    ):
+                        raise ValueError("Ring left the checked pickup area. Holding.")
+                    if label in CARRY and clear_through_grip(frame, pose, self.layout):
+                        self.empty_views += 1
+                        raise TargetHidden("Possible dropped ring. Check the jaws.")
+                    self.empty_views = 0
+                    reading = Check(
+                        frame.stamp,
+                        pose[5],
+                        tuple(frame.stack["ring"]) if label in HOVER else None,
+                        label == "Withdraw" and on_stand(frame, pose, self.layout),
+                    )
                 except TargetHidden as exc:
                     # Freeze at this waypoint. A late occlusion must leave
                     # time for three NEW confirmations after it clears.
@@ -316,18 +528,16 @@ class StackTransfer(Transfer):
                     self.readings.clear()
                 else:
                     self.hidden_since = None
-                    self.readings.append(frame.stamp)
+                    if self.readings and frame.stamp - self.readings[0].stamp > 0.45:
+                        self.readings.clear()
+                    self.readings.append(reading)
+            if self.empty_views >= 2:
+                raise ValueError(
+                    "Possible dropped ring. Camera sees through the grasp. Holding."
+                )
             if len(self.readings) >= 3:
-                if label == "Lift":
-                    self.lift = "lifted"
-                self.record(session, label)
-                if label == "Withdraw":
-                    session.stop(
-                        "Jaws opened above the peg. Check the ring on the stand. Motors holding."
-                    )
-                    return
-                self.index += 1
-                self.reset_check()
+                self.advance(session, label)
+                return
             elif self.hidden_since is not None:
                 session.message = (
                     f"{label} · Holding for a clear view · Release to cancel"
