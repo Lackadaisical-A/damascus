@@ -71,6 +71,22 @@ it('moves the predicted cube and its cloud in sync and distinguishes a stall', (
   expect(outcome({ ...p, reason: 'over_tray' })).toContain('over the tray')
 })
 
+it('distinguishes a bottle wall from just the cap', () => {
+  const s = {
+    registered: true,
+    stableTargets: true,
+    tracking: 'visible',
+    labels: ['Block', 'Tray'],
+    bottle: { diameterMm: 34, heightMm: 70, wallPixels: 230, capVisible: true },
+  } as Snapshot
+  expect(targetHint(s)).toContain('Cap + wall · Ø 34 mm')
+  expect(targetHint({ ...s, tracking: 'partial' })).toContain('wall unclear')
+  expect(targetHint({ ...s, tracking: 'partial', bottle: { ...s.bottle!, capVisible: false } })).toContain('cap hidden')
+  expect(targetHint({ ...s, reach: [true, false] })).toContain('Tray beyond vertical reach')
+  expect(targetHint({ ...s, labels: ['Block'] })).toContain('Select the tray')
+  expect(targetHint({ ...s, tracking: 'missing', targetIssues: { Block: 'Check cap' } })).toBe('Check cap')
+})
+
 it('distinguishes automatic color matches from the selected part', () => {
   const s = {
     registered: true,

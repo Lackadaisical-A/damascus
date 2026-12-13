@@ -245,6 +245,12 @@ export type Snapshot = {
 
   method: 'paul' | 'hand'
   tracking: 'visible' | 'partial' | 'covered' | 'missing' | ''
+  bottle?: {
+    wallPixels: number
+    capVisible: boolean
+    diameterMm: number | null
+    heightMm: number | null
+  } | null
   covered: number
   bridged: number
   workspace: Workspace & { pickup_fit?: boolean }
@@ -325,6 +331,24 @@ export function objectPixel(
 }
 export function targetHint(s: Snapshot) {
   if (!s.registered) return 'Waiting for table alignment.'
+  if (s.bottle) {
+    if (s.tracking === 'covered')
+      return 'Bottle covered. Reveal the cap and body within 2 seconds during teaching.'
+    if (s.tracking === 'partial')
+      return s.bottle.capVisible
+        ? 'Cap visible · wall unclear. Show the white body down to the base.'
+        : 'Wall visible · cap hidden. Reveal the cap for a full match.'
+    if (s.tracking !== 'visible' || !s.bottle.wallPixels)
+      return s.targetIssues?.Block || 'Looking for the bottle wall…'
+    if (!s.labels.includes('Tray'))
+      return s.targetIssues?.Tray && s.targetIssues.Tray !== 'Click to select.'
+        ? 'Tray · ' + s.targetIssues.Tray
+        : 'Bottle found. Select the tray.'
+    const body = 'Cap + wall · Ø ' + s.bottle.diameterMm + ' mm'
+    if (s.reach?.includes(false))
+      return body + ' · ' + ['Bottle', 'Tray'].filter((_, i) => !s.reach?.[i]).join(' & ') + ' beyond vertical reach.'
+    return body + (s.stableTargets ? ' · ' + s.bottle.heightMm + ' mm tall' : ' · Checking stability…')
+  }
   const auto = !s.manualTargets
   if (auto && s.changeable && !s.reach?.includes(false))
     return 'Auto looks for orange and cyan. Outline both items for other colors.'

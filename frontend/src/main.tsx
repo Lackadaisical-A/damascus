@@ -704,9 +704,22 @@ function App() {
             {s && !simulation && (
               <div className="objectStrip">
                 <div className="objectButtons">
+                  <button
+                    type="button"
+                    className="pick-block"
+                    disabled={!s.camera || !canChange}
+                    aria-pressed={pick === 'bottle'}
+                    title="Click the colored cap of an upright white bottle in RGB"
+                    onClick={() => selectTarget('bottle')}
+                  >
+                    <i className={'dot ' + (s.bottle && s.tracking === 'visible' ? 'green' : 'pendingDot')} />
+                    {pick === 'bottle' ? 'Cancel' : 'Select'} bottle
+                    {s.bottle && s.tracking === 'visible' && <Check aria-label="Cap and wall detected" />}
+                  </button>
                   {['Block', 'Tray'].map((name) => {
                     const found =
-                      s.camera && s.registered && s.labels.includes(name)
+                      s.camera && s.registered && s.labels.includes(name) &&
+                      (name !== 'Block' || !s.bottle)
                     const key = name.toLowerCase() as 'block' | 'tray'
                     return (
                       <div className="objectPair" key={name}>
@@ -741,7 +754,9 @@ function App() {
                     ? (miss ? 'Click inside the picture. ' : '') +
                       (pick === 'tray'
                         ? 'Click a solid part of the tray rim.'
-                        : 'Click the middle of the block in RGB.')
+                        : pick === 'bottle'
+                          ? 'Click the center of the colored cap. Show the white body and keep the jaws clear.'
+                          : 'Click the middle of the block in RGB.')
                     : targetHint(s)}
                 </span>
               </div>

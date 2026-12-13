@@ -1225,9 +1225,9 @@ article p {
   display: flex;
   gap: 8px;
   align-items: center;
+  flex-wrap: wrap;
 }
 .objectStrip {
-  flex-wrap: wrap;
   margin: 10px 15px 0;
   color: #c3bfd0;
   font-size: 12px;

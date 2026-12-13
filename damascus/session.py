@@ -1095,6 +1095,7 @@ class Session:
             reach=f.reach if f else None,
             targetIssues=(f.issues or {}) if f else {},
             tracking=f.tracking if f else "",
+            bottle=getattr(f, "bottle", None),
             covered=len(self.covered),
             bridged=self.bridged,
             manualTargets=bool(f and any(f.picks)),

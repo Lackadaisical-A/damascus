@@ -266,6 +266,7 @@ class Frame:
     estimate: np.ndarray | None = None
     lock_data: tuple | None = None
     reference: FixedCamera | None = None
+    bottle: dict | None = None
 
 
 class Camera:
@@ -312,14 +313,17 @@ class Camera:
 
     def pick(self, target, x=None, y=None, outline=None):
         f = self.current()
-        if f is None or target not in ("block", "tray"):
+        if f is None or target not in ("block", "tray", "bottle"):
             raise ValueError("Select the block or tray on the live RGB image.")
         picks = list(self.picks)
-        picks[("block", "tray").index(target)] = (
-            Pick.trace(f.color, outline)
-            if outline is not None
-            else Pick.sample(f.color, x, y)
-        )
+        if target == "bottle":
+            picks[0] = Pick.bottle(f.color, x, y)
+        else:
+            picks[("block", "tray").index(target)] = (
+                Pick.trace(f.color, outline)
+                if outline is not None
+                else Pick.sample(f.color, x, y)
+            )
         self.picks = tuple(picks)
         self.frame = None
 
@@ -450,7 +454,8 @@ class Camera:
                         depth, base_projection(transform,k,bgr.shape[1],bgr.shape[0]),
                         grip[0], sample[3])
                 mask, cloud, labels = targets.segment(
-                    bgr, object_depth, k, transform, workspace.z, gripper=grip
+                    bgr, object_depth, k, transform, workspace.z, gripper=grip,
+                    raw_depth=depth,
                 )
                 if cloud is None or targets.tracking != "visible":
                     reach = None
@@ -505,6 +510,7 @@ class Camera:
                     and last - tracker.seen < 0.32
                     else None,
                     fixed,
+                    targets.bottle.report() if targets.bottle and transform is not None else None,
                 )
                 self.error = ""
                 self.updates.notify()

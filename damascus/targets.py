@@ -6,6 +6,7 @@ from time import monotonic
 import cv2
 import numpy as np
 
+from .bottle_track import BottleTrack, Cap
 from .occlusion import TRAY_TOLERANCE, BlockMemory, measured, minimum_pixels
 from .tracking import Appearance, SurfaceTrack
 
@@ -30,7 +31,12 @@ class Pick:
     hue: int | None
     gray: int
     polygon: tuple[tuple[int, int], ...] = ()
-    model: Appearance | None = None
+    model: Appearance | Cap | None = None
+
+    @classmethod
+    def bottle(cls, image, x, y):
+        u, v = pixel(image, x, y)
+        return cls(u, v, None, 0, model=Cap.sample(image, u, v))
 
     @classmethod
     def trace(cls, image, outline):
@@ -108,6 +114,10 @@ class Targets:
         self.tray_depth = None
         self.tray_pixels = None
         self.track = None
+        part = picks[0]
+        self.bottle = (
+            BottleTrack(part) if part and isinstance(part.model, Cap) else None
+        )
         self.memory = BlockMemory()
         self.start_surface = BlockMemory()
         self.lost_since = None
@@ -297,7 +307,18 @@ class Targets:
             return (rows, cols, points), ""
         return None, reason
 
-    def segment(self, image, depth, k, transform, surface, hues=(13, 93), gripper=None):
+    def segment(
+        self,
+        image,
+        depth,
+        k,
+        transform,
+        surface,
+        hues=(13, 93),
+        gripper=None,
+        *,
+        raw_depth=None,
+    ):
         hsv = gray = valid = None
         overlay = cv2.convertScaleAbs(image, alpha=0.30)
         self.issues = {}
@@ -316,6 +337,7 @@ class Targets:
             gripper,
             self.track.model if self.track else None,
             self.tray_depth,
+            occlusion_depth=raw_depth if self.bottle else None,
         )
         found = {}
         # Establish tray support first. Policy input order stays block, tray.
@@ -323,7 +345,26 @@ class Targets:
             name = NAMES[i]
             pick = self.picks[i]
             tracked = i == 0 and self.track is not None and transform is not None
-            if tracked:
+            if i == 0 and self.bottle:
+                region = None
+                why = "Show the table marker before selecting the bottle."
+                if transform is not None:
+                    try:
+                        region, partial = self.bottle.search(
+                            image,
+                            depth,
+                            k,
+                            transform,
+                            surface,
+                            self.tray_depth,
+                            gripper,
+                            covered=self.memory.covered,
+                        )
+                        if partial:
+                            self.tracking = "partial"
+                    except ValueError as exc:
+                        why = str(exc)
+            elif tracked:
                 # A lifted object is itself closer to the camera. Look for the
                 # selected part before treating the change as an obstruction.
                 region, partial = self.track.search(
@@ -381,7 +422,12 @@ class Targets:
                     )
             if i == 0 and transform is not None:
                 if region is not None and self.tracking != "partial":
-                    if self.track is None and pick and pick.model is not None:
+                    if (
+                        not self.bottle
+                        and self.track is None
+                        and pick
+                        and pick.model is not None
+                    ):
                         self.track = SurfaceTrack(region, depth, pick.model)
                         self.start_surface.remember(
                             region, image, depth, k, transform, surface
@@ -393,13 +439,18 @@ class Targets:
                             region, image, depth, k, transform, surface
                         )
                     self.tracking = "visible"
-                elif region is None and self.memory.matched is not None:
+                elif (
+                    not self.bottle
+                    and region is None
+                    and self.memory.matched is not None
+                ):
                     region = self.memory.matched
                     self.tracking = "partial"
                 elif region is None and self.memory.covered:
                     self.tracking = "covered"
-                    why = "Block obscured. Uncover it to resume tracking."
-                    self.memory.draw_hidden(overlay)
+                    label = "Bottle" if self.bottle else "Block"
+                    why = f"{label} obscured. Uncover it to resume tracking."
+                    self.memory.draw_hidden(overlay, label)
             if region is None:
                 self.issues[name] = why
                 if pick and not pick.polygon and (i or self.tracking != "covered"):
@@ -420,11 +471,12 @@ class Targets:
                 cv2.rectangle(
                     overlay, (x, y), (int(cols.max()), int(rows.max())), color, 2
                 )
+            label = "Bottle" if i == 0 and self.bottle else name
             cv2.putText(
                 overlay,
-                "Block (partial match)"
+                label + " (partial match)"
                 if i == 0 and self.tracking == "partial"
-                else name,
+                else label,
                 (x, max(22, y - 7)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.65,

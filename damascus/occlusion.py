@@ -50,7 +50,17 @@ class BlockMemory:
         self.appearance = image[rows[indices], cols[indices]].astype(np.int16)
 
     def inspect(
-        self, image, depth, k, transform, surface, gripper, model=None, tray=None
+        self,
+        image,
+        depth,
+        k,
+        transform,
+        surface,
+        gripper,
+        model=None,
+        tray=None,
+        *,
+        occlusion_depth=None,
     ):
         self.matched = None
         self.intact = False
@@ -89,6 +99,11 @@ class BlockMemory:
         delta = camera[inside, 2] - z
         valid = (z > 0.09) & (z < 1.7)
         nearer = valid & (delta > 0.020)
+        if occlusion_depth is not None:
+            # A suppressed jaw is evidence of cover only when it really is
+            # closer. Its pixels must never certify the selected surface.
+            raw = occlusion_depth[v, u]
+            nearer |= (raw > 0.09) & (raw < camera[inside, 2] - 0.020)
         same = (
             valid
             & (np.abs(delta) < 0.014)
@@ -124,13 +139,13 @@ class BlockMemory:
         # tabletop position. Search there even as the jaws open.
         return np.median(xy, axis=0), float(np.median(camera[:, 2]))
 
-    def draw_hidden(self, overlay):
+    def draw_hidden(self, overlay, name="Block"):
         x, y, w, h = self.bounds
         color = (160, 190, 245)
         cv2.rectangle(overlay, (x, y), (x + w, y + h), color, 1)
         cv2.putText(
             overlay,
-            "Block covered",
+            name + " covered",
             (x, max(22, y - 7)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.6,
